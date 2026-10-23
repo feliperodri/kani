@@ -79,7 +79,7 @@ impl TransformPass for UninitPass {
 }
 
 /// Checks if the instance is a harness -- an entry point of Kani analysis.
-fn is_harness(instance: Instance, tcx: TyCtxt) -> bool {
+pub(crate) fn is_harness(instance: Instance, tcx: TyCtxt) -> bool {
     // Automatic harnesses have a generated wrapper body but retain the intrinsic DefId.
     if matches!(
         KaniFunction::try_from(instance),
