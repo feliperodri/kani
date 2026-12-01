@@ -4,7 +4,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::u8::ch
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::i8::check_float_to_int_unchecked,verified,,0.090921015,0.08,17,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u16::check_float_to_int_unchecked,verified,,0.09062788,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::i64::check_float_to_int_unchecked,verified,,0.09202373,0.08,17,10
-ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::isize::check_float_to_int_unchecked,not_run,,,0.10,16,10
+ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::isize::check_float_to_int_unchecked,verified,,,0.10,16,10
 ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_i8::u8::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,0.10897445,0.50,38,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u32::check_float_to_int_unchecked,verified,,0.095960334,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::u8::check_float_to_int_unchecked,verified,,0.09116987,0.08,17,10
@@ -12,7 +12,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::u8::ch
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::usize::check_float_to_int_unchecked,verified,,0.08913333,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::isize::check_float_to_int_unchecked,verified,,0.098944746,0.09,17,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::isize::check_float_to_int_unchecked,verified,,0.08938941,0.08,16,10
-ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i32::check_float_to_int_unchecked,not_run,,,0.08,16,10
+ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i32::check_float_to_int_unchecked,verified,,,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_i128::u8::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,0.09584418,0.47,39,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::u128::check_float_to_int_unchecked,verified,,0.08876529,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u128::check_float_to_int_unchecked,verified,,0.08820615,0.08,16,10
@@ -20,7 +20,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::i8::ch
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::u32::check_float_to_int_unchecked,verified,,0.087883174,0.07,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::i32::check_float_to_int_unchecked,verified,,0.08880788,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::isize::check_float_to_int_unchecked,verified,,0.08882584,0.08,16,10
-ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u64::check_float_to_int_unchecked,not_run,,,0.08,16,10
+ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u64::check_float_to_int_unchecked,verified,,,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_i64::usize::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,0.09055532,0.48,38,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::i64::check_float_to_int_unchecked,verified,,0.08853888,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::u16::check_float_to_int_unchecked,verified,,0.088207334,0.08,16,10
@@ -28,7 +28,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::i8::ch
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::usize::check_float_to_int_unchecked,verified,,0.089641005,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::i16::check_float_to_int_unchecked,verified,,0.092293635,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::i64::check_float_to_int_unchecked,verified,,0.09649563,0.08,16,10
-ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::usize::check_float_to_int_unchecked,not_run,,,0.09,16,10
+ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::usize::check_float_to_int_unchecked,verified,,,0.09,16,10
 ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_u64::i16::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,0.100775205,0.49,38,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::u32::check_float_to_int_unchecked,verified,,0.088831894,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i64::check_float_to_int_unchecked,verified,,0.08732867,0.07,16,10
@@ -36,7 +36,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::u128::
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::u64::check_float_to_int_unchecked,verified,,0.08912651,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::u16::check_float_to_int_unchecked,verified,,0.091972046,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f64::i32::check_float_to_int_unchecked,verified,,0.09180899,0.08,16,10
-ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i16::check_float_to_int_unchecked,not_run,,,0.08,16,10
+ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i16::check_float_to_int_unchecked,verified,,,0.08,16,10
 ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_i64::u8::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,0.089456566,0.48,39,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::i32::check_float_to_int_unchecked,verified,,0.09533152,0.08,17,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::u64::check_float_to_int_unchecked,verified,,0.09103831,0.08,17,10
@@ -45,7 +45,7 @@ ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::u128:
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::i128::check_float_to_int_unchecked,verified,,0.09251683,0.08,17,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::usize::check_float_to_int_unchecked,verified,,0.098726526,0.09,17,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f128::u16::check_float_to_int_unchecked,verified,,0.09129812,0.08,17,10
-ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_u64::i64::check_nonzero_int_try_from_nonzero_int_should_panic,not_run,,,0.47,38,10
+ch14-off,cd011a93e,convert::num::verify::check_nonzero_int_try_from_u64::i64::check_nonzero_int_try_from_nonzero_int_should_panic,verified,,,0.47,38,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f32::u8::check_float_to_int_unchecked,verified,,0.08774069,0.07,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i8::check_float_to_int_unchecked,verified,,0.08812881,0.07,16,10
 ch14-off,cd011a93e,convert::num::verify::check_f16_to_int_unchecked::f16::i128::check_float_to_int_unchecked,verified,,0.088186696,0.08,16,10

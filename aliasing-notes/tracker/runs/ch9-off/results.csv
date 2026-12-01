@@ -1,10 +1,10 @@
 run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
-ch9-off,cd011a93e,time::duration_verify::duration_as_millis_panics,not_run,,,6.68,28,10
+ch9-off,cd011a93e,time::duration_verify::duration_as_millis_panics,verified,,,6.68,28,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_div_panics,verified,,1.2921177,1.23,72,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_div,verified,,0.91803634,0.86,73,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_mul_panics,verified,,1.6959016,1.66,56,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_mul,verified,,1.6142656,1.58,57,10
-ch9-off,cd011a93e,time::duration_verify::duration_as_millis,not_run,,,7.17,28,10
+ch9-off,cd011a93e,time::duration_verify::duration_as_millis,verified,,,7.17,28,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_sub_panics,verified,,0.61712617,0.58,50,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_sub,verified,,0.61234087,0.57,52,10
 ch9-off,cd011a93e,time::duration_verify::duration_checked_add_panics,verified,,0.5659177,0.53,50,10
@@ -16,7 +16,7 @@ ch9-off,cd011a93e,time::duration_verify::duration_subsec_nanos_panics,verified,,
 ch9-off,cd011a93e,time::duration_verify::duration_subsec_nanos,verified,,0.17073666,0.14,21,10
 ch9-off,cd011a93e,time::duration_verify::duration_subsec_micros_panics,verified,,2.9282866,2.89,21,10
 ch9-off,cd011a93e,time::duration_verify::duration_subsec_micros,verified,,10.675074,3.43,23,10
-ch9-off,cd011a93e,time::duration_verify::duration_as_micros,not_run,,,11.45,30,10
+ch9-off,cd011a93e,time::duration_verify::duration_as_micros,verified,,,11.45,30,10
 ch9-off,cd011a93e,time::duration_verify::duration_subsec_millis_panics,verified,,0.8040111,0.77,22,10
 ch9-off,cd011a93e,time::duration_verify::duration_subsec_millis,verified,,0.8105913,0.78,23,10
 ch9-off,cd011a93e,time::duration_verify::duration_as_secs_panics,verified,,0.1418664,0.11,18,10
