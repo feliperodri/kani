@@ -1,6 +1,6 @@
 # Status against PLAN.md
 
-Branch `aliasing-core`, worktree `/local/home/felisous/kani-alias`, local only (not pushed).
+Branch `aliasing-core` on feliperodri/kani.
 Last updated 2026-10-23 at commit `77c5158e6`.
 
 Honest summary: the implementation (evidence A) runs ahead of the plan, and evidence B (Verus) and

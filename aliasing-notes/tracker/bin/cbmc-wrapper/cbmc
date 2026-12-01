@@ -1,0 +1,11 @@
+#!/bin/bash
+# Records wall time and peak RSS of every CBMC invocation (one per harness) into $VSTD_EVAL_LOG.
+# The harness is identified by the goto binary Kani passes (one per harness).
+real=${CBMC_REAL:-/usr/local/bin/cbmc}
+fn=; prev=
+for a in "$@"; do case $a in *.out|*.goto) fn=$(basename "$a");; esac; done
+if [ -z "$VSTD_EVAL_LOG" ] || [ -z "$fn" ]; then exec prlimit --as=$((${CBMC_MEM_GB:-12}*1024*1024*1024)) "$real" "$@"; fi
+t=$(mktemp "$VSTD_EVAL_LOG/time.XXXXXX")
+/usr/bin/time -f "%e %M %x" -o "$t" prlimit --as=$((${CBMC_MEM_GB:-12}*1024*1024*1024)) "$real" "$@"; st=$?
+printf '%s\t%s\n' "$fn" "$(cat "$t")" >> "$VSTD_EVAL_LOG/cbmc.tsv"; rm -f "$t"
+exit $st

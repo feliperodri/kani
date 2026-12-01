@@ -5,7 +5,7 @@ message, and cost (CBMC time and peak memory) with and without the checks."""
 import csv, glob, os, re, statistics
 from collections import Counter, defaultdict
 
-T = "/local/home/felisous/exp/alias/tracker"
+T = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ORDER = ["verified", "failed", "ub", "inconclusive", "oom", "timeout", "other", "killed", "compile_error", "not_run", "missing"]
 
 

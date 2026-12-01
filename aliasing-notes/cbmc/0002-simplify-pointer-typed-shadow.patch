@@ -1,0 +1,71 @@
+diff --git a/src/util/simplify_expr.cpp b/src/util/simplify_expr.cpp
+index 6177e7bb..67ea8622 100644
+--- a/src/util/simplify_expr.cpp
++++ b/src/util/simplify_expr.cpp
+@@ -778,6 +778,22 @@ simplify_exprt::simplify_typecast(const typecast_exprt &expr)
+     return from_integer(0, expr_type);
+   }
+ 
++  // casts from a constant pointer that holds an integer address to an integer
++  // of the same width: the integer with the same bits, which is how the
++  // back-ends encode both (bv_pointerst::convert_pointer_type and
++  // smt2_convt::convert_constant); shadow memory of pointer-typed objects
++  // yields such casts
++  if(
++    op_type.id() == ID_pointer && expr.op().is_constant() &&
++    !to_constant_expr(expr.op()).is_null_pointer() &&
++    (expr_type.id() == ID_unsignedbv || expr_type.id() == ID_signedbv ||
++     expr_type.id() == ID_bv) &&
++    to_bitvector_type(expr_type).get_width() ==
++      to_pointer_type(op_type).get_width())
++  {
++    return constant_exprt(to_constant_expr(expr.op()).get_value(), expr_type);
++  }
++
+   // casts from pointer to integer
+   // where width of integer >= width of pointer
+   // (void*)(intX)expr -> (void*)expr
+diff --git a/unit/util/simplify_expr.cpp b/unit/util/simplify_expr.cpp
+index 41347348..a87af567 100644
+--- a/unit/util/simplify_expr.cpp
++++ b/unit/util/simplify_expr.cpp
+@@ -287,6 +287,39 @@ TEST_CASE("Simplify cast from bool", "[core][util]")
+   }
+ }
+ 
++TEST_CASE("Simplify cast of a pointer constant to an integer", "[core][util]")
++{
++  config.ansi_c.set_LP64();
++  const namespacet &ns = empty_namespace;
++  const pointer_typet pointer = pointer_type(char_type());
++  const std::size_t width = pointer.get_width();
++  // A pointer constant that holds an integer address, as goto-symex's shadow
++  // memory builds when it replicates a byte over a pointer-typed object.
++  const mp_integer value = 0x0303030303030303;
++  const constant_exprt constant{integer2bvrep(value, width), pointer};
++
++  SECTION("To an integer of the same width")
++  {
++    for(const typet &type :
++        {typet{unsignedbv_typet{width}},
++         typet{signedbv_typet{width}},
++         typet{bv_typet{width}}})
++    {
++      const exprt simp = simplify_expr(typecast_exprt{constant, type}, ns);
++      REQUIRE(simp.is_constant());
++      REQUIRE(simp.type() == type);
++      REQUIRE(to_constant_expr(simp).get_value() == constant.get_value());
++    }
++  }
++
++  SECTION("The address of an object is not a constant")
++  {
++    const symbol_exprt x{"x", char_type()};
++    const typecast_exprt cast{address_of_exprt{x}, unsignedbv_typet{width}};
++    REQUIRE(simplify_expr(cast, ns) == cast);
++  }
++}
++
+ TEST_CASE("simplify_expr boolean expressions", "[core][util]")
+ {
+   const namespacet &ns = empty_namespace;

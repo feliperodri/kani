@@ -1,7 +1,8 @@
 # Per-harness Kani results for the verify-rust-std challenges: verdict from kani.log, CBMC time and
 # peak RSS from cbmc.tsv (vstd-eval/bin/cbmc wrapper). Prints harness,verdict,secs,rss_kb per run.
+import os
 import re, sys, csv
-R = "/local/home/felisous/exp/alias/vstd-eval/runs/"
+R = os.environ["VSTD_EVAL_RUNS"].rstrip("/") + "/"
 def comps(fn):
     s = fn.split("_4core", 1)[1]
     out = []; i = 0

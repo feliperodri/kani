@@ -1,7 +1,7 @@
 # Join Soteria's Miri-corpus results with Miri's and Kani's verdicts (latest Kani CSV).
-import csv, collections, sys
-K = {r["file"]: r for r in csv.DictReader(open("/local/home/felisous/exp/alias/miri-corpus/results-0e902a603-patched.csv"))}
-M = {r["file"]: r for r in csv.DictReader(open("/local/home/felisous/exp/alias/miri-corpus/ported/manifest.csv"))}
+import csv, os, collections, sys
+K = {r["file"]: r for r in csv.DictReader(open(os.environ.get("KANI_MIRI_RESULTS", "../../miri-corpus/results-0e902a603-patched.csv")))}
+M = {r["file"]: r for r in csv.DictReader(open(os.environ["MIRI_PORTED_MANIFEST"]))}
 S = {r["id"]: r for r in csv.DictReader(open("results/miri.csv"))}
 def scls(v):
     return {"UB": "UB", "UB_OTHER": "UB", "PASS": "pass"}.get(v, "inconclusive")

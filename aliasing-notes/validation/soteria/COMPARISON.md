@@ -5,8 +5,8 @@ and tallies of existing local result files.
 
 Sources and the exact revisions read:
 
-- **Kani**: `/local/home/felisous/kani-alias`, branch `aliasing-contracts`, commit `771c23210`
-  (2026-11-04). RFC 0016 at `/local/home/felisous/kani-rfc/rfc/src/rfcs/0016-aliasing-checks.md`.
+- **Kani**: the aliasing branch (then named `aliasing-contracts`), commit `771c23210`
+  (2026-11-04). RFC 0016 (`rfc/src/rfcs/0016-aliasing-checks.md`, model-checking/kani#5111).
   Paths below are relative to the repository root. `aliasing.rs` is
   `library/kani_core/src/aliasing.rs`, `monitor.rs` is `library/kani_core/src/aliasing_monitor.rs`,
   `verus.rs` is `library/kani_core/verus/aliasing_monitor.rs`, `check_aliasing.rs` is
@@ -20,7 +20,7 @@ Sources and the exact revisions read:
   (2026-09-18), whose history has commits by the paper's authors. It is at
   `/tmp/soteria-src/repo`; paths below are relative to `soteria-rust/lib/` unless they start with
   `soteria/` or `soteria-rust/`.
-- **Mineral**: `/local/home/felisous/exp/alias/related/mineral/` (shallow clone of commit
+- **Mineral**: a local clone of Mineral (shallow clone of commit
   `b4a50251`), and the earlier report `mineral-tree-borrows.md` next to this file, which I had
   re-checked claim by claim against the source (section "Mineral: re-check of the earlier report").
 
@@ -121,7 +121,7 @@ inconclusive in the RFC, although `aliasing_arg_tag` and `aliasing_ret_tag` now 
 method id (`aliasing.rs` L706-718, L824-838), so this may be partly addressed; multi-element
 copies of pointer-holding values lose shadow tags; transmutes through bytes and threads are
 unsupported. Two-phase borrows: the local Kani-vs-Miri litmus results list `ok_two_phase` as
-`UNKNOWN` (`/local/home/felisous/exp/alias/results-v14.txt`).
+`UNKNOWN` (a local results file, `results-v14.txt`).
 
 ### Soteria Rust
 
@@ -388,7 +388,7 @@ layouts and the oracle harness (`docs/DESIGN.md` L577-590).
 ## 6. Validation against Miri and evaluation on real code
 
 **Kani** (RFC L203-243, and the local result file
-`/local/home/felisous/exp/alias/miri-corpus/results-0e902a603-patched.csv`, which I tallied and
+`validation/miri-corpus/results-0e902a603-patched.csv`, which I tallied and
 which matches the RFC): 165 files ported from Miri's `tests/{pass,fail}/*_borrows`; 77 both UB,
 57 both pass, 0 disagreements, 19 inconclusive (13 where Miri says UB, 5 pass, 1 Miri error), 9
 thread tests and 1 timeout (`interior_mutability.rs`), 2 compile errors. Median Kani time 5.4 s;

@@ -2,8 +2,14 @@
 
 Context for the `-Z aliasing-checks` work on this branch, kept next to the code so that it isn't
 lost. Nothing in this directory is meant for upstream: drop it when the work is split into PRs
-(see `plans/PR_PLAN.md`). Scripts contain absolute paths of the machine they ran on
-(`/local/home/felisous/...`); treat them as a record of what was run, not as portable tools.
+(see `plans/PR_PLAN.md`). Scripts take their inputs from environment variables (see `SETUP.md`); data files record
+what was run.
+
+## Start here
+
+- `SETUP.md`: how to set up another machine (Kani, patched CBMC, verify-rust-std, the tracker).
+- `CLAUDE-CONTEXT.md`: the context and rules for a new working session.
+- `cbmc/`: the two CBMC patches the checks need.
 
 ## Plans and status
 

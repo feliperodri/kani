@@ -2,7 +2,7 @@
 # campaign.sh: for each challenge in challenges.tsv, a run without the aliasing checks (jobs=2),
 # then with them (jobs=1); then each harness the with-run has no result for, alone. Resumable:
 # a run whose meta.txt has an exit line is skipped. touch STOP to stop after the current job.
-T=/local/home/felisous/exp/alias/tracker
+T=$(cd "$(dirname "$0")/.." && pwd)
 while IFS=$'\t' read -r ch pr tree; do
   case $ch in \#*|"") continue;; esac
   for cfg in off on; do

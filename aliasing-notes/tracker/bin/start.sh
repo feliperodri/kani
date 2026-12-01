@@ -1,11 +1,12 @@
 #!/bin/bash
 # Wait for the listing of the PR tree, write the lists of the harnesses #639 and #582 add, then run
 # the campaign.
-T=/local/home/felisous/exp/alias/tracker
+T=$(cd "$(dirname "$0")/.." && pwd)
 until [ -f $T/LIST_DONE ]; do sleep 30; done
-python3 -I - <<'PY'
+T=$T python3 -I - <<'PY'
 import json
-T = "/local/home/felisous/exp/alias/tracker"
+import os
+T = os.environ["T"]
 def names(f):
     d = json.load(open(f))
     return {n for k in ("standard-harnesses", "contract-harnesses") for hs in d[k].values() for n in hs}
