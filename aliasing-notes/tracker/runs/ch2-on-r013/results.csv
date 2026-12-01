@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r013,cd011a93e,intrinsics::verify::check_align_of_val_u8,verified,,11.698908,11.36,339,10

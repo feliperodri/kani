@@ -1,0 +1,77 @@
+file,expected,kani_expected,soteria,detail,secs,rss_kb,s_class,k_class
+fixme-needs-cbmc-9238/ok_loop_many_borrows.rs,pass,inconclusive,PASS,ok,0.66,139484,both pass,inconclusive/other
+fixme-needs-cbmc-9238/ok_std_iter_mut.rs,pass,pass,PASS,ok,0.60,141868,both pass,both pass
+fixme-needs-cbmc-9238/ok_std_mem_swap_replace.rs,pass,inconclusive,PASS,ok,0.58,146480,both pass,inconclusive/other
+fixme-needs-cbmc-9238/ok_std_refcell_rc.rs,pass,inconclusive,PASS,ok,0.73,156584,both pass,inconclusive/other
+fixme-needs-cbmc-9238/ok_std_vec_ops.rs,pass,pass,PASS,ok,0.66,153384,both pass,both pass
+fixme-needs-cbmc-9238/ok_std_vecdeque.rs,pass,inconclusive,PASS,ok,0.61,150276,both pass,inconclusive/other
+fixme-needs-cbmc-9238/ok_two_phase.rs,pass,pass,PASS,ok,0.56,146856,both pass,both pass
+fixme-needs-cbmc-dfcc-inference/ok_shadow_loop_contract.rs,pass,inconclusive,COMPILE_ERROR,cannot_find_loop_invariant_in_kani_,0.41,83892,inconclusive/other,inconclusive/other
+ok_call_with_alias_args.rs,pass,pass,PASS,ok,0.49,138308,both pass,both pass
+ok_cell.rs,pass,pass,PASS,ok,0.49,138692,both pass,both pass
+ok_cell_shared_then_mut.rs,pass,pass,PASS,ok,0.34,95980,both pass,both pass
+ok_cell_write_through_aliases.rs,pass,pass,PASS,ok,0.51,140536,both pass,both pass
+ok_closure_capture.rs,pass,pass,PASS,ok,0.49,139204,both pass,both pass
+ok_copy_then_ref.rs,pass,pass,PASS,ok,0.48,141600,both pass,both pass
+ok_cstr_mutate_after_borrow.rs,pass,pass,PASS,ok,0.48,139932,both pass,both pass
+ok_dealloc_after_return.rs,pass,pass,PASS,ok,0.34,106768,both pass,both pass
+ok_disjoint_fields.rs,pass,pass,PASS,ok,0.50,138904,both pass,both pass
+ok_drop_tag_after_call.rs,pass,pass,PASS,ok,0.33,97476,both pass,both pass
+ok_dyn_mut_call.rs,pass,pass,PASS,ok,0.36,100364,both pass,both pass
+ok_dyn_shared_call.rs,pass,inconclusive,PASS,ok,0.34,100316,both pass,inconclusive/other
+ok_enum_payload.rs,pass,pass,PASS,ok,0.33,99944,both pass,both pass
+ok_exposed_roundtrip.rs,pass,pass,PASS,ok,0.49,139500,both pass,both pass
+ok_ffi_memcpy.rs,pass,pass,UNSUPPORTED,an_unsupported_feature_was_reached,0.34,99204,inconclusive/other,both pass
+ok_fn_pointer_call.rs,pass,inconclusive,PASS,ok,0.33,96524,both pass,inconclusive/other
+ok_packed_field.rs,pass,pass,PASS,ok,0.51,139380,both pass,both pass
+ok_pin.rs,pass,pass,PASS,ok,0.48,139232,both pass,both pass
+ok_protector_ends_on_return.rs,pass,pass,PASS,ok,0.47,139128,both pass,both pass
+ok_ptr_add.rs,pass,pass,PASS,ok,0.48,139320,both pass,both pass
+ok_ptr_read_write.rs,pass,pass,PASS,ok,0.50,142608,both pass,both pass
+ok_raw_roundtrip.rs,pass,pass,PASS,ok,0.49,139452,both pass,both pass
+ok_reborrow_chain.rs,pass,pass,PASS,ok,0.47,138512,both pass,both pass
+ok_shadow_array_of_refs.rs,pass,pass,PASS,ok,0.34,99120,both pass,both pass
+ok_shadow_contract.rs,pass,pass,NO_ENTRY,no_entry_points,0.32,72304,inconclusive/other,both pass
+ok_shadow_heap_ref.rs,pass,pass,PASS,ok,0.37,113584,both pass,both pass
+ok_shadow_struct_field.rs,pass,pass,PASS,ok,0.33,98112,both pass,both pass
+ok_shared_readers.rs,pass,pass,PASS,ok,0.47,139152,both pass,both pass
+ok_split_at_mut.rs,pass,pass,PASS,ok,0.49,140172,both pass,both pass
+ok_std_option_as_mut.rs,pass,pass,PASS,ok,0.51,144512,both pass,both pass
+ok_zst.rs,pass,pass,PASS,ok,0.32,72036,both pass,both pass
+sb_only_raw_after_ref_write.rs,pass,pass,PASS,ok,0.32,71964,both pass,both pass
+sb_only_read_parent_reserved.rs,pass,pass,PASS,ok,0.32,73276,both pass,both pass
+ub_across_call.rs,UB,UB,UB,Aliasing_error,0.32,73348,both UB,both UB
+ub_box_write.rs,UB,UB,UB,Aliasing_error,0.37,110752,both UB,both UB
+ub_copy_invalidates_ref.rs,UB,UB,PASS,ok,0.34,105796,missed UB,both UB
+ub_cstr_clone_into_self.rs,UB,UB,UB_OTHER,UB,0.50,140248,both UB,both UB
+ub_cstr_mutate_while_borrowed.rs,UB,UB,PASS,ok,0.47,139808,missed UB,both UB
+ub_dealloc_protected.rs,UB,UB,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.34,106836,both UB,both UB
+ub_dealloc_through_protected.rs,UB,UB,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.34,107024,both UB,both UB
+ub_direct_local_write.rs,UB,UB,UB,Aliasing_error,0.32,72348,both UB,both UB
+ub_drop_tag_returned.rs,UB,UB,UB,Aliasing_error,0.32,73428,both UB,both UB
+ub_drop_tag_stored.rs,UB,UB,UB,Aliasing_error,0.33,94472,both UB,both UB
+ub_dyn_mut_call.rs,UB,UB,UB,Aliasing_error,0.34,97240,both UB,both UB
+ub_enum_payload.rs,UB,UB,UB,Aliasing_error,0.33,94000,both UB,both UB
+ub_exposed_after_invalidation.rs,UB,UB,PASS,ok,0.33,96704,missed UB,both UB
+ub_exposed_write_disables_sibling.rs,UB,UB,PASS,ok,0.33,96640,missed UB,both UB
+ub_ffi_memcpy_shared.rs,UB,UB,UNSUPPORTED,an_unsupported_feature_was_reached,0.32,74196,inconclusive/other,both UB
+ub_ffi_memset_shared.rs,UB,UB,UNSUPPORTED,an_unsupported_feature_was_reached,0.32,73980,inconclusive/other,both UB
+ub_frozen_by_foreign_read.rs,UB,UB,UB,Aliasing_error,0.33,73344,both UB,both UB
+ub_in_struct_field.rs,UB,UB,UB,Aliasing_error,0.31,77628,both UB,both UB
+ub_packed_field.rs,UB,UB,UB,Aliasing_error,0.33,100132,both UB,both UB
+ub_protector.rs,UB,UB,UB,Aliasing_error,0.32,73884,both UB,both UB
+ub_protector_conflicted.rs,UB,UB,UB,Aliasing_error,0.32,74096,both UB,both UB
+ub_protector_shared_arg.rs,UB,UB,UB,Aliasing_error,0.32,74092,both UB,both UB
+ub_ptr_add.rs,UB,UB,UB,Aliasing_error,0.32,96428,both UB,both UB
+ub_read_after_invalidation.rs,UB,UB,UB,Aliasing_error,0.32,73400,both UB,both UB
+ub_shadow_array_ref.rs,UB,UB,UB,Aliasing_error,0.31,77684,both UB,both UB
+ub_shadow_heap_ref.rs,UB,UB,UB,Aliasing_error,0.37,111992,both UB,both UB
+ub_shadow_stored_ref.rs,UB,UB,UB,Aliasing_error,0.32,94296,both UB,both UB
+ub_shared_after_parent_write.rs,UB,UB,UB,Aliasing_error,0.32,73308,both UB,both UB
+ub_sibling_mut.rs,UB,UB,UB,Aliasing_error,0.32,72084,both UB,both UB
+ub_slice_from_raw_parts.rs,UB,UB,UB,Aliasing_error,0.33,105668,both UB,both UB
+ub_vec_ptr_then_push_ref.rs,UB,UB,UB,Aliasing_error,0.38,116428,both UB,both UB
+ub_write_bytes_through_shared.rs,UB,UB,PASS,ok,0.34,102492,missed UB,both UB
+ub_write_noncell_byte_through_shared.rs,UB,UB,UB,Aliasing_error,0.33,95724,both UB,both UB
+ub_write_through_shared.rs,UB,UB,UB,Aliasing_error,0.31,72508,both UB,both UB
+ub_write_via_parent_then_child.rs,UB,UB,UB,Aliasing_error,0.31,72392,both UB,both UB

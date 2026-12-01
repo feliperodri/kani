@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r036,cd011a93e,intrinsics::verify::check_read_via_copy_u32,oom,,,781.76,11398,6

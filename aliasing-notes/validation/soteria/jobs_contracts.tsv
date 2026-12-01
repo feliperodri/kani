@@ -1,0 +1,44 @@
+asis:n.rs:loop_ub_later_iterations	/work/corpus/contracts/n.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_later_iterations$
+plain:n.rs:loop_ub_later_iterations	/work/corpus/contracts/plain/n.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_later_iterations$
+plain-fuel:n.rs:loop_ub_later_iterations	/work/corpus/contracts/plain/n.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_later_iterations$ --step-fuel=1000
+asis:m.rs:loop_reborrow_ok_mod	/work/corpus/contracts/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_reborrow_ok_mod$
+plain:m.rs:loop_reborrow_ok_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_reborrow_ok_mod$
+plain-fuel:m.rs:loop_reborrow_ok_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_reborrow_ok_mod$ --step-fuel=1000
+asis:m.rs:loop_child_raw_ok_mod	/work/corpus/contracts/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_child_raw_ok_mod$
+plain:m.rs:loop_child_raw_ok_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_child_raw_ok_mod$
+plain-fuel:m.rs:loop_child_raw_ok_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_child_raw_ok_mod$ --step-fuel=1000
+asis:m.rs:loop_ub_second_iteration_mod	/work/corpus/contracts/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_second_iteration_mod$
+plain:m.rs:loop_ub_second_iteration_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_second_iteration_mod$
+plain-fuel:m.rs:loop_ub_second_iteration_mod	/work/corpus/contracts/plain/m.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_second_iteration_mod$ --step-fuel=1000
+asis:h.rs:unbounded	/work/corpus/contracts/h.rs	--frontend=obol --kani --ignore-leaks --filter=::unbounded$
+plain:h.rs:unbounded	/work/corpus/contracts/plain/h.rs	--frontend=obol --kani --ignore-leaks --filter=::unbounded$
+plain-fuel:h.rs:unbounded	/work/corpus/contracts/plain/h.rs	--frontend=obol --kani --ignore-leaks --filter=::unbounded$ --step-fuel=1000
+asis:c.rs:loop_ok	/work/corpus/contracts/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ok$
+plain:c.rs:loop_ok	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ok$
+plain-fuel:c.rs:loop_ok	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ok$ --step-fuel=1000
+asis:e.rs:loop_uses_ref_ok	/work/corpus/contracts/e.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_uses_ref_ok$
+plain:e.rs:loop_uses_ref_ok	/work/corpus/contracts/plain/e.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_uses_ref_ok$
+plain-fuel:e.rs:loop_uses_ref_ok	/work/corpus/contracts/plain/e.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_uses_ref_ok$ --step-fuel=1000
+asis:f.rs:ub_then_contracted_loop	/work/corpus/contracts/f.rs	--frontend=obol --kani --ignore-leaks --filter=::ub_then_contracted_loop$
+plain:f.rs:ub_then_contracted_loop	/work/corpus/contracts/plain/f.rs	--frontend=obol --kani --ignore-leaks --filter=::ub_then_contracted_loop$
+plain-fuel:f.rs:ub_then_contracted_loop	/work/corpus/contracts/plain/f.rs	--frontend=obol --kani --ignore-leaks --filter=::ub_then_contracted_loop$ --step-fuel=1000
+asis:c.rs:loop_ub_after	/work/corpus/contracts/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_after$
+plain:c.rs:loop_ub_after	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_after$
+plain-fuel:c.rs:loop_ub_after	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_after$ --step-fuel=1000
+asis:c.rs:loop_ub_inside	/work/corpus/contracts/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_inside$
+plain:c.rs:loop_ub_inside	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_inside$
+plain-fuel:c.rs:loop_ub_inside	/work/corpus/contracts/plain/c.rs	--frontend=obol --kani --ignore-leaks --filter=::loop_ub_inside$ --step-fuel=1000
+asis:fc.rs:check_bump	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_bump$
+plain:fc.rs:check_bump	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_bump$
+asis:fc.rs:stub_ok	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ok$
+plain:fc.rs:stub_ok	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ok$
+asis:fc.rs:stub_ub_after	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_after$
+plain:fc.rs:stub_ub_after	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_after$
+asis:fc.rs:stub_ub_shared	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_shared$
+plain:fc.rs:stub_ub_shared	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_shared$
+asis:fc.rs:stub_ub_arg	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_arg$
+plain:fc.rs:stub_ub_arg	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::stub_ub_arg$
+asis:fc.rs:check_add_n	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_add_n$
+plain:fc.rs:check_add_n	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_add_n$
+asis:fc.rs:check_add_n_ub	/work/corpus/contracts/fc/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_add_n_ub$
+plain:fc.rs:check_add_n_ub	/work/corpus/contracts/plain/fc.rs	--frontend=obol --kani --ignore-leaks --filter=::check_add_n_ub$

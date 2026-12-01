@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch29-on-r062,cd011a93e,boxed::verify::check_new_zeroed_slice,other,CBMC exited with status 6 after reporting 0 of 8791 checks failed,258.87112,258.85,12863,6

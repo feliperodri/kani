@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch29-on-r001,cd011a93e,boxed::convert::verify::check_boxed_slice_as_array_unchecked,verified,,63.36274,62.43,1308,10

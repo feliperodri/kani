@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch29-on-r046,cd011a93e,boxed::verify::check_from_raw_in_i32,verified,,41.769985,40.89,968,10

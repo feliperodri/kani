@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r137,cd011a93e,slice::verify::check_copy_from_slice_u16,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ slice::<impl:4393",83.67191,79.98,1632,10

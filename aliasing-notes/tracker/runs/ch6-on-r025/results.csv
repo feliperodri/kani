@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch6-on-r025,cd011a93e,ptr::non_null::verify::non_null_check_is_aligned_to,verified,,133.74731,133.73,3614,10

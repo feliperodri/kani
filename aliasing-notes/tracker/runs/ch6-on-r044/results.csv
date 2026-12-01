@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch6-on-r044,cd011a93e,ptr::non_null::verify::non_null_check_write_bytes_i128,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ ptr::write::<ptr::Unaligned<i128>>:1995 | Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ ptr::write_bytes::<i128>:754",130.12099,128.43,2264,10

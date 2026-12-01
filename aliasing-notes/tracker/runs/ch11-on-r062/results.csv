@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch11-on-r062,cd011a93e,num::verify::unchecked_mul_i128_edge_pos,verified,,5.3559356,5.34,421,10

@@ -1,0 +1,2 @@
+label=ch26-on-r320 flags='-Z aliasing-checks' tree=vstd-prs vstd=d6775ffa10a kani=cd011a93e harnesses=2 jobs=1 start=2026-11-25T00:22:37+0000
+exit 1 end 2026-11-25T00:32:23+0000

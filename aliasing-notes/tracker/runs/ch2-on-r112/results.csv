@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r112,cd011a93e,mem::verify::check_swap_usage_u64,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ intrinsics::typed_swap_nonoverlapping::<u64>::{closure#1}:2654 | Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ intrinsics::typed_swap_nonoverlapping::<u64>::{closure#1}:2655",57.683125,55.47,1704,10

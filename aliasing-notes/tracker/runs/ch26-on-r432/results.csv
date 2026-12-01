@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch26-on-r432,cd011a93e,rcs::rc::verify::harness_weak_from_raw_u128,oom,,,473.20,11129,6

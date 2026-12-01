@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch29-on-r008,cd011a93e,boxed::convert::verify::check_downcast_unchecked_any,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ <i32:144",57.567627,55.85,1192,10

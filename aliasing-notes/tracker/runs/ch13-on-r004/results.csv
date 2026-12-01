@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch13-on-r004,cd011a93e,ffi::c_str::verify::check_count_bytes,oom,,,436.60,13993,6

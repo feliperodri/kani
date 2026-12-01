@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch6-on-r040,cd011a93e,ptr::non_null::verify::non_null_check_sub_ptr,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ ptr::write::<ptr::Unaligned<i32>>:1995",73.49205,71.62,1351,10

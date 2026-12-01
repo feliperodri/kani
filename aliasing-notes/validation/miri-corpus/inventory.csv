@@ -1,0 +1,1106 @@
+path,in_scope,reason
+pass/0weak_memory/consistency.rs,no,threads/concurrency
+pass/0weak_memory/consistency_sc.rs,no,threads/concurrency
+pass/0weak_memory/extra_cpp.rs,no,threads/concurrency
+pass/0weak_memory/weak.rs,no,threads/concurrency
+pass/address-reuse.rs,yes,new
+pass/adjacent-allocs.rs,yes,new
+pass/align.rs,yes,new
+pass/align_offset_symbolic.rs,yes,new
+pass/align_repeat_into_packed_field.rs,yes,new
+pass/align_repeat_into_well_aligned_array.rs,yes,new
+pass/align_strange_enum_discriminant_offset.rs,no,not about aliasing (enum layout)
+pass/alloc-access-tracking.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/arrays.rs,no,not about aliasing (safe code)
+pass/associated-const.rs,yes,new
+pass/assume_bug.rs,yes,new
+pass/async-closure-captures.rs,no,not about aliasing (safe async code)
+pass/async-closure-drop.rs,no,not about aliasing (safe async code)
+pass/async-closure.rs,no,not about aliasing (safe async code)
+pass/async-drop.rs,yes,new
+pass/async-fn.rs,no,not about aliasing (safe async code)
+pass/async-niche-aliasing.rs,yes,new
+pass/async-panic-track-caller.rs,no,panics/unwinding semantics
+pass/atomic-compare-exchange-weak-never-fail.rs,no,threads/concurrency
+pass/atomic-readonly-load.rs,yes,new
+pass/atomic.rs,yes,new
+pass/backtrace/backtrace-api-v1.rs,no,FFI/foreign calls Kani doesn't model
+pass/backtrace/backtrace-global-alloc.rs,no,FFI/foreign calls Kani doesn't model
+pass/backtrace/backtrace-std.rs,no,FFI/foreign calls Kani doesn't model
+pass/bad_substs.rs,no,not about aliasing
+pass/binary-heap.rs,no,not about aliasing (safe code)
+pass/binops.rs,no,not about aliasing (arithmetic)
+pass/bools.rs,no,not about aliasing
+pass/both_borrows/2phase.rs,yes,already in corpus
+pass/both_borrows/basic_aliasing_model.rs,yes,already in corpus
+pass/both_borrows/c_variadics.rs,yes,already in corpus
+pass/both_borrows/int-to-ptr.rs,yes,already in corpus
+pass/both_borrows/interior_mutability.rs,yes,already in corpus
+pass/both_borrows/issue-miri-2389.rs,yes,already in corpus
+pass/both_borrows/maybe_dangling.rs,yes,already in corpus
+pass/both_borrows/smallvec.rs,yes,already in corpus
+pass/both_borrows/unsafe_pinned.rs,yes,already in corpus
+pass/box-custom-alloc-aliasing.rs,no,threads/concurrency
+pass/box-custom-alloc.rs,yes,new
+pass/box.rs,yes,new
+pass/btreemap.rs,yes,new
+pass/c-variadic.rs,no,unsupported by Kani (C variadics)
+pass/c_enums.rs,no,not about aliasing
+pass/calls.rs,no,not about aliasing
+pass/cast-rfc0401-vtable-kinds.rs,yes,new
+pass/cast_fn_ptr.rs,no,not about aliasing (fn pointers)
+pass/cast_fn_ptr_unsafe.rs,no,not about aliasing (fn pointers)
+pass/catch.rs,no,panics/unwinding semantics
+pass/cfg_miri.rs,no,not about aliasing
+pass/char.rs,no,not about aliasing
+pass/closure-drop.rs,no,not about aliasing (safe code)
+pass/closure-field-ty.rs,no,not about aliasing
+pass/closures.rs,no,not about aliasing (safe code)
+pass/coerce_non_capture_closure_to_fn_ptr.rs,no,not about aliasing
+pass/coercions.rs,yes,new
+pass/concurrency/address_reuse_happens_before.rs,no,threads/concurrency
+pass/concurrency/apple-dispatch-semaphore.rs,no,threads/concurrency
+pass/concurrency/channels.rs,no,threads/concurrency
+pass/concurrency/concurrent_caller_location.rs,no,threads/concurrency
+pass/concurrency/data_race.rs,no,threads/concurrency
+pass/concurrency/disable_data_race_detector.rs,no,threads/concurrency
+pass/concurrency/issue-miri-1643.rs,no,threads/concurrency
+pass/concurrency/issue-miri-4655-mix-atomic-nonatomic.rs,no,threads/concurrency
+pass/concurrency/issue-miri-5185-same-thread-mixed-size-writes.rs,no,threads/concurrency
+pass/concurrency/miri_thread_join_spawned.rs,no,threads/concurrency
+pass/concurrency/mutex_leak.rs,no,threads/concurrency
+pass/concurrency/scope.rs,no,threads/concurrency
+pass/concurrency/simple.rs,no,threads/concurrency
+pass/concurrency/spin_loop.rs,no,threads/concurrency
+pass/concurrency/spin_loops_nopreempt.rs,no,threads/concurrency
+pass/concurrency/sync.rs,no,threads/concurrency
+pass/concurrency/sync_nopreempt.rs,no,threads/concurrency
+pass/concurrency/sync_singlethread.rs,no,threads/concurrency
+pass/concurrency/thread_park_isolated.rs,no,threads/concurrency
+pass/concurrency/threadname.rs,no,threads/concurrency
+pass/const-addrs.rs,no,not about aliasing (const address identity)
+pass/const-vec-of-fns.rs,no,not about aliasing
+pass/constants.rs,no,not about aliasing
+pass/coroutine.rs,yes,new
+pass/deriving-associated-types.rs,no,not about aliasing
+pass/disable-alignment-check.rs,yes,new
+pass/disjoint-array-accesses.rs,yes,new
+pass/drop_empty_slice.rs,no,not about aliasing (safe code)
+pass/drop_in_place.rs,yes,new
+pass/drop_on_array_elements.rs,no,not about aliasing (safe code)
+pass/drop_on_fat_ptr_array_elements.rs,no,not about aliasing (safe code)
+pass/drop_on_zst_array_elements.rs,no,not about aliasing (safe code)
+pass/drop_through_owned_slice.rs,no,not about aliasing (safe code)
+pass/drop_through_trait_object.rs,no,not about aliasing (safe code)
+pass/drop_through_trait_object_rc.rs,no,not about aliasing (safe code)
+pass/drop_type_without_drop_glue.rs,yes,new
+pass/dst-field-align.rs,yes,new
+pass/dst-irrefutable-bind.rs,no,not about aliasing (safe code)
+pass/dst-raw.rs,yes,new
+pass/dst-struct-sole.rs,no,not about aliasing (safe code)
+pass/dst-struct.rs,no,not about aliasing (safe code)
+pass/dyn-arbitrary-self.rs,yes,new
+pass/dyn-traits.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/dyn-upcast.rs,yes,new
+pass/empty_main.rs,no,not about aliasing
+pass/enum-nullable-const-null-with-fields.rs,no,not about aliasing
+pass/enum_discriminant_ptr_value.rs,yes,new
+pass/enums.rs,no,not about aliasing (safe code)
+pass/extern_crate_std_in_main.rs,no,not about aliasing
+pass/extern_static.rs,no,FFI/foreign calls Kani doesn't model
+pass/extern_types.rs,yes,new
+pass/fat_ptr.rs,no,not about aliasing (safe code)
+pass/float.rs,no,not about aliasing (float semantics)
+pass/float_extra_rounding_error.rs,no,not about aliasing (float semantics)
+pass/float_nan.rs,no,not about aliasing (float semantics)
+pass/format.rs,no,not about aliasing
+pass/from_utf8.rs,no,not about aliasing
+pass/function_calls/abi_compat.rs,no,FFI/foreign calls Kani doesn't model
+pass/function_calls/exported_symbol.rs,no,FFI/foreign calls Kani doesn't model
+pass/function_calls/exported_symbol_weak.rs,no,FFI/foreign calls Kani doesn't model
+pass/function_calls/return_place_on_heap.rs,yes,new
+pass/function_calls/tail_call.rs,no,not about aliasing (tail calls)
+pass/function_calls/target_feature.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/function_calls/unwind_abi_mismatch.rs,no,panics/unwinding semantics
+pass/function_pointers.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/future-self-referential.rs,yes,new
+pass/generators.rs,yes,new
+pass/getpid.rs,no,I/O/filesystem/env
+pass/global_allocator.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+pass/hashmap.rs,yes,new
+pass/heap.rs,no,not about aliasing (safe code)
+pass/heap_allocator.rs,yes,new
+pass/hello.rs,no,I/O/filesystem/env
+pass/hide_stdout.rs,no,I/O/filesystem/env
+pass/imported_main.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start]) (main is imported, no local fn main to annotate)"
+pass/integer-ops.rs,no,not about aliasing (arithmetic)
+pass/intptrcast.rs,yes,new
+pass/intrinsics/codeview-annotation.rs,no,not about aliasing
+pass/intrinsics/fmuladd_nondeterministic.rs,no,not about aliasing (float semantics)
+pass/intrinsics/integer.rs,no,not about aliasing
+pass/intrinsics/intrinsics.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/intrinsics/portable-simd-ptrs.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/intrinsics/portable-simd.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/intrinsics/select-unpredictable-drop.rs,no,not about aliasing
+pass/intrinsics/simd-intrinsic-generic-elements.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/intrinsics/type-id.rs,no,not about aliasing
+pass/intrinsics/volatile.rs,yes,new
+pass/issues/issue-120337-irrefutable-let-ice.rs,no,not about aliasing
+pass/issues/issue-134713-swap_nonoverlapping_untyped.rs,yes,new
+pass/issues/issue-139553.rs,no,threads/concurrency
+pass/issues/issue-15063.rs,no,not about aliasing
+pass/issues/issue-15080.rs,no,not about aliasing
+pass/issues/issue-15523-big.rs,no,not about aliasing
+pass/issues/issue-17877.rs,no,not about aliasing
+pass/issues/issue-20575.rs,no,not about aliasing
+pass/issues/issue-23261.rs,no,not about aliasing
+pass/issues/issue-26709.rs,no,not about aliasing
+pass/issues/issue-27901.rs,no,not about aliasing
+pass/issues/issue-29746.rs,no,not about aliasing
+pass/issues/issue-30530.rs,yes,new
+pass/issues/issue-31267-additional.rs,no,not about aliasing
+pass/issues/issue-3200-packed-field-offset.rs,yes,new
+pass/issues/issue-3200-packed2-field-offset.rs,yes,new
+pass/issues/issue-33387.rs,no,not about aliasing
+pass/issues/issue-34571.rs,no,not about aliasing
+pass/issues/issue-35815.rs,no,not about aliasing
+pass/issues/issue-36278-prefix-nesting.rs,no,not about aliasing
+pass/issues/issue-3794.rs,no,not about aliasing
+pass/issues/issue-5917.rs,no,not about aliasing
+pass/issues/issue-73223.rs,no,not about aliasing
+pass/issues/issue-91636.rs,no,not about aliasing
+pass/issues/issue-94371.rs,no,not about aliasing
+pass/issues/issue-miri-1050-1.rs,yes,new
+pass/issues/issue-miri-1050-2.rs,yes,new
+pass/issues/issue-miri-1075.rs,no,not about aliasing
+pass/issues/issue-miri-133.rs,no,not about aliasing
+pass/issues/issue-miri-184.rs,no,not about aliasing
+pass/issues/issue-miri-1909.rs,yes,new
+pass/issues/issue-miri-2068.rs,no,not about aliasing (safe async code)
+pass/issues/issue-miri-2123.rs,yes,new
+pass/issues/issue-miri-3282-struct-tail-normalize.rs,yes,new
+pass/issues/issue-miri-3473.rs,yes,new
+pass/issues/issue-miri-3541-dyn-vtable-trait-normalization.rs,yes,new
+pass/issues/issue-miri-3680.rs,no,I/O/filesystem/env
+pass/issues/issue-miri-4698-stashed-diagnostic.rs,no,not about aliasing
+pass/issues/issue-miri-4793.rs,no,panics/unwinding semantics
+pass/iter.rs,no,not about aliasing (safe code)
+pass/iter_macro.rs,no,not about aliasing
+pass/last-use-in-cap-clause.rs,no,not about aliasing
+pass/leak-in-static.rs,yes,new
+pass/linked-list.rs,yes,new
+pass/loop-break-value.rs,no,not about aliasing
+pass/loops.rs,no,not about aliasing
+pass/main_result.rs,no,not about aliasing
+pass/many_shr_bor.rs,yes,new
+pass/match_slice.rs,no,not about aliasing
+pass/memchr.rs,no,not about aliasing (safe code)
+pass/memleak_ignored.rs,yes,new
+pass/miri-alloc.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/miri_start_no_std.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/miri_start_with_std.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+pass/move-arg-2-unique.rs,no,not about aliasing (safe code)
+pass/move-arg-3-unique.rs,no,not about aliasing (safe code)
+pass/move-data-across-await-point.rs,yes,new
+pass/move-uninit-primval.rs,no,not about aliasing
+pass/mpsc.rs,no,threads/concurrency
+pass/multi_arg_closure.rs,no,not about aliasing
+pass/negative_discriminant.rs,no,not about aliasing
+pass/no_core.rs,no,unsupported by Kani (#![no_core])
+pass/observed_local_mut.rs,yes,new
+pass/open_a_file_in_proc.rs,no,I/O/filesystem/env
+pass/option_box_transmute_ptr.rs,yes,new
+pass/option_eq.rs,no,not about aliasing
+pass/overflow_checks_off.rs,no,not about aliasing (arithmetic)
+pass/overlapping_assignment_aggregate_scalar.rs,yes,new
+pass/overloaded-calls-simple.rs,no,not about aliasing
+pass/packed-struct-dyn-trait.rs,yes,new
+pass/packed_struct.rs,yes,new
+pass/panic/catch_panic.rs,no,panics/unwinding semantics
+pass/panic/concurrent-panic.rs,no,panics/unwinding semantics
+pass/panic/nested_panic_caught.rs,no,panics/unwinding semantics
+pass/panic/std-panic-locations.rs,no,panics/unwinding semantics
+pass/panic/thread_panic.rs,no,panics/unwinding semantics
+pass/panic/unwind_dwarf.rs,no,panics/unwinding semantics
+pass/partially-uninit.rs,no,not about aliasing (uninitialized memory)
+pass/path.rs,no,I/O/filesystem/env
+pass/pattern-types.rs,yes,new
+pass/pointers.rs,yes,new
+pass/prefetch.rs,no,not about aliasing (prefetch hints)
+pass/products.rs,no,not about aliasing
+pass/protector-gc.rs,yes,new
+pass/provenance.rs,yes,new
+pass/ptr_int_casts.rs,yes,new
+pass/ptr_int_from_exposed.rs,yes,new
+pass/ptr_int_transmute.rs,yes,new
+pass/ptr_offset.rs,yes,new
+pass/ptr_raw.rs,yes,new
+pass/rc.rs,yes,new
+pass/reborrow-coerce-shared.rs,yes,new
+pass/recursive_static.rs,yes,new
+pass/reentrant-println.rs,no,I/O/filesystem/env
+pass/regions-lifetime-nonfree-late-bound.rs,no,not about aliasing
+pass/rename_std.rs,no,not about aliasing
+pass/rfc1623.rs,no,not about aliasing
+pass/rust-lang-org.rs,no,not about aliasing
+pass/send-is-not-static-par-for.rs,yes,new
+pass/sendable-class.rs,no,not about aliasing
+pass/shims/aarch64/intrinsics-aarch64-aes.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/aarch64/intrinsics-aarch64-crc32.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/aarch64/intrinsics-aarch64-neon.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/aarch64/intrinsics-aarch64-sha.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/available-parallelism-miri-num-cpus.rs,no,threads/concurrency
+pass/shims/available-parallelism.rs,no,threads/concurrency
+pass/shims/ctor.rs,no,FFI/foreign calls Kani doesn't model
+pass/shims/env/args.rs,no,I/O/filesystem/env
+pass/shims/env/current_dir.rs,no,I/O/filesystem/env
+pass/shims/env/current_dir_with_isolation.rs,no,I/O/filesystem/env
+pass/shims/env/current_exe.rs,no,I/O/filesystem/env
+pass/shims/env/home.rs,no,I/O/filesystem/env
+pass/shims/env/temp.rs,no,I/O/filesystem/env
+pass/shims/env/var-forward.rs,no,I/O/filesystem/env
+pass/shims/env/var-set.rs,no,I/O/filesystem/env
+pass/shims/env/var-without-isolation.rs,no,I/O/filesystem/env
+pass/shims/env/var.rs,no,I/O/filesystem/env
+pass/shims/exit.rs,no,I/O/filesystem/env
+pass/shims/fs-permissions.rs,no,I/O/filesystem/env
+pass/shims/fs-with-isolation.rs,no,I/O/filesystem/env
+pass/shims/fs.rs,no,I/O/filesystem/env
+pass/shims/hostname.rs,no,I/O/filesystem/env
+pass/shims/io.rs,no,I/O/filesystem/env
+pass/shims/loongarch/intrinsics-loongarch64-crc.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/pipe.rs,no,I/O/filesystem/env
+pass/shims/ptr_mask.rs,yes,new
+pass/shims/random.rs,no,I/O/filesystem/env
+pass/shims/sleep_long.rs,no,threads/concurrency
+pass/shims/socket-address.rs,no,I/O/filesystem/env
+pass/shims/socket-tcp-no-blocking.rs,no,I/O/filesystem/env
+pass/shims/socket-tcp.rs,no,I/O/filesystem/env
+pass/shims/socket-udp.rs,no,I/O/filesystem/env
+pass/shims/socket-unix.rs,no,I/O/filesystem/env
+pass/shims/time-with-isolation.rs,no,I/O/filesystem/env
+pass/shims/time.rs,no,I/O/filesystem/env
+pass/shims/windows-rand.rs,no,I/O/filesystem/env
+pass/shims/windows-threadname.rs,no,threads/concurrency
+pass/shims/x86/intrinsics-sha.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-adx.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-aes-vaes.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-avx.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-avx2.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-avx512.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-bmi.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-gfni.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-pclmulqdq.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-sse.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-sse2.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-sse3-ssse3.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-sse41.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-sse42.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86-vpclmulqdq.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/intrinsics-x86.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/shims/x86/rounding-error.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/slices.rs,yes,new
+pass/small_enum_size_bug.rs,no,not about aliasing
+pass/specialization.rs,no,not about aliasing
+pass/stacked_borrows/coroutine-self-referential.rs,yes,already in corpus
+pass/stacked_borrows/stack-printing.rs,yes,already in corpus
+pass/stacked_borrows/stacked-borrows.rs,yes,already in corpus
+pass/stacked_borrows/unknown-bottom-gc.rs,yes,already in corpus
+pass/stacked_borrows/zst-field-retagging-terminates.rs,yes,already in corpus
+pass/static_align.rs,no,threads/concurrency
+pass/static_memory_modification.rs,yes,new
+pass/static_mut.rs,yes,new
+pass/strange_references.rs,yes,new
+pass/strings.rs,no,not about aliasing (safe code)
+pass/subslice_array.rs,no,not about aliasing
+pass/sums.rs,no,not about aliasing
+pass/sysroot.rs,no,not about aliasing
+pass/tag-align-dyn-u64.rs,yes,new
+pass/target-cpu-implies-target-feature.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/target-spec-implies-target-feature.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+pass/thread_local-panic.rs,no,threads/concurrency
+pass/threadleak_ignored.rs,no,threads/concurrency
+pass/tls/thread_atexit.rs,no,threads/concurrency
+pass/tls/tls_leak_main_thread_allowed.rs,no,threads/concurrency
+pass/tls/tls_macro_drop.rs,no,threads/concurrency
+pass/tls/tls_macro_drop_main_thread.rs,no,threads/concurrency
+pass/tls/tls_static.rs,no,threads/concurrency
+pass/tls/win_thread_atexit.rs,no,threads/concurrency
+pass/tls/windows-tls.rs,no,threads/concurrency
+pass/too-big-type-behind-raw-ptr.rs,yes,new
+pass/too-large-primval-write-problem.rs,no,not about aliasing (32-bit only; main is empty on 64-bit)
+pass/track-caller-attribute.rs,no,not about aliasing
+pass/transmute_ptr.rs,yes,new
+pass/tree_borrows/cell-alternate-writes.rs,yes,already in corpus
+pass/tree_borrows/cell-inside-box.rs,yes,already in corpus
+pass/tree_borrows/cell-inside-struct.rs,no,Kani has no imprecise interior-mutability mode
+pass/tree_borrows/cell-lazy-write-to-surrounding.rs,yes,already in corpus
+pass/tree_borrows/copy-nonoverlapping.rs,yes,already in corpus
+pass/tree_borrows/end-of-protector.rs,yes,already in corpus
+pass/tree_borrows/formatting.rs,yes,already in corpus
+pass/tree_borrows/implicit-writes-permissions.rs,yes,already in corpus
+pass/tree_borrows/mem_forget-implicit_writes.rs,yes,already in corpus
+pass/tree_borrows/no_implicit_writes.rs,yes,already in corpus
+pass/tree_borrows/reborrow-is-read.rs,yes,already in corpus
+pass/tree_borrows/reserved.rs,yes,already in corpus
+pass/tree_borrows/retag_no_race.rs,yes,already in corpus
+pass/tree_borrows/rustc_no_writable.rs,yes,already in corpus
+pass/tree_borrows/sb_fails.rs,yes,already in corpus
+pass/tree_borrows/slice_get_mut_no_implicit_write.rs,yes,already in corpus
+pass/tree_borrows/spurious_read.rs,yes,already in corpus
+pass/tree_borrows/transmute-unsafecell.rs,yes,already in corpus
+pass/tree_borrows/tree-borrows.rs,yes,already in corpus
+pass/tree_borrows/wildcard/formatting.rs,yes,already in corpus
+pass/tree_borrows/wildcard/reborrow.rs,yes,already in corpus
+pass/tree_borrows/wildcard/undetected_ub.rs,yes,already in corpus
+pass/tree_borrows/wildcard/wildcard.rs,yes,already in corpus
+pass/trivial.rs,no,not about aliasing
+pass/try-operator-custom.rs,no,not about aliasing
+pass/tuple_like_enum_variant_constructor.rs,no,not about aliasing
+pass/tuple_like_enum_variant_constructor_pointer_opt.rs,no,not about aliasing
+pass/tuple_like_enum_variant_constructor_struct_pointer_opt.rs,no,not about aliasing
+pass/tuple_like_struct_constructor.rs,no,not about aliasing
+pass/u128.rs,no,not about aliasing (arithmetic)
+pass/underscore_pattern.rs,yes,new
+pass/union-overwrite.rs,no,not about aliasing (unions of plain data)
+pass/union.rs,no,not about aliasing (unions of plain data)
+pass/unops.rs,no,not about aliasing
+pass/unsized.rs,yes,new
+pass/validation_lifetime_resolution.rs,no,not about aliasing
+pass/vec-matching-fold.rs,no,not about aliasing (safe code)
+pass/vec.rs,yes,new
+pass/vecdeque.rs,yes,new
+pass/weak-linkage-missing.rs,no,FFI/foreign calls Kani doesn't model
+pass/without-validation.rs,yes,new
+pass/write-bytes.rs,yes,new
+pass/wtf8.rs,no,I/O/filesystem/env (Windows-only)
+pass/zero-sized-accesses-and-offsets.rs,yes,new
+pass/zst.rs,yes,new
+pass/zst_box.rs,yes,new
+pass/zst_variant_drop.rs,no,not about aliasing (safe code)
+pass-dep/concurrency/apple-futex.rs,no,threads/concurrency
+pass-dep/concurrency/apple-os-unfair-lock.rs,no,threads/concurrency
+pass-dep/concurrency/env-cleanup-data-race.rs,no,threads/concurrency
+pass-dep/concurrency/freebsd-futex.rs,no,threads/concurrency
+pass-dep/concurrency/linux-futex.rs,no,threads/concurrency
+pass-dep/concurrency/pthread-sync.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_cond_timedwait_isolated.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_cond_timedwait_relative_np_apple.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_key.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_key_drop_main_return.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_key_drop_order.rs,no,threads/concurrency
+pass-dep/concurrency/pthread_timedwait.rs,no,threads/concurrency
+pass-dep/concurrency/tls_errno.rs,no,threads/concurrency
+pass-dep/concurrency/windows_detach_terminated.rs,no,threads/concurrency
+pass-dep/concurrency/windows_init_once.rs,no,threads/concurrency
+pass-dep/concurrency/windows_join_multiple.rs,no,threads/concurrency
+pass-dep/cross_crate_async_closure_ice.rs,no,needs external crates (pass-dep/fail-dep build)
+pass-dep/extra_fn_ptr_gc.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/foreign-fn-linkname.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/freebsd-cpuset-affinity.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/getrandom.rs,no,I/O/filesystem/env
+pass-dep/gettid.rs,no,threads/concurrency
+pass-dep/issues/issue-miri-5417.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/affinity.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/blocking-io-same-fd.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/ccrandomgeneratebytes_apple.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/close-std-streams.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/env.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/epoll-blocking.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/epoll-no-blocking.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/eventfd.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fcntl_f-fullfsync_apple.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fs-flock.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fs-permissions.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fs-with-isolation.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fs.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/fstat-non-file.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/gethostname.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/gettid.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/mem.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/misc.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/mmap.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/pipe.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/poll-std-handles.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/poll.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/prctl-threadname.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/pthread-threadname.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/random.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-address.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-invalid-addr.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-tcp-no-blocking-epoll.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-tcp-no-blocking.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-tcp.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-udp-no-blocking-epoll.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-udp.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket-with-isolation.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socket.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socketpair-no-blocking.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/socketpair.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/strerror_r.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/sysconf.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/time.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/libc/uname.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/num_cpus.rs,no,I/O/filesystem/env
+pass-dep/page_size.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/page_size_override.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/regions-mock-trans.rs,no,FFI/foreign calls Kani doesn't model
+pass-dep/tempfile.rs,no,I/O/filesystem/env
+pass-dep/tokio/file-io.rs,no,unsupported by Kani (async runtime: tokio)
+pass-dep/tokio/mpsc-await.rs,no,unsupported by Kani (async runtime: tokio)
+pass-dep/tokio/poll_fns.rs,no,unsupported by Kani (async runtime: tokio)
+pass-dep/tokio/sleep.rs,no,unsupported by Kani (async runtime: tokio)
+pass-dep/tokio/socket-tcp.rs,no,unsupported by Kani (async runtime: tokio)
+pass-dep/windows-fs.rs,no,I/O/filesystem/env
+fail/alloc/alloc_error_handler.rs,no,panics/unwinding semantics
+fail/alloc/alloc_error_handler_custom.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/alloc_error_handler_no_std.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/deallocate-bad-alignment.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/deallocate-bad-size.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/deallocate-twice.rs,yes,new
+fail/alloc/global_system_mixup.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/no_global_allocator.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/reallocate-bad-size.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/reallocate-change-alloc.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/reallocate-dangling.rs,yes,new
+fail/alloc/stack_free.rs,yes,new
+fail/alloc/too_large.rs,no,not about aliasing (allocation size limit)
+fail/alloc/unsupported_big_alignment.rs,no,unsupported by Kani (custom allocator / allocator layout contract)
+fail/alloc/unsupported_non_power_two_alignment.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+fail/async-shared-mutable.rs,yes,new
+fail/both_borrows/alias_through_mutation.rs,yes,already in corpus
+fail/both_borrows/aliasing_mut1.rs,yes,already in corpus
+fail/both_borrows/aliasing_mut2.rs,yes,already in corpus
+fail/both_borrows/aliasing_mut3.rs,yes,already in corpus
+fail/both_borrows/aliasing_mut4.rs,yes,already in corpus
+fail/both_borrows/box_exclusive_violation1.rs,yes,already in corpus
+fail/both_borrows/box_noalias_violation.rs,yes,already in corpus
+fail/both_borrows/buggy_as_mut_slice.rs,yes,already in corpus
+fail/both_borrows/buggy_split_at_mut.rs,yes,already in corpus
+fail/both_borrows/closure-captured-ref.rs,yes,already in corpus
+fail/both_borrows/deallocate_against_protector1.rs,yes,already in corpus
+fail/both_borrows/deallocate_against_protector2.rs,yes,already in corpus
+fail/both_borrows/drop_in_place_protector.rs,yes,already in corpus
+fail/both_borrows/illegal_read_despite_exposed1.rs,yes,already in corpus
+fail/both_borrows/illegal_read_despite_exposed2.rs,yes,already in corpus
+fail/both_borrows/illegal_write1.rs,yes,already in corpus
+fail/both_borrows/illegal_write5.rs,yes,already in corpus
+fail/both_borrows/illegal_write6.rs,yes,already in corpus
+fail/both_borrows/illegal_write_despite_exposed1.rs,yes,already in corpus
+fail/both_borrows/invalidate_against_protector2.rs,yes,already in corpus
+fail/both_borrows/invalidate_against_protector3.rs,yes,already in corpus
+fail/both_borrows/load_invalid_shr.rs,yes,already in corpus
+fail/both_borrows/mixed_cell_deallocate.rs,yes,already in corpus
+fail/both_borrows/mixed_mutability_static.rs,yes,already in corpus
+fail/both_borrows/mut_exclusive_violation1.rs,yes,already in corpus
+fail/both_borrows/mut_exclusive_violation2.rs,yes,already in corpus
+fail/both_borrows/newtype_pair_retagging.rs,yes,already in corpus
+fail/both_borrows/newtype_retagging.rs,yes,already in corpus
+fail/both_borrows/outdated_local.rs,yes,already in corpus
+fail/both_borrows/pass_invalid_shr.rs,yes,already in corpus
+fail/both_borrows/pass_invalid_shr_option.rs,yes,already in corpus
+fail/both_borrows/pass_invalid_shr_tuple.rs,yes,already in corpus
+fail/both_borrows/retag_data_race_write.rs,yes,already in corpus
+fail/both_borrows/return_invalid_shr.rs,yes,already in corpus
+fail/both_borrows/return_invalid_shr_option.rs,yes,already in corpus
+fail/both_borrows/return_invalid_shr_tuple.rs,yes,already in corpus
+fail/both_borrows/shr_frozen_violation1.rs,yes,already in corpus
+fail/both_borrows/shr_frozen_violation2.rs,yes,already in corpus
+fail/box-cell-alias.rs,yes,new
+fail/branchless-select-i128-pointer.rs,yes,new
+fail/breakpoint.rs,no,not about aliasing (breakpoint intrinsic)
+fail/c-variadic-ignored-argument.rs,no,unsupported by Kani (C variadics)
+fail/c-variadic-mismatch-count.rs,no,unsupported by Kani (C variadics)
+fail/c-variadic-mismatch.rs,no,unsupported by Kani (C variadics)
+fail/c-variadic.rs,no,unsupported by Kani (C variadics)
+fail/concurrency/mutex-leak-move-deadlock.rs,no,threads/concurrency
+fail/concurrency/read_only_atomic_cmpxchg.rs,no,threads/concurrency
+fail/concurrency/read_only_atomic_load_acquire.rs,no,threads/concurrency
+fail/concurrency/read_only_atomic_load_large.rs,no,threads/concurrency
+fail/concurrency/yield-before-exit.rs,no,threads/concurrency
+fail/const-ub-checks.rs,no,compile-time error test
+fail/coroutine-pinned-moved.rs,yes,new
+fail/dangling_pointers/dangling_pointer_deref.rs,yes,new
+fail/dangling_pointers/dangling_pointer_deref_match_never.rs,yes,new
+fail/dangling_pointers/dangling_pointer_offset.rs,yes,new
+fail/dangling_pointers/dangling_pointer_project_underscore_let.rs,yes,new
+fail/dangling_pointers/dangling_pointer_project_underscore_let_type_annotation.rs,yes,new
+fail/dangling_pointers/dangling_pointer_project_underscore_match.rs,yes,new
+fail/dangling_pointers/dangling_pointer_to_raw_pointer.rs,yes,new
+fail/dangling_pointers/dangling_primitive.rs,yes,new
+fail/dangling_pointers/deref-invalid-ptr.rs,yes,new
+fail/dangling_pointers/deref_dangling_box.rs,yes,new
+fail/dangling_pointers/deref_dangling_ref.rs,yes,new
+fail/dangling_pointers/dyn_size.rs,yes,new
+fail/dangling_pointers/null_pointer_deref.rs,yes,new
+fail/dangling_pointers/null_pointer_write.rs,yes,new
+fail/dangling_pointers/out_of_bounds_project.rs,yes,new
+fail/dangling_pointers/out_of_bounds_read.rs,yes,new
+fail/dangling_pointers/out_of_bounds_read_neg_offset.rs,yes,new
+fail/dangling_pointers/out_of_bounds_write.rs,yes,new
+fail/dangling_pointers/stack_temporary.rs,yes,new
+fail/dangling_pointers/storage_dead_dangling.rs,yes,new
+fail/dangling_pointers/wild_pointer_deref.rs,yes,new
+fail/data_race/alloc_read_race.rs,no,threads/concurrency
+fail/data_race/alloc_write_race.rs,no,threads/concurrency
+fail/data_race/atomic_read_na_write_race1.rs,no,threads/concurrency
+fail/data_race/atomic_read_na_write_race2.rs,no,threads/concurrency
+fail/data_race/atomic_write_na_read_race1.rs,no,threads/concurrency
+fail/data_race/atomic_write_na_read_race2.rs,no,threads/concurrency
+fail/data_race/atomic_write_na_write_race1.rs,no,threads/concurrency
+fail/data_race/atomic_write_na_write_race2.rs,no,threads/concurrency
+fail/data_race/dangling_thread_async_race.rs,no,threads/concurrency
+fail/data_race/dangling_thread_race.rs,no,threads/concurrency
+fail/data_race/dealloc_read_race1.rs,no,threads/concurrency
+fail/data_race/dealloc_read_race2.rs,no,threads/concurrency
+fail/data_race/dealloc_read_race_stack.rs,no,threads/concurrency
+fail/data_race/dealloc_write_race1.rs,no,threads/concurrency
+fail/data_race/dealloc_write_race2.rs,no,threads/concurrency
+fail/data_race/dealloc_write_race_stack.rs,no,threads/concurrency
+fail/data_race/enable_after_join_to_main.rs,no,threads/concurrency
+fail/data_race/fence_after_load.rs,no,threads/concurrency
+fail/data_race/local_variable_alloc_race.rs,no,threads/concurrency
+fail/data_race/local_variable_read_race.rs,no,threads/concurrency
+fail/data_race/local_variable_write_race.rs,no,threads/concurrency
+fail/data_race/mixed_size_read_read_write.rs,no,threads/concurrency
+fail/data_race/mixed_size_read_write.rs,no,threads/concurrency
+fail/data_race/mixed_size_read_write_read.rs,no,threads/concurrency
+fail/data_race/mixed_size_write_write.rs,no,threads/concurrency
+fail/data_race/read_write_race.rs,no,threads/concurrency
+fail/data_race/read_write_race_stack.rs,no,threads/concurrency
+fail/data_race/relax_acquire_race.rs,no,threads/concurrency
+fail/data_race/release_seq_race.rs,no,threads/concurrency
+fail/data_race/release_seq_race_same_thread.rs,no,threads/concurrency
+fail/data_race/rmw_race.rs,no,threads/concurrency
+fail/data_race/stack_pop_race.rs,no,threads/concurrency
+fail/data_race/write_write_race.rs,no,threads/concurrency
+fail/data_race/write_write_race_stack.rs,no,threads/concurrency
+fail/deny_lint.rs,no,compile-time error test
+fail/dyn-call-trait-mismatch.rs,no,not about aliasing (vtable validity)
+fail/dyn-upcast-nop-wrong-trait.rs,no,not about aliasing (vtable validity)
+fail/dyn-upcast-trait-mismatch.rs,no,not about aliasing (vtable validity)
+fail/enum-set-discriminant-niche-variant-wrong.rs,no,not about aliasing (enum validity)
+fail/enum-untagged-variant-invalid-encoding.rs,no,not about aliasing (enum validity)
+fail/environ-gets-deallocated.rs,no,I/O/filesystem/env
+fail/erroneous_const.rs,no,compile-time error test
+fail/erroneous_const2.rs,no,compile-time error test
+fail/extern-extra-track-caller.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern-missing-track-caller.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern-type-field-offset.rs,no,unsupported by Kani (field offsets of extern types)
+fail/extern_static/clashing.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/in_const.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/mut_mismatch1.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/mut_mismatch2.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/mut_mismatch3.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/shim_clashing1.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/shim_clashing2.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/type_confusion.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/unsupported.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/write_immutable.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/wrong_size.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/wrong_size_shim.rs,no,FFI/foreign calls Kani doesn't model
+fail/extern_static/wrong_type.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/arg_inplace_locals_alias.rs,yes,new
+fail/function_calls/arg_inplace_locals_alias_ret.rs,yes,new
+fail/function_calls/arg_inplace_mutate.rs,yes,new
+fail/function_calls/arg_inplace_observe_after.rs,yes,new
+fail/function_calls/arg_inplace_observe_during.rs,yes,new
+fail/function_calls/check_arg_abi.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/check_arg_count_abort.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/check_arg_count_too_few_args.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/check_arg_count_too_many_args.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/check_callback_abi.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/exported_symbol_abi_mismatch.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/exported_symbol_bad_unwind1.rs,no,panics/unwinding semantics
+fail/function_calls/exported_symbol_bad_unwind2.rs,no,panics/unwinding semantics
+fail/function_calls/exported_symbol_clashing.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/exported_symbol_shim_clashing.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/exported_symbol_wrong_arguments.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/exported_symbol_wrong_type.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/not_the_same_c_type.rs,no,FFI/foreign calls Kani doesn't model
+fail/function_calls/return_pointer_aliasing_read.rs,yes,new
+fail/function_calls/return_pointer_aliasing_write.rs,yes,new
+fail/function_calls/return_pointer_aliasing_write_tail_call.rs,yes,new
+fail/function_calls/return_pointer_on_unwind.rs,no,panics/unwinding semantics
+fail/function_calls/simd_feature_flag_difference.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/function_calls/target_feature.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/function_calls/target_feature_wasm.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/function_pointers/abi_mismatch_array_vs_struct.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_closure_non_capturing.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_int_vs_float.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_raw_pointer.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_repr_C.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_return_type.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_simple.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_too_few_args.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_too_many_args.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_vector.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_zst_array.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_zst_repr_C.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/abi_mismatch_zst_transparent_array.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/cast_box_int_to_fn_ptr.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/cast_int_to_fn_ptr.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/deref_fn_ptr.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/execute_memory.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/function_pointers/fn_ptr_offset.rs,no,not about aliasing (fn pointer ABI / validity)
+fail/intrinsic_fallback_is_spec.rs,no,not about aliasing
+fail/intrinsics/assume.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/codeview-annotation.rs,no,not about aliasing
+fail/intrinsics/copy_overflow.rs,yes,new
+fail/intrinsics/copy_overlapping.rs,yes,new
+fail/intrinsics/copy_unaligned.rs,yes,new
+fail/intrinsics/ctlz_nonzero.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/cttz_nonzero.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/disjoint_bitor.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/div-by-zero.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/exact_div1.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/exact_div2.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/exact_div3.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/exact_div4.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/fast_math_both.rs,no,not about aliasing (float semantics)
+fail/intrinsics/fast_math_first.rs,no,not about aliasing (float semantics)
+fail/intrinsics/fast_math_result.rs,no,not about aliasing (float semantics)
+fail/intrinsics/fast_math_second.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_inf1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_infneg1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_nan.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_nanneg.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_neg.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_too_big1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_too_big2.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_32_too_small1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_inf1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_infneg1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_infneg2.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_nan.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_neg.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big2.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big3.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big4.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big5.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big6.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_big7.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_small1.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_small2.rs,no,not about aliasing (float semantics)
+fail/intrinsics/float_to_int_64_too_small3.rs,no,not about aliasing (float semantics)
+fail/intrinsics/funnel_shl.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/funnel_shr.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/intrinsic_target_feature.rs,no,not about aliasing
+fail/intrinsics/ptr_metadata_uninit_slice_data.rs,yes,new
+fail/intrinsics/ptr_metadata_uninit_slice_len.rs,yes,new
+fail/intrinsics/ptr_metadata_uninit_thin.rs,yes,new
+fail/intrinsics/ptr_offset_from_different_allocs.rs,yes,new
+fail/intrinsics/ptr_offset_from_different_ints.rs,yes,new
+fail/intrinsics/ptr_offset_from_oob.rs,yes,new
+fail/intrinsics/ptr_offset_from_unsigned_neg.rs,yes,new
+fail/intrinsics/ptr_offset_int_plus_int.rs,yes,new
+fail/intrinsics/ptr_offset_int_plus_ptr.rs,yes,new
+fail/intrinsics/ptr_offset_out_of_bounds.rs,yes,new
+fail/intrinsics/ptr_offset_out_of_bounds_neg.rs,yes,new
+fail/intrinsics/ptr_offset_out_of_bounds_neg2.rs,yes,new
+fail/intrinsics/ptr_offset_overflow.rs,yes,new
+fail/intrinsics/ptr_offset_unsigned_overflow.rs,yes,new
+fail/intrinsics/rem-by-zero.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/simd-div-by-zero.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-div-overflow.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-extract.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-float-to-int.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-funnel_shl-too-far.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-funnel_shr-too-far.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-gather.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-reduce-invalid-bool.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-rem-by-zero.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-scatter.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-select-invalid-bool.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-shl-too-far.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd-shr-too-far.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd_masked_load_element_misaligned.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd_masked_load_vector_misaligned.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd_masked_store_element_misaligned.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/simd_masked_store_vector_misaligned.rs,no,unsupported by Kani (SIMD / target-specific intrinsics)
+fail/intrinsics/typed-swap-invalid-array.rs,no,not about aliasing (value validity)
+fail/intrinsics/typed-swap-invalid-scalar.rs,no,not about aliasing (value validity)
+fail/intrinsics/typed-swap-overlap.rs,yes,new
+fail/intrinsics/unchecked_add1.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_add2.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_div1.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_mul1.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_mul2.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_shl.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_shl2.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_shr.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_sub1.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/unchecked_sub2.rs,no,not about aliasing (arithmetic)
+fail/intrinsics/uninit_uninhabited_type.rs,no,not about aliasing (value validity)
+fail/intrinsics/write_bytes_overflow.rs,yes,new
+fail/intrinsics/zero_fn_ptr.rs,no,not about aliasing (value validity)
+fail/issue-miri-1112.rs,no,not about aliasing (vtable validity)
+fail/issue-miri-3288-ice-symbolic-alignment-extern-static.rs,no,FFI/foreign calls Kani doesn't model
+fail/layout_cycle.rs,no,compile-time error test
+fail/match/all_variants_uninhabited.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/deref-in-pattern.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/if-let-deref-in-pattern.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/if-let-partial-pattern.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/partial-pattern.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/uninhabited-variant1.rs,no,not about aliasing (pattern matching validity)
+fail/match/closures/uninhabited-variant2.rs,no,not about aliasing (pattern matching validity)
+fail/match/only_inhabited_variant.rs,no,not about aliasing (pattern matching validity)
+fail/match/single_variant.rs,no,not about aliasing (pattern matching validity)
+fail/match/single_variant_uninit.rs,no,not about aliasing (pattern matching validity)
+fail/memleak.rs,no,not about aliasing (memory leak detection)
+fail/memleak_no_backtrace.rs,no,not about aliasing (memory leak detection)
+fail/memleak_rc.rs,no,not about aliasing (memory leak detection)
+fail/miri_start_wrong_sig.rs,no,compile-time error test
+fail/modifying_constants.rs,yes,new
+fail/never_match_never.rs,no,not about aliasing (never-type validity)
+fail/never_say_never.rs,no,not about aliasing (never-type validity)
+fail/never_transmute_humans.rs,no,not about aliasing (never-type validity)
+fail/never_transmute_void.rs,no,not about aliasing (never-type validity)
+fail/no_main.rs,no,compile-time error test
+fail/overlapping_assignment.rs,yes,new
+fail/overlapping_assignment_aggregate.rs,yes,new
+fail/panic/abort_unwind.rs,no,panics/unwinding semantics
+fail/panic/bad_unwind.rs,no,panics/unwinding semantics
+fail/panic/double_panic.rs,no,panics/unwinding semantics
+fail/panic/no_std.rs,no,panics/unwinding semantics
+fail/panic/panic_abort1.rs,no,panics/unwinding semantics
+fail/panic/panic_abort2.rs,no,panics/unwinding semantics
+fail/panic/panic_abort3.rs,no,panics/unwinding semantics
+fail/panic/panic_abort4.rs,no,panics/unwinding semantics
+fail/panic/tls_macro_const_drop_panic.rs,no,panics/unwinding semantics
+fail/panic/tls_macro_drop_panic.rs,no,panics/unwinding semantics
+fail/panic/unwind_panic_abort.rs,no,panics/unwinding semantics
+fail/provenance/int_copy_looses_provenance0.rs,yes,new
+fail/provenance/int_copy_looses_provenance1.rs,yes,new
+fail/provenance/int_copy_looses_provenance2.rs,yes,new
+fail/provenance/int_copy_looses_provenance3.rs,yes,new
+fail/provenance/mix-ptrs1.rs,yes,new
+fail/provenance/mix-ptrs2.rs,yes,new
+fail/provenance/pointer_partial_overwrite.rs,yes,new
+fail/provenance/provenance_transmute.rs,yes,new
+fail/provenance/ptr_copy_loses_partial_provenance0.rs,yes,new
+fail/provenance/ptr_copy_loses_partial_provenance1.rs,yes,new
+fail/provenance/ptr_int_unexposed.rs,yes,new
+fail/provenance/ptr_invalid.rs,yes,new
+fail/provenance/ptr_invalid_offset.rs,yes,new
+fail/provenance/strict_provenance_cast.rs,yes,new
+fail/ptr_swap_nonoverlapping.rs,yes,new
+fail/rc_as_ptr.rs,yes,new
+fail/read_from_trivial_switch.rs,no,not about aliasing (uninitialized memory)
+fail/reading_half_a_pointer.rs,yes,new
+fail/rustc-error.rs,no,compile-time error test
+fail/rustc-error2.rs,no,compile-time error test
+fail/shims/backtrace/bad-backtrace-flags.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/backtrace/bad-backtrace-resolve-flags.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/backtrace/bad-backtrace-resolve-names-flags.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/backtrace/bad-backtrace-size-flags.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/ctor_ub.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/ctor_wrong_ret_type.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/fs/isolated_file.rs,no,I/O/filesystem/env
+fail/shims/input_arg_mismatch.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/isolated_stdin.rs,no,I/O/filesystem/env
+fail/shims/macos_tlv_atexit_wrong_abi.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/pthread_key_create_wrong_pointee_type.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/return_type_mismatch.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/shim_arg_size.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/vararg_callee_signature_mismatch.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/vararg_caller_signature_mismatch.rs,no,FFI/foreign calls Kani doesn't model
+fail/shims/wrong_fixed_arg_count.rs,no,FFI/foreign calls Kani doesn't model
+fail/stacked_borrows/disable_mut_does_not_merge_srw.rs,yes,already in corpus
+fail/stacked_borrows/drop_in_place_retag.rs,yes,already in corpus
+fail/stacked_borrows/exposed_only_ro.rs,yes,already in corpus
+fail/stacked_borrows/fnentry_invalidation.rs,yes,already in corpus
+fail/stacked_borrows/fnentry_invalidation2.rs,yes,already in corpus
+fail/stacked_borrows/illegal_dealloc1.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read1.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read2.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read3.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read4.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read5.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read6.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read7.rs,yes,already in corpus
+fail/stacked_borrows/illegal_read8.rs,yes,already in corpus
+fail/stacked_borrows/illegal_write2.rs,yes,already in corpus
+fail/stacked_borrows/illegal_write3.rs,yes,already in corpus
+fail/stacked_borrows/illegal_write4.rs,yes,already in corpus
+fail/stacked_borrows/interior_mut1.rs,yes,already in corpus
+fail/stacked_borrows/interior_mut2.rs,yes,already in corpus
+fail/stacked_borrows/invalidate_against_protector1.rs,yes,already in corpus
+fail/stacked_borrows/load_invalid_mut.rs,yes,already in corpus
+fail/stacked_borrows/pass_invalid_mut.rs,yes,already in corpus
+fail/stacked_borrows/pointer_smuggling.rs,yes,already in corpus
+fail/stacked_borrows/raw_tracking.rs,yes,already in corpus
+fail/stacked_borrows/retag_data_race_protected_read.rs,yes,already in corpus
+fail/stacked_borrows/retag_data_race_read.rs,yes,already in corpus
+fail/stacked_borrows/return_invalid_mut.rs,yes,already in corpus
+fail/stacked_borrows/return_invalid_mut_option.rs,yes,already in corpus
+fail/stacked_borrows/return_invalid_mut_tuple.rs,yes,already in corpus
+fail/stacked_borrows/shared_rw_borrows_are_weak1.rs,yes,already in corpus
+fail/stacked_borrows/shared_rw_borrows_are_weak2.rs,yes,already in corpus
+fail/stacked_borrows/static_memory_modification.rs,yes,already in corpus
+fail/stacked_borrows/track_caller.rs,yes,already in corpus
+fail/stacked_borrows/transmute-is-no-escape.rs,yes,already in corpus
+fail/stacked_borrows/unescaped_local.rs,yes,already in corpus
+fail/stacked_borrows/unescaped_static.rs,yes,already in corpus
+fail/stacked_borrows/zst_slice.rs,yes,already in corpus
+fail/static_memory_modification1.rs,yes,new
+fail/static_memory_modification2.rs,yes,new
+fail/static_memory_modification3.rs,yes,new
+fail/storage-live-dead-var.rs,no,not about aliasing (MIR local liveness)
+fail/storage-live-resets-var.rs,no,not about aliasing (MIR local liveness)
+fail/tail_calls/cc-mismatch.rs,no,not about aliasing (ABI mismatch)
+fail/tail_calls/dangling-local-var.rs,yes,new
+fail/tail_calls/signature-mismatch-arg.rs,no,not about aliasing (ABI mismatch)
+fail/terminate-terminator.rs,no,panics/unwinding semantics
+fail/tls/tls_static_dealloc.rs,no,threads/concurrency
+fail/tls_macro_leak.rs,no,threads/concurrency
+fail/tls_static_leak.rs,no,threads/concurrency
+fail/tree_borrows/alternate-read-write.rs,yes,already in corpus
+fail/tree_borrows/cell-inside-struct.rs,yes,already in corpus
+fail/tree_borrows/error-range.rs,yes,already in corpus
+fail/tree_borrows/fnentry_invalidation.rs,yes,already in corpus
+fail/tree_borrows/frozen-lazy-write-to-surrounding.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/as_mut_ptr.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/fnentry_invalidation.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/ptr_write.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/ptr_write_box.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/ptr_write_unsafe_cell.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/retag_is_race.rs,yes,already in corpus
+fail/tree_borrows/implicit_writes/static_memory_modification.rs,yes,already in corpus
+fail/tree_borrows/outside-range.rs,yes,already in corpus
+fail/tree_borrows/parent_read_freezes_raw_mut.rs,yes,already in corpus
+fail/tree_borrows/pass_invalid_mut.rs,yes,already in corpus
+fail/tree_borrows/protector-write-lazy.rs,yes,already in corpus
+fail/tree_borrows/repeated_foreign_read_lazy_conflicted.rs,yes,already in corpus
+fail/tree_borrows/reserved/cell-protected-write.rs,yes,already in corpus
+fail/tree_borrows/reserved/int-protected-write.rs,yes,already in corpus
+fail/tree_borrows/reservedim_spurious_write.rs,yes,already in corpus
+fail/tree_borrows/return_invalid_mut.rs,yes,already in corpus
+fail/tree_borrows/spurious_read.rs,yes,already in corpus
+fail/tree_borrows/strongly-protected.rs,yes,already in corpus
+fail/tree_borrows/subtree_traversal_skipping_diagnostics.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_from_main.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_main.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_main_invalid_exposed.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_main_invalid_exposed2.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_newer.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_newer_exposed.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_older.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_older_invalid_exposed.rs,yes,already in corpus
+fail/tree_borrows/wildcard/cross_tree_update_older_invalid_exposed2.rs,yes,already in corpus
+fail/tree_borrows/wildcard/dealloc.rs,yes,already in corpus
+fail/tree_borrows/wildcard/gc.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_child.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_child_unique_writer.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_siblings_disable.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_siblings_foreign.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_siblings_local.rs,yes,already in corpus
+fail/tree_borrows/wildcard/multi_exposed_siblings_unique_writer.rs,yes,already in corpus
+fail/tree_borrows/wildcard/protected_wildcard.rs,yes,already in corpus
+fail/tree_borrows/wildcard/protector_conflicted.rs,yes,already in corpus
+fail/tree_borrows/wildcard/protector_release.rs,yes,already in corpus
+fail/tree_borrows/wildcard/protector_release2.rs,yes,already in corpus
+fail/tree_borrows/wildcard/single_exposed_disable.rs,yes,already in corpus
+fail/tree_borrows/wildcard/single_exposed_foreign.rs,yes,already in corpus
+fail/tree_borrows/wildcard/single_exposed_local.rs,yes,already in corpus
+fail/tree_borrows/wildcard/single_exposed_only_ro.rs,yes,already in corpus
+fail/tree_borrows/wildcard/strongly_protected_wildcard.rs,yes,already in corpus
+fail/tree_borrows/wildcard/subtree_internal_relatedness.rs,yes,already in corpus
+fail/tree_borrows/wildcard/subtree_internal_relatedness_wildcard.rs,yes,already in corpus
+fail/tree_borrows/write-during-2phase.rs,yes,already in corpus
+fail/type-too-large.rs,no,not about aliasing (type size)
+fail/unaligned_pointers/alignment.rs,yes,new
+fail/unaligned_pointers/atomic_unaligned.rs,yes,new
+fail/unaligned_pointers/drop_in_place.rs,yes,new
+fail/unaligned_pointers/dyn_alignment.rs,yes,new
+fail/unaligned_pointers/field_requires_parent_struct_alignment.rs,yes,new
+fail/unaligned_pointers/field_requires_parent_struct_alignment2.rs,yes,new
+fail/unaligned_pointers/intptrcast_alignment_check.rs,yes,new
+fail/unaligned_pointers/maybe_dangling_unalighed.rs,yes,new
+fail/unaligned_pointers/promise_alignment.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+fail/unaligned_pointers/promise_alignment_zero.rs,no,"Miri-specific helper or extern (check_nondet, miri_* functions, #[miri_start])"
+fail/unaligned_pointers/reference_to_packed.rs,yes,new
+fail/unaligned_pointers/unaligned_ptr1.rs,yes,new
+fail/unaligned_pointers/unaligned_ptr2.rs,yes,new
+fail/unaligned_pointers/unaligned_ptr3.rs,yes,new
+fail/unaligned_pointers/unaligned_ptr4.rs,yes,new
+fail/unaligned_pointers/unaligned_ptr_zst.rs,yes,new
+fail/unaligned_pointers/unaligned_ref_addr_of.rs,yes,new
+fail/uninit/padding-enum.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/padding-pair.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/padding-struct-in-union.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/padding-struct.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/padding-union.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/padding-wide-ptr.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/transmute-pair-uninit.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/uninit-after-aggregate-assign.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/uninit_alloc_diagnostic.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/uninit_alloc_diagnostic_with_provenance.rs,no,not about aliasing (uninitialized memory)
+fail/uninit/uninit_byte_read.rs,no,not about aliasing (uninitialized memory)
+fail/unreachable.rs,no,not about aliasing
+fail/unsupported_foreign_function.rs,no,FFI/foreign calls Kani doesn't model
+fail/unwind-action-terminate.rs,no,panics/unwinding semantics
+fail/validity/box-custom-alloc-dangling-ptr.rs,no,not about aliasing (value validity)
+fail/validity/box-custom-alloc-invalid-alloc.rs,no,not about aliasing (value validity)
+fail/validity/call_null_ref_fn_def.rs,no,not about aliasing (value validity)
+fail/validity/cast_dangling_ref.rs,yes,new
+fail/validity/cast_fn_ptr_invalid.rs,no,not about aliasing (value validity)
+fail/validity/cast_fn_ptr_invalid_callee_arg.rs,no,not about aliasing (value validity)
+fail/validity/cast_fn_ptr_invalid_callee_ret.rs,no,not about aliasing (value validity)
+fail/validity/cast_fn_ptr_invalid_caller_arg.rs,no,not about aliasing (value validity)
+fail/validity/cast_fn_ptr_invalid_caller_ret.rs,no,not about aliasing (value validity)
+fail/validity/cast_null_ref.rs,yes,new
+fail/validity/cast_raw_ptr_invalid_vtable.rs,no,not about aliasing (value validity)
+fail/validity/cast_unaligned_ref.rs,yes,new
+fail/validity/dangling_ref1.rs,yes,new
+fail/validity/dangling_ref2.rs,yes,new
+fail/validity/dangling_ref3.rs,yes,new
+fail/validity/deref_dangling_box.rs,yes,new
+fail/validity/deref_dangling_ref.rs,yes,new
+fail/validity/deref_null_box.rs,yes,new
+fail/validity/deref_null_ref.rs,yes,new
+fail/validity/deref_raw_ptr_no_vtable.rs,no,not about aliasing (value validity)
+fail/validity/deref_raw_ptr_wrong_vtable.rs,no,not about aliasing (value validity)
+fail/validity/deref_unaligned_box.rs,yes,new
+fail/validity/deref_unaligned_ref.rs,yes,new
+fail/validity/dyn-transmute-inner-binder.rs,no,not about aliasing (value validity)
+fail/validity/fn_arg_never_type.rs,no,not about aliasing (value validity)
+fail/validity/invalid_bool.rs,no,not about aliasing (value validity)
+fail/validity/invalid_bool_op.rs,no,not about aliasing (value validity)
+fail/validity/invalid_bool_uninit.rs,no,not about aliasing (value validity)
+fail/validity/invalid_char.rs,no,not about aliasing (value validity)
+fail/validity/invalid_char_cast.rs,no,not about aliasing (value validity)
+fail/validity/invalid_char_match.rs,no,not about aliasing (value validity)
+fail/validity/invalid_char_op.rs,no,not about aliasing (value validity)
+fail/validity/invalid_char_uninit.rs,no,not about aliasing (value validity)
+fail/validity/invalid_enum_cast.rs,no,not about aliasing (value validity)
+fail/validity/invalid_enum_op.rs,no,not about aliasing (value validity)
+fail/validity/invalid_enum_op_discr_uninhabited.rs,no,not about aliasing (value validity)
+fail/validity/invalid_enum_op_niche_out_of_range.rs,no,not about aliasing (value validity)
+fail/validity/invalid_enum_tag.rs,no,not about aliasing (value validity)
+fail/validity/invalid_fnptr_null.rs,no,not about aliasing (value validity)
+fail/validity/invalid_fnptr_uninit.rs,no,not about aliasing (value validity)
+fail/validity/invalid_int_op.rs,no,not about aliasing (value validity)
+fail/validity/invalid_wide_raw.rs,yes,new
+fail/validity/match_binder_checks_validity1.rs,no,not about aliasing (value validity)
+fail/validity/match_binder_checks_validity2.rs,no,not about aliasing (value validity)
+fail/validity/maybe_dangling_null.rs,yes,new
+fail/validity/maybe_dangling_ref_too_big.rs,yes,new
+fail/validity/nonzero.rs,no,not about aliasing (value validity)
+fail/validity/ptr_metadata_invalid_vtable.rs,no,not about aliasing (value validity)
+fail/validity/recursive-validity-box-bool.rs,no,not about aliasing (value validity)
+fail/validity/recursive-validity-ref-bool.rs,no,not about aliasing (value validity)
+fail/validity/ref_to_uninhabited1.rs,no,not about aliasing (value validity)
+fail/validity/ref_to_uninhabited2.rs,no,not about aliasing (value validity)
+fail/validity/too-big-slice.rs,yes,new
+fail/validity/too-big-unsized.rs,yes,new
+fail/validity/transmute_through_ptr.rs,yes,new
+fail/validity/uninhabited_variant.rs,no,not about aliasing (value validity)
+fail/validity/uninit_float.rs,no,not about aliasing (value validity)
+fail/validity/uninit_integer.rs,no,not about aliasing (value validity)
+fail/validity/uninit_raw_ptr.rs,no,not about aliasing (value validity)
+fail/validity/wrong-dyn-trait-assoc-type.rs,no,not about aliasing (value validity)
+fail/validity/wrong-dyn-trait-generic.rs,no,not about aliasing (value validity)
+fail/validity/wrong-dyn-trait.rs,no,not about aliasing (value validity)
+fail/weak_memory/weak_uninit.rs,no,threads/concurrency
+fail/zst_local_oob.rs,yes,new
+fail-dep/concurrency/apple_os_unfair_lock_assert_not_owner.rs,no,threads/concurrency
+fail-dep/concurrency/apple_os_unfair_lock_assert_owner.rs,no,threads/concurrency
+fail-dep/concurrency/apple_os_unfair_lock_move_deadlock.rs,no,threads/concurrency
+fail-dep/concurrency/apple_os_unfair_lock_move_with_queue.rs,no,threads/concurrency
+fail-dep/concurrency/apple_os_unfair_lock_reentrant.rs,no,threads/concurrency
+fail-dep/concurrency/apple_os_unfair_lock_unowned.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_cond_double_destroy.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_cond_move.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_condattr_double_destroy.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_create_main_terminate.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_create_too_few_args.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_create_too_many_args.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_join_detached.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_join_joined.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_join_main.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_join_multiple.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_join_self.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_NULL_reentrant.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_deadlock.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_default_reentrant.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_destroy_locked.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_double_destroy.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_free_while_queued.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_move.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_normal_reentrant.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_normal_unlock_unlocked.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_overwrite.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_read_while_queued.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_staticinit_reentrant.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_write_while_queued.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutex_wrong_owner.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_mutexattr_double_destroy.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_destroy_read_locked.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_destroy_write_locked.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_double_destroy.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_read_write_deadlock_single_thread.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_read_wrong_owner.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_unlock_unlocked.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_write_read_deadlock.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_write_read_deadlock_single_thread.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_write_write_deadlock.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_write_write_deadlock_single_thread.rs,no,threads/concurrency
+fail-dep/concurrency/libc_pthread_rwlock_write_wrong_owner.rs,no,threads/concurrency
+fail-dep/concurrency/libx_pthread_rwlock_moved.rs,no,threads/concurrency
+fail-dep/concurrency/pthread_getname_invalid.rs,no,threads/concurrency
+fail-dep/concurrency/pthread_key_dtor_wrong_abi.rs,no,threads/concurrency
+fail-dep/concurrency/pthread_setname_invalid.rs,no,threads/concurrency
+fail-dep/concurrency/windows_join_detached.rs,no,threads/concurrency
+fail-dep/concurrency/windows_join_main.rs,no,threads/concurrency
+fail-dep/concurrency/windows_join_self.rs,no,threads/concurrency
+fail-dep/concurrency/windows_thread_invalid.rs,no,threads/concurrency
+fail-dep/libc/affinity.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/aligned_alloc_size_zero_leak.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/dirfd-closed.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/dirfd-replaced.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/env-set_var-data-race.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/eventfd-close-while-blocked.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/eventfd_block_read_twice.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/eventfd_block_write_twice.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/fcntl_fsetfl_while_blocking.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/fs/mkstemp_immutable_arg.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/fs/read_from_stdout.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/fs/unix_open_missing_required_mode.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/fs/write_to_stdin.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc-epoll-data-race.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc-gethostname-length-exceeds-buffer.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc-gethostname-null.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc-gethostname-zero-length.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc-read-and-uninit-premature-eof.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc_epoll_block_two_thread.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/libc_epoll_unsupported_fd.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/madvise_out_of_bounds.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/malloc_usable_size.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/malloc_usable_size_interior.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/malloc_usable_size_stack.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/malloc_zero_double_free.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/malloc_zero_memory_leak.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memchr_null.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memcmp_null.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memcmp_oob.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memcmp_zero.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memcpy_zero.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memrchr_null.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/memset_null.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/mmap_invalid_dealloc.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/mmap_use_after_munmap.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/mprotect_out_of_bounds.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/munmap_partial.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/open_wrong_var_arg_type.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/posix_memalign_size_zero_double_free.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/posix_memalign_size_zero_leak.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/prctl-get-name-buffer-too-small.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/realloc-zero.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/socket-tcp-connect-after-failed-connection.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/socketpair-data-race.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/socketpair_block_read_twice.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/socketpair_block_write_twice.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/libc/unsupported_incomplete_function.rs,no,FFI/foreign calls Kani doesn't model
+fail-dep/win/duplicate-pseudo-handle.rs,no,FFI/foreign calls Kani doesn't model

@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r078,cd011a93e,intrinsics::verify::check_write_via_move_char,verified,,57.136738,56.44,1598,10

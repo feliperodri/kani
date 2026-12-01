@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch26-on-r065,cd011a93e,rcs::rc::verify::harness_drop_unique_rc_u8_weak_present,oom,,,264.86,13393,6

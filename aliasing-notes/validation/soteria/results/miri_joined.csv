@@ -1,0 +1,166 @@
+file,threads,miri_tb,kani,kani_secs,soteria,soteria_detail,soteria_secs,soteria_rss_kb,s_class,k_class
+fail/both_borrows/alias_through_mutation.rs,False,UB,UB,6.0436,UB,Aliasing_error,0.30,72440,both UB,both UB
+fail/both_borrows/aliasing_mut1.rs,False,UB,UNKNOWN,2.88847,UB,Aliasing_error,0.30,74276,both UB,inconclusive/other
+fail/both_borrows/aliasing_mut2.rs,False,UB,UNKNOWN,5.26847,UB,Aliasing_error,0.31,99348,both UB,inconclusive/other
+fail/both_borrows/aliasing_mut3.rs,False,UB,UNKNOWN,5.23838,UB,Aliasing_error,0.32,99756,both UB,inconclusive/other
+fail/both_borrows/aliasing_mut4.rs,False,UB,UNKNOWN,6.78643,UB,Aliasing_error,0.32,100864,both UB,inconclusive/other
+fail/both_borrows/box_exclusive_violation1.rs,False,UB,UB,23.4781,UB,Aliasing_error,0.34,110080,both UB,both UB
+fail/both_borrows/box_noalias_violation.rs,False,UB,UB,5.56883,UB,Aliasing_error,0.31,99592,both UB,both UB
+fail/both_borrows/buggy_as_mut_slice.rs,False,UB,UB,47.583,UB,Aliasing_error,0.43,115808,both UB,both UB
+fail/both_borrows/buggy_split_at_mut.rs,False,UB,UB,10.2149,UB,Aliasing_error,0.37,107140,both UB,both UB
+fail/both_borrows/closure-captured-ref.rs,False,UB,UB,24.8112,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.37,111452,both UB,both UB
+fail/both_borrows/deallocate_against_protector1.rs,False,UB,UNKNOWN,24.6811,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.39,111056,both UB,inconclusive/other
+fail/both_borrows/deallocate_against_protector2.rs,False,UB,UNKNOWN,18.075,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.36,111224,both UB,inconclusive/other
+fail/both_borrows/drop_in_place_protector.rs,False,UB,UB,7.00947,UB,Aliasing_error,0.36,99408,both UB,both UB
+fail/both_borrows/illegal_read_despite_exposed1.rs,False,UB,UB,4.05267,PASS,ok,0.32,69836,missed UB,both UB
+fail/both_borrows/illegal_read_despite_exposed2.rs,False,UB,UB,4.56116,PASS,ok,0.31,69600,missed UB,both UB
+fail/both_borrows/illegal_write1.rs,False,UB,UB,16.4818,UB,Aliasing_error,0.35,107904,both UB,both UB
+fail/both_borrows/illegal_write5.rs,False,UB,UB,2.98736,UB,Aliasing_error,0.30,71016,both UB,both UB
+fail/both_borrows/illegal_write6.rs,False,UB,UB,3.89613,UB,Aliasing_error,0.30,70936,both UB,both UB
+fail/both_borrows/illegal_write_despite_exposed1.rs,False,UB,UB,3.89159,PASS,ok,0.30,69556,missed UB,both UB
+fail/both_borrows/invalidate_against_protector2.rs,False,UB,UB,3.54698,UB,Aliasing_error,0.31,71072,both UB,both UB
+fail/both_borrows/invalidate_against_protector3.rs,False,UB,UB,6.94158,UB,Aliasing_error,0.33,103712,both UB,both UB
+fail/both_borrows/load_invalid_shr.rs,False,UB,UB,19.904,PASS,ok,0.35,107652,missed UB,both UB
+fail/both_borrows/mixed_cell_deallocate.rs,False,UB,UB,15.0875,PASS,ok,0.34,109104,missed UB,both UB
+fail/both_borrows/mixed_mutability_static.rs,False,UB,UB,2.48463,PASS,ok,0.32,97132,missed UB,both UB
+fail/both_borrows/mut_exclusive_violation1.rs,False,UB,UB,5.42512,UB,Aliasing_error,0.31,91576,both UB,both UB
+fail/both_borrows/mut_exclusive_violation2.rs,False,UB,UB,7.21651,UB,Aliasing_error,0.31,92060,both UB,both UB
+fail/both_borrows/newtype_pair_retagging.rs,False,UB,UB,25.9976,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.38,111108,both UB,both UB
+fail/both_borrows/newtype_retagging.rs,False,UB,UB,25.9765,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.38,111384,both UB,both UB
+fail/both_borrows/outdated_local.rs,False,UB,UB,2.8794,UB,Aliasing_error,0.46,136240,both UB,both UB
+fail/both_borrows/pass_invalid_shr.rs,False,UB,UB,3.69155,UB,Aliasing_error,0.31,70996,both UB,both UB
+fail/both_borrows/pass_invalid_shr_option.rs,False,UB,UB,3.70337,UB,Aliasing_error,0.32,91260,both UB,both UB
+fail/both_borrows/pass_invalid_shr_tuple.rs,False,UB,UB,4.87354,UB,Aliasing_error,0.32,74944,both UB,both UB
+fail/both_borrows/retag_data_race_write.rs,True,UB,FAIL_OTHER,552.233,UNSUPPORTED,an_unsupported_feature_was_reached,1.19,230216,inconclusive/other,inconclusive/other
+fail/both_borrows/return_invalid_shr.rs,False,UB,UB,3.86419,UB,Aliasing_error,0.30,73600,both UB,both UB
+fail/both_borrows/return_invalid_shr_option.rs,False,UB,UB,4.14648,UB,Aliasing_error,0.42,91736,both UB,both UB
+fail/both_borrows/return_invalid_shr_tuple.rs,False,UB,UB,4.15108,UB,Aliasing_error,0.32,74068,both UB,both UB
+fail/both_borrows/shr_frozen_violation1.rs,False,UB,UB,25.88,UB,Aliasing_error,0.49,136744,both UB,both UB
+fail/both_borrows/shr_frozen_violation2.rs,False,UB,UB,2.71117,UB,Aliasing_error,0.31,70692,both UB,both UB
+fail/stacked_borrows/disable_mut_does_not_merge_srw.rs,False,UB,UB,3.06367,UB,Aliasing_error,0.31,69792,both UB,both UB
+fail/stacked_borrows/drop_in_place_retag.rs,False,pass,pass,2.28109,PASS,ok,0.31,94132,both pass,both pass
+fail/stacked_borrows/exposed_only_ro.rs,False,UB,UB,3.02957,PASS,ok,0.31,93528,missed UB,both UB
+fail/stacked_borrows/fnentry_invalidation.rs,False,pass,pass,2.85081,PASS,ok,0.32,78220,both pass,both pass
+fail/stacked_borrows/fnentry_invalidation2.rs,False,pass,pass,6.41073,PASS,ok,0.32,93676,both pass,both pass
+fail/stacked_borrows/illegal_dealloc1.rs,False,UB,UB,5.7882,UB,Aliasing_error,0.33,105180,both UB,both UB
+fail/stacked_borrows/illegal_read1.rs,False,pass,pass,2.75428,PASS,ok,0.31,71120,both pass,both pass
+fail/stacked_borrows/illegal_read2.rs,False,pass,pass,2.85579,PASS,ok,0.30,71136,both pass,both pass
+fail/stacked_borrows/illegal_read3.rs,False,pass,UNKNOWN,4.84141,PASS,ok,0.32,99100,both pass,inconclusive/other
+fail/stacked_borrows/illegal_read4.rs,False,pass,pass,2.70359,PASS,ok,0.30,69612,both pass,both pass
+fail/stacked_borrows/illegal_read5.rs,False,pass,pass,30.976,PASS,ok,0.41,126056,both pass,both pass
+fail/stacked_borrows/illegal_read6.rs,False,pass,pass,2.54447,PASS,ok,0.30,69648,both pass,both pass
+fail/stacked_borrows/illegal_read7.rs,False,pass,pass,4.80172,PASS,ok,0.31,94316,both pass,both pass
+fail/stacked_borrows/illegal_read8.rs,False,UB,UB,3.20178,UB,Aliasing_error,0.30,73524,both UB,both UB
+fail/stacked_borrows/illegal_write2.rs,False,pass,pass,3.71375,PASS,ok,0.30,88928,both pass,both pass
+fail/stacked_borrows/illegal_write3.rs,False,UB,UB,2.62277,UB,Aliasing_error,0.30,70120,both UB,both UB
+fail/stacked_borrows/illegal_write4.rs,False,pass,pass,2.51918,PASS,ok,0.30,72820,both pass,both pass
+fail/stacked_borrows/interior_mut1.rs,False,pass,pass,6.00517,PASS,ok,0.32,91704,both pass,both pass
+fail/stacked_borrows/interior_mut2.rs,False,pass,pass,8.32913,PASS,ok,0.31,95412,both pass,both pass
+fail/stacked_borrows/invalidate_against_protector1.rs,False,pass,pass,3.2481,PASS,ok,0.30,71028,both pass,both pass
+fail/stacked_borrows/load_invalid_mut.rs,False,pass,pass,19.7573,PASS,ok,0.35,107752,both pass,both pass
+fail/stacked_borrows/pass_invalid_mut.rs,False,pass,pass,3.48802,PASS,ok,0.30,70960,both pass,both pass
+fail/stacked_borrows/pointer_smuggling.rs,False,UB,UB,4.11571,UB,Aliasing_error,0.30,72436,both UB,both UB
+fail/stacked_borrows/raw_tracking.rs,False,UB,UB,3.08796,UB,Aliasing_error,0.29,69552,both UB,both UB
+fail/stacked_borrows/retag_data_race_protected_read.rs,True,pass,FAIL_OTHER,551.327,UNSUPPORTED,an_unsupported_feature_was_reached,1.13,227756,inconclusive/other,inconclusive/other
+fail/stacked_borrows/retag_data_race_read.rs,True,UB,FAIL_OTHER,550.787,UNSUPPORTED,an_unsupported_feature_was_reached,1.16,230480,inconclusive/other,inconclusive/other
+fail/stacked_borrows/return_invalid_mut.rs,False,pass,pass,3.84942,PASS,ok,0.32,74100,both pass,both pass
+fail/stacked_borrows/return_invalid_mut_option.rs,False,pass,pass,3.97307,PASS,ok,0.32,92016,both pass,both pass
+fail/stacked_borrows/return_invalid_mut_tuple.rs,False,pass,pass,3.74835,PASS,ok,0.30,74060,both pass,both pass
+fail/stacked_borrows/shared_rw_borrows_are_weak1.rs,False,pass,pass,7.64219,PASS,ok,0.31,92232,both pass,both pass
+fail/stacked_borrows/shared_rw_borrows_are_weak2.rs,False,UB,UB,69.0564,UB,Aliasing_error,0.40,126804,both UB,both UB
+fail/stacked_borrows/static_memory_modification.rs,False,pass,pass,2.01325,PASS,ok,0.29,73068,both pass,both pass
+fail/stacked_borrows/track_caller.rs,False,pass,pass,2.67785,PASS,ok,0.29,73684,both pass,both pass
+fail/stacked_borrows/transmute-is-no-escape.rs,False,pass,pass,2.76351,PASS,ok,0.31,94584,both pass,both pass
+fail/stacked_borrows/unescaped_local.rs,False,pass,pass,2.90033,PASS,ok,0.29,69240,both pass,both pass
+fail/stacked_borrows/unescaped_static.rs,False,pass,pass,2.84131,PASS,ok,0.31,95724,both pass,both pass
+fail/stacked_borrows/zst_slice.rs,False,pass,pass,24.0482,PASS,ok,0.44,137304,both pass,both pass
+fail/tree_borrows/alternate-read-write.rs,False,UB,UB,3.98987,UB,Aliasing_error,0.32,72028,both UB,both UB
+fail/tree_borrows/cell-inside-struct.rs,False,UB,UB,6.80906,PASS,ok,0.33,94132,missed UB,both UB
+fail/tree_borrows/error-range.rs,False,UB,COMPILE_ERROR,0.0509253,UB,Aliasing_error,0.46,135316,both UB,inconclusive/other
+fail/tree_borrows/fnentry_invalidation.rs,False,UB,UB,3.68173,UB,Aliasing_error,0.30,78648,both UB,both UB
+fail/tree_borrows/frozen-lazy-write-to-surrounding.rs,False,UB,UB,2.64178,UB,Aliasing_error,0.33,93584,both UB,both UB
+fail/tree_borrows/implicit_writes/as_mut_ptr.rs,False,pass,pass,27.0785,PASS,ok,0.50,136732,both pass,both pass
+fail/tree_borrows/implicit_writes/fnentry_invalidation.rs,False,pass,pass,2.87911,PASS,ok,0.31,78180,both pass,both pass
+fail/tree_borrows/implicit_writes/ptr_write.rs,False,pass,pass,3.0738,PASS,ok,0.48,135276,both pass,both pass
+fail/tree_borrows/implicit_writes/ptr_write_box.rs,False,pass,pass,17.1344,PASS,ok,0.49,140336,both pass,both pass
+fail/tree_borrows/implicit_writes/ptr_write_unsafe_cell.rs,False,pass,pass,5.15634,PASS,ok,0.49,136032,both pass,both pass
+fail/tree_borrows/implicit_writes/retag_is_race.rs,True,pass,FAIL_OTHER,568.201,UNSUPPORTED,an_unsupported_feature_was_reached,1.23,234484,inconclusive/other,inconclusive/other
+fail/tree_borrows/implicit_writes/static_memory_modification.rs,False,pass,pass,2.60319,PASS,ok,0.36,73396,both pass,both pass
+fail/tree_borrows/outside-range.rs,False,UB,UB,9.39812,UB,Aliasing_error,0.33,95612,both UB,both UB
+fail/tree_borrows/parent_read_freezes_raw_mut.rs,False,UB,UB,3.04327,UB,Aliasing_error,0.46,135216,both UB,both UB
+fail/tree_borrows/pass_invalid_mut.rs,False,UB,UB,4.16272,UB,Aliasing_error,0.29,71004,both UB,both UB
+fail/tree_borrows/protector-write-lazy.rs,False,UB,UB,69.3254,PASS,ok,0.53,144360,missed UB,both UB
+fail/tree_borrows/repeated_foreign_read_lazy_conflicted.rs,False,UB,UB,6.83085,PASS,ok,0.33,97180,missed UB,both UB
+fail/tree_borrows/reserved/cell-protected-write.rs,False,UB,UB,5.07562,PASS,ok,0.32,93972,missed UB,both UB
+fail/tree_borrows/reserved/int-protected-write.rs,False,UB,UB,3.63523,UB,Aliasing_error,0.31,73648,both UB,both UB
+fail/tree_borrows/reservedim_spurious_write.rs,True,UB,FAIL_OTHER,575.921,UNSUPPORTED,an_unsupported_feature_was_reached,1.31,236856,inconclusive/other,inconclusive/other
+fail/tree_borrows/return_invalid_mut.rs,False,UB,UB,4.70362,UB,Aliasing_error,0.32,74784,both UB,both UB
+fail/tree_borrows/spurious_read.rs,True,UB,FAIL_OTHER,581.199,UNSUPPORTED,an_unsupported_feature_was_reached,1.27,235576,inconclusive/other,inconclusive/other
+fail/tree_borrows/strongly-protected.rs,False,UB,UNKNOWN,24.3137,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.41,110960,both UB,inconclusive/other
+fail/tree_borrows/subtree_traversal_skipping_diagnostics.rs,False,UB,UB,3.62495,UB,Aliasing_error,0.31,91804,both UB,both UB
+fail/tree_borrows/wildcard/cross_tree_from_main.rs,False,UB,UB,5.33716,PASS,ok,0.32,70332,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_main.rs,False,UB,UB,5.15407,PASS,ok,0.31,70328,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_main_invalid_exposed.rs,False,UB,UB,5.6997,PASS,ok,0.32,70460,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_main_invalid_exposed2.rs,False,UB,UB,6.61239,PASS,ok,0.31,89000,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_newer.rs,False,UB,UB,5.76461,PASS,ok,0.31,70504,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_newer_exposed.rs,False,UB,UNKNOWN,5.68666,PASS,ok,0.30,70344,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/cross_tree_update_older.rs,False,UB,UB,5.76789,PASS,ok,0.30,70540,missed UB,both UB
+fail/tree_borrows/wildcard/cross_tree_update_older_invalid_exposed.rs,False,UB,UNKNOWN,6.20317,PASS,ok,0.30,70476,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/cross_tree_update_older_invalid_exposed2.rs,False,UB,UNKNOWN,6.35503,PASS,ok,0.31,70644,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/dealloc.rs,False,UB,UB,6.58543,PASS,ok,0.33,103532,missed UB,both UB
+fail/tree_borrows/wildcard/gc.rs,False,UB,UB,2.89976,PASS,ok,0.31,71368,missed UB,both UB
+fail/tree_borrows/wildcard/multi_exposed_child.rs,False,UB,UNKNOWN,4.29465,PASS,ok,0.31,94148,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/multi_exposed_child_unique_writer.rs,False,UB,UNKNOWN,3.2516,PASS,ok,0.32,93932,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/multi_exposed_siblings_disable.rs,False,UB,UB,4.34471,PASS,ok,0.30,70392,missed UB,both UB
+fail/tree_borrows/wildcard/multi_exposed_siblings_foreign.rs,False,UB,UB,4.39983,PASS,ok,0.31,93596,missed UB,both UB
+fail/tree_borrows/wildcard/multi_exposed_siblings_local.rs,False,UB,UB,4.47137,PASS,ok,0.31,93572,missed UB,both UB
+fail/tree_borrows/wildcard/multi_exposed_siblings_unique_writer.rs,False,UB,UNKNOWN,3.60113,PASS,ok,0.31,94340,missed UB,inconclusive/other
+fail/tree_borrows/wildcard/protected_wildcard.rs,False,UB,UB,8.12912,PASS,ok,0.31,75168,missed UB,both UB
+fail/tree_borrows/wildcard/protector_conflicted.rs,False,UB,UB,7.76933,PASS,ok,0.31,74832,missed UB,both UB
+fail/tree_borrows/wildcard/protector_release.rs,False,UB,UB,19.2028,PASS,ok,0.31,99196,missed UB,both UB
+fail/tree_borrows/wildcard/protector_release2.rs,False,UB,UB,19.8444,PASS,ok,0.32,99368,missed UB,both UB
+fail/tree_borrows/wildcard/single_exposed_disable.rs,False,UB,UB,3.73772,PASS,ok,0.30,70424,missed UB,both UB
+fail/tree_borrows/wildcard/single_exposed_foreign.rs,False,UB,UB,3.75881,PASS,ok,0.32,93684,missed UB,both UB
+fail/tree_borrows/wildcard/single_exposed_local.rs,False,UB,UB,3.43416,PASS,ok,0.32,93944,missed UB,both UB
+fail/tree_borrows/wildcard/single_exposed_only_ro.rs,False,UB,UB,3.04089,PASS,ok,0.31,93512,missed UB,both UB
+fail/tree_borrows/wildcard/strongly_protected_wildcard.rs,False,UB,UB,33.9689,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,0.38,111008,both UB,both UB
+fail/tree_borrows/wildcard/subtree_internal_relatedness.rs,False,UB,UB,6.50091,PASS,ok,0.31,70284,missed UB,both UB
+fail/tree_borrows/wildcard/subtree_internal_relatedness_wildcard.rs,False,UB,UB,6.95603,PASS,ok,0.30,70128,missed UB,both UB
+fail/tree_borrows/write-during-2phase.rs,False,UB,UB,3.63616,UB,Aliasing_error,0.45,136532,both UB,both UB
+pass/both_borrows/2phase.rs,False,pass,pass,528.809,PASS,ok,0.61,124140,both pass,both pass
+pass/both_borrows/basic_aliasing_model.rs,False,pass,FAIL_OTHER,620.532,UB,Tried_freeing_an_allocation_which_was_passed_to_a_function_by_reference,1.27,173344,false alarm,inconclusive/other
+pass/both_borrows/c_variadics.rs,False,pass,UNKNOWN,4.34422,UNSUPPORTED,an_unsupported_feature_was_reached,0.32,94736,inconclusive/other,inconclusive/other
+pass/both_borrows/int-to-ptr.rs,False,pass,pass,19.059,PASS,ok,0.49,137692,both pass,both pass
+pass/both_borrows/interior_mutability.rs,False,pass,TIMEOUT,902.112,PASS,ok,0.75,155424,both pass,inconclusive/other
+pass/both_borrows/issue-miri-2389.rs,False,pass,pass,47.982,PASS,ok,0.32,95524,both pass,both pass
+pass/both_borrows/maybe_dangling.rs,False,pass,pass,19.289,UB_OTHER,Use_after_free,0.36,112584,false alarm,both pass
+pass/both_borrows/smallvec.rs,False,pass,pass,5.1442,PASS,ok,0.33,107168,both pass,both pass
+pass/both_borrows/unsafe_pinned.rs,False,pass,pass,22.3017,UB,Aliasing_error,0.48,139208,false alarm,both pass
+pass/stacked_borrows/coroutine-self-referential.rs,False,pass,pass,16.0463,UNSUPPORTED,Can_t_execute_function_coroutine_self_referential::main_the_frontend_does_not_support_compiling_it_(Coroutine_types_are_not_supported_yet),0.32,92524,inconclusive/other,both pass
+pass/stacked_borrows/stack-printing.rs,False,ERROR,UNKNOWN,3.64552,PASS,ok,0.34,108660,inconclusive/other,inconclusive/other
+pass/stacked_borrows/stacked-borrows.rs,False,UB,UB,5.85436,UB,Aliasing_error,0.47,136416,both UB,both UB
+pass/stacked_borrows/unknown-bottom-gc.rs,False,pass,UNKNOWN,39.0073,PASS,ok,1.63,103844,both pass,inconclusive/other
+pass/stacked_borrows/zst-field-retagging-terminates.rs,False,pass,pass,1.36272,UNSUPPORTED,an_unsupported_feature_was_reached,0.33,91908,inconclusive/other,both pass
+pass/tree_borrows/cell-alternate-writes.rs,False,pass,pass,8.25437,PASS,ok,0.32,93140,both pass,both pass
+pass/tree_borrows/cell-inside-box.rs,False,pass,pass,28.3929,PASS,ok,0.52,142468,both pass,both pass
+pass/tree_borrows/cell-inside-struct.rs,False,UB,UB,6.79615,PASS,ok,0.33,93972,missed UB,both UB
+pass/tree_borrows/cell-lazy-write-to-surrounding.rs,False,pass,pass,8.3001,PASS,ok,0.34,103812,both pass,both pass
+pass/tree_borrows/copy-nonoverlapping.rs,False,pass,pass,8.77876,PASS,ok,0.34,103536,both pass,both pass
+pass/tree_borrows/end-of-protector.rs,False,pass,pass,3.28561,PASS,ok,0.32,73480,both pass,both pass
+pass/tree_borrows/formatting.rs,False,pass,pass,10.4414,PASS,ok,0.33,96428,both pass,both pass
+pass/tree_borrows/implicit-writes-permissions.rs,False,pass,UNKNOWN,2.41833,PASS,ok,0.31,70408,both pass,inconclusive/other
+pass/tree_borrows/mem_forget-implicit_writes.rs,False,pass,pass,7.02219,PASS,ok,0.49,136772,both pass,both pass
+pass/tree_borrows/no_implicit_writes.rs,False,pass,pass,31.7896,PASS,ok,0.51,142416,both pass,both pass
+pass/tree_borrows/reborrow-is-read.rs,False,pass,pass,2.66655,PASS,ok,0.32,73100,both pass,both pass
+pass/tree_borrows/reserved.rs,False,pass,pass,81.16,PASS,ok,0.42,127832,both pass,both pass
+pass/tree_borrows/retag_no_race.rs,True,pass,FAIL_OTHER,561.85,UNSUPPORTED,an_unsupported_feature_was_reached,1.26,235232,inconclusive/other,inconclusive/other
+pass/tree_borrows/rustc_no_writable.rs,False,pass,pass,3.16296,PASS,ok,0.48,136060,both pass,both pass
+pass/tree_borrows/sb_fails.rs,False,pass,pass,11.3825,PASS,ok,0.48,139432,both pass,both pass
+pass/tree_borrows/slice_get_mut_no_implicit_write.rs,False,pass,pass,14.1156,PASS,ok,0.32,100348,both pass,both pass
+pass/tree_borrows/spurious_read.rs,True,pass,FAIL_OTHER,576.851,UNSUPPORTED,an_unsupported_feature_was_reached,1.22,235968,inconclusive/other,inconclusive/other
+pass/tree_borrows/transmute-unsafecell.rs,False,pass,COMPILE_ERROR,0.0781622,PASS,ok,0.47,137200,both pass,inconclusive/other
+pass/tree_borrows/tree-borrows.rs,False,pass,pass,447.938,PASS,ok,0.69,159832,both pass,both pass
+pass/tree_borrows/wildcard/formatting.rs,False,pass,pass,4.82486,PASS,ok,0.31,73812,both pass,both pass
+pass/tree_borrows/wildcard/reborrow.rs,False,pass,pass,62.8382,PASS,ok,0.49,136652,both pass,both pass
+pass/tree_borrows/wildcard/undetected_ub.rs,False,pass,pass,20.0252,PASS,ok,0.51,137352,both pass,both pass
+pass/tree_borrows/wildcard/wildcard.rs,False,pass,UNKNOWN,54.9941,PASS,ok,0.55,139312,both pass,inconclusive/other

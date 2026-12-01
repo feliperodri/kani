@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch26-on-r462,cd011a93e,rcs::rc::verify::harness_weak_into_raw_with_allocator_sized_sentinel,verified,,425.30017,425.28,8793,10

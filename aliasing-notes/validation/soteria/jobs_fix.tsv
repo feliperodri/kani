@@ -1,0 +1,3 @@
+ch6_nonnull:non_null_check_new_unchecked	/work/corpus/vstd/ch6_nonnull.rs	--frontend=obol --kani --ignore-leaks --filter=^ch6_nonnull::non_null_check_new_unchecked$
+ch6_nonnull:non_null_check_write_volatile_i16	/work/corpus/vstd/ch6_nonnull.rs	--frontend=obol --kani --ignore-leaks --filter=^ch6_nonnull::non_null_check_write_volatile_i16$
+ch6_nonnull:non_null_check_write_volatile_usize	/work/corpus/vstd/ch6_nonnull.rs	--frontend=obol --kani --ignore-leaks --filter=^ch6_nonnull::non_null_check_write_volatile_usize$

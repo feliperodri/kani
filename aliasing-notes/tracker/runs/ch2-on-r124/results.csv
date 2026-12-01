@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r124,cd011a93e,ptr::verify::check_ptr_write_bytes_u8,verified,,20.848188,19.81,458,10

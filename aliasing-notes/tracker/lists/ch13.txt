@@ -1,0 +1,15 @@
+clone::verify::check_clone_to_uninit_cstr
+ffi::c_str::verify::check_as_ptr
+ffi::c_str::verify::check_bytes
+ffi::c_str::verify::check_count_bytes
+ffi::c_str::verify::check_from_bytes_until_nul
+ffi::c_str::verify::check_from_bytes_with_nul
+ffi::c_str::verify::check_from_bytes_with_nul_unchecked
+ffi::c_str::verify::check_from_ptr_contract
+ffi::c_str::verify::check_index_range_from
+ffi::c_str::verify::check_invariant
+ffi::c_str::verify::check_is_empty
+ffi::c_str::verify::check_strlen_contract
+ffi::c_str::verify::check_to_bytes
+ffi::c_str::verify::check_to_bytes_with_nul
+ffi::c_str::verify::check_to_str

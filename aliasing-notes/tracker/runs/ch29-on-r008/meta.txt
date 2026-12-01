@@ -1,0 +1,2 @@
+label=ch29-on-r008 flags='-Z aliasing-checks' tree=vstd-prs vstd=d6775ffa10a kani=cd011a93e harnesses=2 jobs=1 start=2026-11-21T19:44:14+0000
+exit 1 end 2026-11-21T19:46:40+0000

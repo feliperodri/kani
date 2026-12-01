@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch29-on-r018,cd011a93e,boxed::thin::verify::check_deref_dyn_any,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ <i32:144",102.712006,102.69,2555,10

@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch2-on-r001,cd011a93e,fmt::num::verify::check_u64_fmt,oom,,,557.67,11601,6

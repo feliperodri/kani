@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch11-on-r092,cd011a93e,num::verify::unchecked_mul_usize_small,verified,,6.6875286,6.42,208,10

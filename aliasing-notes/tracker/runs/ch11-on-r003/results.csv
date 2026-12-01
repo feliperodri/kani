@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch11-on-r003,cd011a93e,num::verify::carrying_mul_u32_mid_edge,verified,,13.17828,12.93,337,10

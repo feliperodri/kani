@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch6-on-r042,cd011a93e,ptr::non_null::verify::non_null_check_to_raw_parts,verified,,16.895773,15.13,426,10

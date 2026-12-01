@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch26-on-r443,cd011a93e,rcs::rc::verify::harness_weak_inner_sized_sentinel,verified,,498.1218,498.11,7658,10

@@ -1,0 +1,2 @@
+run,build,harness,status,detail,kani_secs,cbmc_secs,cbmc_peak_mb,cbmc_exit
+ch26-on-r094,cd011a93e,rcs::rc::verify::harness_from_rc_str_to_rc_u8_slice_nonempty,inconclusive,"Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ <rcs::rc::Rc<[u8]>:2694 | Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access @ core::cell::Cell::<usize>::get:560",506.81897,492.06,8725,10

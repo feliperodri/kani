@@ -1,0 +1,17 @@
+c3	/work/corpus/ch13/c3.rs	--frontend=obol --kani --ignore-leaks
+c3o	/work/corpus/ch13/c3o.rs	--frontend=obol --kani --ignore-leaks
+r8	/work/corpus/ch13/r8.rs	--frontend=obol --kani --ignore-leaks
+r12	/work/corpus/ch13/r12.rs	--frontend=obol --kani --ignore-leaks
+r16	/work/corpus/ch13/r16.rs	--frontend=obol --kani --ignore-leaks
+micro:writes_1	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::writes_1$
+micro:retags_1	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::retags_1$
+micro:calls_1	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::calls_1$
+micro:vec_push_1	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::vec_push_1$
+micro:writes_8	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::writes_8$
+micro:retags_8	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::retags_8$
+micro:calls_8	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::calls_8$
+micro:vec_push_8	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::vec_push_8$
+micro:writes_64	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::writes_64$
+micro:retags_64	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::retags_64$
+micro:calls_64	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::calls_64$
+micro:vec_push_64	/work/corpus/ch13/micro.rs	--frontend=obol --kani --ignore-leaks --filter=::vec_push_64$
