@@ -80,32 +80,34 @@ unsupported.
 
 ## Mutation check
 
-A mutation check measures what the theorems protect. It applies one-line bugs to the executable
-code of `kani_aliasing_monitor!` (never to a `verus_spec` clause, a proof block or this crate):
-flipped bit operations, dropped mask terms, swapped `is_write`, skipped protector and
-initialized checks, changed comparisons, early or different results. Then it runs Verus on
-each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/verus_mutants.py`,
-outside the repository. Of 210 mutants covering every function of the monitor, Verus rejects
-188 when it verifies only the mutated function, and 22 survive. Verifying the whole crate,
-as the gate does, gives the same verdict for all 188 rejected mutants and for 20 survivors. For
-the other two (H02, I09), every full run ended with only a resource-limit error, so their
-full-crate outcome is unknown. Seven survivors are equivalent to the original. The other 15
-show what the theorems leave to the instrumentation and to tests:
+A mutation check measures what the theorems protect. It applies one-line changes (mutants) to
+the executable code of `kani_aliasing_monitor!` (never to a `verus_spec` clause, a proof block
+or this crate): flipped bit operations, dropped mask terms, swapped `is_write`, skipped
+protector and initialized checks, changed comparisons, early or different results. Then it runs
+Verus on each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/verus_mutants.py`,
+outside the repository. Of 210 mutants covering every function of the monitor, Verus
+0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
+the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
+for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads) ended with
+only a resource-limit error, so their full-crate outcome is unknown. These verdicts hold for
+the configurations run; the gate's own command (Verus's default thread count) was run only on
+the unmutated proof. Seven survivors are equivalent to the original. The other 15 show what
+the theorems leave to the instrumentation and to tests:
 
 - `monitor_covers` and `monitor_new` have no contract, and `monitor_initialize`'s contract does
   not state the tracked byte or `exposed_values`. A monitor whose `monitor_covers` is always
-  false passes the proof. The access and deallocation wrappers in `aliasing.rs` then return
+  false passed Verus. The access and deallocation wrappers in `aliasing.rs` then return
   `ACCESS_OK` before they reach the monitor, so those Tree Borrows checks are bypassed. Kani's
   other checks are not affected.
 - The theorems do not fix which code an undefined behavior returns. `apply_refines` accepts
   `ACCESS_WRITE_FROZEN` for a read, and the compiler checks that code only after writes
   (`insert_access_checks` in `check_aliasing.rs`). A monitor that reported a read through a
-  Disabled tag with that code would pass the proof, and by the check insertion code Kani would
+  Disabled tag with that code passed Verus, and by the check insertion code Kani would
   not report the read. No Kani build with such a monitor was run.
 - No theorem uses `monitor_wildcard_settle`, and its contract restates its code. When an
   otherwise successful wildcard access changes the candidate masks outside the source tree, the
   monitor returns `ACCESS_UNKNOWN_WILDCARD`, which fails as unsupported. A monitor without that
-  guard passes the proof and returns the decided result instead. Whether Miri disagrees with
+  guard passed Verus and returns the decided result instead. Whether Miri disagrees with
   such a result on some program is not established.
 - `ACCESS_UNKNOWN_WILDCARD` may follow any successful access from a wildcard tree. This is
   sound, because the result fails as unsupported, but the theorems do not prove completeness.
