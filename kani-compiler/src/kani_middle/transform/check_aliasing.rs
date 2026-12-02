@@ -56,7 +56,8 @@ use rustc_public::mir::{
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
-    AdtKind, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
+    AdtKind, ConstantKind, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind,
+    UintTy,
 };
 use rustc_public_bridge::IndexedVal;
 use rustc_span::Symbol;
@@ -567,10 +568,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
         // The roots of each loop are known once the instrumentation of all its blocks is.
         for (head, snapshot, common, resets, in_loop) in loops {
+            let runs_callees = in_loop.iter().any(|bb| self.runs_callee(body, &blocks[*bb]));
             let roots = loop_roots(
                 work.iter()
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
                     .map(|(source, before, after)| (source, before, after)),
+                runs_callees,
             );
             heads.push((
                 head,
@@ -1361,6 +1364,33 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         for (dst_place, ty, tags, dst) in stores {
             before.retain(|action| !matches!(action, Action::ForgetTags { ptr } if *ptr == dst));
             self.store_tags(&dst_place, ty, tags, after);
+        }
+    }
+
+    /// Whether the terminator of `block` runs code that may access memory the instrumentation
+    /// of this body does not list among its accesses: a call or a drop (whose glue may run a
+    /// `Drop` impl), whether or not it is passed pointers, whose callee may reach statics or
+    /// other memory its arguments do not reach (`reaches_globals`). Calls of intrinsics, whose
+    /// accesses are instrumented at the call, and of the function that registers a loop
+    /// contract (it evaluates the invariant, a specification) do not.
+    fn runs_callee(&self, body: &MutableBody, block: &rustc_public::mir::BasicBlock) -> bool {
+        match &block.terminator.kind {
+            TerminatorKind::Drop { place, .. } => {
+                let ty = place.ty(body.locals()).unwrap();
+                reaches_globals(Instance::resolve_drop_in_place(ty))
+            }
+            TerminatorKind::Call { func, .. } => {
+                if self.is_loop_contract_register(body, func) {
+                    return false;
+                }
+                let Some((def, args)) = fn_def(body, func) else { return true };
+                if def.as_intrinsic().is_some() {
+                    return false;
+                }
+                let Ok(instance) = Instance::resolve(def, &args) else { return true };
+                reaches_globals(instance)
+            }
+            _ => false,
         }
     }
 
@@ -2867,10 +2897,13 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// tag that an access, a reborrow or a call of the loop uses is resolved through the tags that the
 /// loop defines (by reborrows, copies and calls) to tags that the loop does not change, or to the
 /// locals it accesses directly. A tag loaded from memory or created from an integer has no known
-/// root; a call may also access statics directly, through their root tag. `aliasing_loop_latch`
-/// checks the result where each iteration ends.
+/// root. A function that the loop runs (`runs_callees`, see `Instrumenter::runs_callee`) may
+/// also access statics directly, through their root tag, whether or not it is passed pointers:
+/// the root tag is then a root. `aliasing_loop_latch` checks the result where each iteration
+/// ends.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
+    runs_callees: bool,
 ) -> Action {
     enum Def {
         Tag(TagValue, Option<Place>),
@@ -2879,7 +2912,7 @@ fn loop_roots<'w>(
     let instructions: Vec<_> = instructions.collect();
     let mut defs: HashMap<Local, Vec<Def>> = HashMap::new();
     let mut uses: Vec<(TagValue, Option<Place>)> = vec![];
-    let mut calls = false;
+    let mut calls = runs_callees;
     for (_, before, after) in &instructions {
         let actions: Vec<&Action> = before.iter().chain(after.iter()).collect();
         let call_tags: Vec<TagValue> = actions
@@ -2978,6 +3011,110 @@ fn loop_roots<'w>(
         tags.push(TagValue::Const(ROOT_TAG));
     }
     Action::LoopRoots { all, tags, objects }
+}
+
+/// The most bodies `reaches_globals` reads before it gives up (and answers `true`).
+const MAX_SCANNED_BODIES: usize = 256;
+
+/// Whether running `start` may access memory that its arguments do not reach: a static or a
+/// thread-local (through a constant with provenance, or `ThreadLocalRef`), memory through a
+/// pointer created from an integer, or memory that a function it cannot resolve (a call through
+/// a pointer or `dyn`), C code or inline assembly may access. It reads the bodies of `start` and
+/// of the functions they call or drop, as rustc gives them, up to `MAX_SCANNED_BODIES`, and
+/// answers `true` beyond. It chooses the roots of loops with contracts (`loop_roots`), which
+/// `aliasing_loop_latch` checks where each iteration ends: a wrong `false` (a stub, say) makes
+/// a loop inconclusive, never verified.
+fn reaches_globals(start: Instance) -> bool {
+    struct Scan {
+        found: bool,
+    }
+    impl MirVisitor for Scan {
+        fn visit_var_debug_info(&mut self, _: &rustc_public::mir::VarDebugInfo) {}
+        fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
+            match constant.kind() {
+                ConstantKind::Allocated(alloc) => {
+                    if !alloc.provenance.ptrs.is_empty() {
+                        self.found = true;
+                    }
+                }
+                ConstantKind::ZeroSized | ConstantKind::Ty(_) => {}
+                ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => self.found = true,
+            }
+        }
+        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+            if matches!(
+                rvalue,
+                Rvalue::ThreadLocalRef(_)
+                    | Rvalue::Cast(CastKind::PointerWithExposedProvenance, _, _)
+            ) {
+                self.found = true;
+            }
+            self.super_rvalue(rvalue, location);
+        }
+    }
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let mut work = vec![start];
+    while let Some(instance) = work.pop() {
+        if !seen.insert(instance) {
+            continue;
+        }
+        if seen.len() > MAX_SCANNED_BODIES {
+            return true;
+        }
+        // Kani's hooks and intrinsics are implemented by Kani (their accesses, if any, are
+        // instrumented at the call); its models are ordinary code, and `kani::any` runs
+        // `Arbitrary` impls.
+        match KaniFunction::try_from(instance) {
+            Ok(KaniFunction::Hook(_)) => continue,
+            Ok(KaniFunction::Intrinsic(intrinsic))
+                if intrinsic != KaniIntrinsic::AutomaticHarness =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        if instance.is_foreign_item() {
+            // The allocator, which the checks model (`__rust_alloc` and friends).
+            if instance.name().starts_with("alloc::alloc::__rust_") {
+                continue;
+            }
+            return true;
+        }
+        if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) {
+            return true;
+        }
+        let Some(body) = instance.body() else { return true };
+        let mut scan = Scan { found: false };
+        scan.visit_body(&body);
+        if scan.found {
+            return true;
+        }
+        for block in &body.blocks {
+            match &block.terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    let Some(RigidTy::FnDef(def, args)) =
+                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                    else {
+                        return true;
+                    };
+                    // Intrinsics are generated by the backend, and their accesses instrumented at
+                    // the call.
+                    if def.as_intrinsic().is_some() {
+                        continue;
+                    }
+                    let Ok(callee) = Instance::resolve(def, &args) else { return true };
+                    work.push(callee);
+                }
+                TerminatorKind::Drop { place, .. } => {
+                    let Ok(ty) = place.ty(body.locals()) else { return true };
+                    work.push(Instance::resolve_drop_in_place(ty));
+                }
+                TerminatorKind::InlineAsm { .. } => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// The blocks of the loop through `head`: the blocks reachable from it that reach it back.
