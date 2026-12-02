@@ -1,14 +1,19 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! With 64 tags alive, the function-entry retag of a shared reference argument gets the unknown
-//! tag. The argument is protected while the function runs, so the write through the pointer it
-//! comes from is undefined behavior even though the argument is never used: its retag must fail
-//! as unsupported rather than lose the protector. The reference is passed inside a tuple, so
-//! that the caller does not reborrow it (which would give it an unknown parent).
+//! With 64 tags alive, the function-entry retag of a reference argument gets the unknown tag.
+//! The argument is protected while the function runs, so the write through the pointer it comes
+//! from is undefined behavior even though the argument is never used: its retag must fail as
+//! unsupported rather than lose the protector.
+//!
+//! The count is exact: with 59 borrows of `y`, the caller's reborrow of `r` for the call takes
+//! the 64th tag and the callee's protected retag is the first one past capacity. With 58 borrows
+//! the protector is tracked and the write is reported as undefined behavior; with 60, the reborrow
+//! at the call gets the unknown tag and the entry retag's read fails as unsupported first. Either
+//! way this test fails rather than passes.
 
 #[inline(never)]
-fn f(_t: (&u8,), p: *mut u8) {
+fn f(_r: &u8, p: *mut u8) {
     unsafe { *p = 2 };
 }
 
@@ -77,16 +82,5 @@ fn ub_unmodeled_protector_capacity() {
     let _b56 = &y;
     let _b57 = &y;
     let _b58 = &y;
-    let _b59 = &y;
-    let _b60 = &y;
-    let _b61 = &y;
-    let _b62 = &y;
-    let _b63 = &y;
-    let _b64 = &y;
-    let _b65 = &y;
-    let _b66 = &y;
-    let _b67 = &y;
-    let _b68 = &y;
-    let _b69 = &y;
-    f((r,), p);
+    f(r, p);
 }

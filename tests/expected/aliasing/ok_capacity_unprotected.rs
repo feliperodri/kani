@@ -1,10 +1,11 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! With more than 64 references alive, references that are not function arguments, and an
-//! argument that is a shared reference to a `Cell` (no protector applies inside a cell), get
-//! the unknown tag without failing: only accesses through them could be affected, and there are
-//! none.
+//! With 64 tags alive, new references that are not function arguments, and a function argument
+//! that is a shared reference to a `Cell` (no protector applies inside a cell), get the unknown
+//! tag without failing: only accesses through them could be affected, and there are none. (A
+//! reborrow of a reference created at capacity reads through the unknown tag, and fails as
+//! unsupported, so the references here are direct borrows of locals.)
 use std::cell::Cell;
 
 #[inline(never)]
@@ -89,8 +90,6 @@ fn ok_capacity_unprotected() {
     let _b67 = &y;
     let _b68 = &y;
     let _b69 = &y;
-    let s: &u8 = unsafe { &*p };
-    let _t = s as *const u8;
     unsafe { *p = 1 };
     g(&c, pc);
 }
