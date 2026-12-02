@@ -88,10 +88,11 @@ Verus on each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/
 outside the repository. Of 210 mutants covering every function of the monitor, Verus
 0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
 the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
-for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads) ended with
-only a resource-limit error, so their full-crate outcome is unknown. These verdicts hold for
-the configurations run; the gate's own command (Verus's default thread count) was run only on
-the unmutated proof. Seven survivors are equivalent to the original. The other 15 show what
+for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads, and for I09
+also Verus's default) ended with only a resource-limit error, so their full-crate outcome is
+unknown. These verdicts hold for the configurations run. The gate's thread count (Verus's
+default) was used for the unmutated proof and for some planted survivors, not for the whole
+catalogue. Seven survivors are equivalent to the original. The other 15 show what
 the theorems leave to the instrumentation and to tests:
 
 - `monitor_covers` and `monitor_new` have no contract, and `monitor_initialize`'s contract does
