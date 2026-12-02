@@ -194,11 +194,13 @@ macro_rules! kani_aliasing {
         /// the loop writes, and the tags stored in memory are forgotten). So the state keeps the
         /// tags of `snapshot` with their tree, cells and protectors, and each tag's permission is
         /// any one at or below its permission in `snapshot`.
+        /// Returns the roots it used (`aliasing_loop_roots`), which `aliasing_loop_latch` checks
+        /// where the iteration ends.
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
-        fn aliasing_loop_head(snapshot: *const MonitorState) {
+        fn aliasing_loop_head(snapshot: *const MonitorState) -> u64 {
             if calls!().spec != 0 {
-                return;
+                return 0;
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
             let e = unsafe { &*snapshot };
@@ -215,8 +217,28 @@ macro_rules! kani_aliasing {
                 unknown_exposed: super::any_raw::<u8>() & 1 == 1,
                 exposed_values: super::any_raw::<u8>() & 1 == 1,
             };
-            let ok = monitor_loop_head(state!(), e, calls!().loop_common, v);
+            let common = calls!().loop_common;
+            let ok = monitor_loop_head(state!(), e, common, v);
             super::assume(ok);
+            common
+        }
+
+        /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
+        /// whether the roots `common` that `aliasing_loop_head` returned kept their permissions
+        /// in `snapshot`, the state where the loop started. The head's state is complete only for
+        /// such iterations (`monitor_loop_latch` and `lemma_loop_latch` in
+        /// `verus/aliasing_monitor.rs`): the compiler's account of what the loop accesses,
+        /// directly or through the functions it calls, decides the roots, and this checks it.
+        /// The caller fails as undecided when it is false.
+        #[kanitool::fn_marker = "AliasingLoopLatchModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_latch")]
+        fn aliasing_loop_latch(snapshot: *const MonitorState, common: u64) -> bool {
+            if calls!().spec != 0 {
+                return true;
+            }
+            // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
+            let e = unsafe { &*snapshot };
+            monitor_loop_latch(state!(), e, common)
         }
 
         /// Start (`true`) or end (`false`) the evaluation of a specification, such as a loop

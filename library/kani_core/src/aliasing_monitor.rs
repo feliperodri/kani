@@ -1702,5 +1702,46 @@ macro_rules! kani_aliasing_monitor {
             proof! { if ok { lemma_loop_head_wf(*e, *s, common, v); } }
             ok
         }
+
+        /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
+        /// whether every tag of `common` (those alive in `e`, the state where the loop started,
+        /// that `monitor_loop_head` kept valid) still has its permission in `e`, or is a
+        /// Reserved that became Active. `monitor_loop_head` is complete only for states where
+        /// they do (`loop_head_complete`), so the caller fails as undecided when they do not,
+        /// instead of trusting the compiler's account of what the loop accesses.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && s.tracked_object_id == e.tracked_object_id
+                    && s.tracked_offset == e.tracked_offset
+                    && loop_latch_ok(abstraction(s), abstraction(e),
+                        mask_set(common & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_latch"))]
+        pub fn monitor_loop_latch(s: &MonitorState, e: &MonitorState, common: u64) -> bool {
+            if s.count < e.count
+                || s.tracked_object_id != e.tracked_object_id
+                || s.tracked_offset != e.tracked_offset
+            {
+                return false;
+            }
+            let local = common & monitor_live(e);
+            // The tags whose permission in `s` is the one in `e`, or Active from a Reserved
+            // that was not conflicted (`root_keep`).
+            let s_active = s.valid & !s.frozen & s.active;
+            let s_same_reserved = s.valid
+                & !s.frozen
+                & !s.active
+                & !(s.conflicted ^ e.conflicted)
+                & !(s.interior ^ e.interior);
+            let keep = (!e.valid & !s.valid)
+                | (e.valid & e.frozen & s.valid & s.frozen)
+                | (e.valid & !e.frozen & e.active & s_active)
+                | (e.valid & !e.frozen & !e.active & (s_same_reserved | (!e.conflicted & s_active)));
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_latch_bits(*s, *e, common, local, keep); }
+            local & !keep == 0
+        }
     };
 }

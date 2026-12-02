@@ -108,13 +108,18 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
          pointers",
     ),
 ];
+/// The result of the check where an iteration of a loop with a contract ends (`LoopLatch`).
+const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
+    iteration changed the permission of a reference or pointer that the state at the loop head \
+    assumed only the loop's own accesses reach";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
 
 /// A loop with a contract: its head block, the local holding the entry snapshot of the monitor,
-/// the tag locals to reset at the head, and the blocks of the loop.
-type LoopInfo = (usize, Local, Vec<(Local, TagValue)>, HashSet<usize>);
+/// the local holding the roots the head used, the tag locals to reset at the head, and the
+/// blocks of the loop.
+type LoopInfo = (usize, Local, Local, Vec<(Local, TagValue)>, HashSet<usize>);
 
 /// Top-level pass for the aliasing checks.
 #[derive(Debug, Clone)]
@@ -290,8 +295,11 @@ enum Action {
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
     LoopEntry { snapshot: Local },
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
-    /// reach from `snapshot` (see `aliasing_loop_head`).
-    LoopHead { snapshot: Local },
+    /// reach from `snapshot` (see `aliasing_loop_head`). The roots it used go to `common`.
+    LoopHead { snapshot: Local, common: Local },
+    /// An iteration of a loop with a contract ends: check that the roots in `common` kept their
+    /// permissions in `snapshot`, which the state at the head assumes (`aliasing_loop_latch`).
+    LoopLatch { snapshot: Local, common: Local },
     /// The roots of a loop, for `LoopHead`: the tags it accesses memory through descendants of,
     /// which it does not change, and the locals it accesses directly. `all` if they are unknown.
     LoopRoots { all: bool, tags: Vec<TagValue>, objects: Vec<Place> },
@@ -509,6 +517,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // pointers that the loop writes unknown: CBMC havocs them with the loop's write
                 // set, and a havocked tag could be the tag of any other reference.
                 let snapshot = self.new_snapshot(body);
+                let common = body.new_local(Ty::unsigned_ty(UintTy::U64), span, Mutability::Mut);
                 let in_loop = strongly_connected(&blocks, *head);
                 let written: HashSet<Local> = in_loop
                     .iter()
@@ -547,14 +556,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 entry_snapshots.extend(entries.drain(..).map(|pred| (pred, snapshot)));
                 before.clear();
                 after.clear();
-                loops.push((*head, snapshot, resets, in_loop));
+                // Where the iteration ends, before the invariant is evaluated: the roots that the
+                // head assumed only see the loop's own accesses must have kept their permissions.
+                before.push(Action::LoopLatch { snapshot, common });
+                loops.push((*head, snapshot, common, resets, in_loop));
             }
             if !before.is_empty() || !after.is_empty() {
                 work.push((SourceInstruction::Terminator { bb }, before, after));
             }
         }
         // The roots of each loop are known once the instrumentation of all its blocks is.
-        for (head, snapshot, resets, in_loop) in loops {
+        for (head, snapshot, common, resets, in_loop) in loops {
             let roots = loop_roots(
                 work.iter()
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
@@ -565,7 +577,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 vec![
                     Action::ForgetAll,
                     roots,
-                    Action::LoopHead { snapshot },
+                    Action::LoopHead { snapshot, common },
                     Action::SetTags { assignments: resets },
                 ],
             ));
@@ -2345,15 +2357,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     body.insert_call(&root_object, source, position, args, ret);
                 }
             }
-            Action::LoopEntry { snapshot } | Action::LoopHead { snapshot } => {
-                let (model, kind) = if matches!(action, Action::LoopEntry { .. }) {
-                    (KaniModel::AliasingLoopEntry, RawPtrKind::Mut)
-                } else {
-                    (KaniModel::AliasingLoopHead, RawPtrKind::Const)
-                };
-                let model = self.model(model, vec![]);
+            Action::LoopEntry { snapshot } => {
+                let model = self.model(KaniModel::AliasingLoopEntry, vec![]);
                 let ptr = body.insert_assignment(
-                    Rvalue::AddressOf(kind, Place::from(snapshot)),
+                    Rvalue::AddressOf(RawPtrKind::Mut, Place::from(snapshot)),
                     source,
                     position,
                 );
@@ -2364,6 +2371,44 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     position,
                     vec![Operand::Move(Place::from(ptr))],
                     ret,
+                );
+            }
+            Action::LoopHead { snapshot, common } => {
+                let model = self.model(KaniModel::AliasingLoopHead, vec![]);
+                let ptr = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
+                    source,
+                    position,
+                );
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(ptr))],
+                    Place::from(common),
+                );
+            }
+            Action::LoopLatch { snapshot, common } => {
+                let model = self.model(KaniModel::AliasingLoopLatch, vec![]);
+                let ptr = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
+                    source,
+                    position,
+                );
+                let ok = body.new_local(Ty::bool_ty(), span, Mutability::Mut);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(ptr)), Operand::Copy(Place::from(common))],
+                    Place::from(ok),
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(ok),
+                    MSG_LOOP_ROOTS,
                 );
             }
             Action::EndProtector { tag_local } => {
@@ -2822,7 +2867,8 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// tag that an access, a reborrow or a call of the loop uses is resolved through the tags that the
 /// loop defines (by reborrows, copies and calls) to tags that the loop does not change, or to the
 /// locals it accesses directly. A tag loaded from memory or created from an integer has no known
-/// root; a call may also access statics directly, through their root tag.
+/// root; a call may also access statics directly, through their root tag. `aliasing_loop_latch`
+/// checks the result where each iteration ends.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
 ) -> Action {

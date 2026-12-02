@@ -3434,4 +3434,128 @@ proof fn lemma_return_nothing(s: MonitorState, frame: u8, kept: [u8; 4])
     }
 }
 
+// --- The latch: the roots' premise is checked, not trusted -------------------------------------
+//
+// `lemma_loop_head_sound` needs the state reached at the head to be in `loop_rel` with the entry
+// state for the roots `common`. The `lemma_loop_*` lemmas give it with no roots for every
+// monitor operation (their premises on the roots then hold trivially). What remains is
+// `root_keep` for the roots, which the compiler's account of what a loop accesses was trusted
+// to give. `monitor_loop_latch`, which the checks run where each iteration ends, decides it
+// instead, so the account only affects precision: an iteration that changed a root's
+// permission fails as undecided.
+
+/// The roots kept their permission in `e`, the state where the loop started, or are Reserved
+/// tags that became Active (`root_keep`), in `a`.
+pub open spec fn loop_latch_ok(a: AbsState, e: AbsState, roots: ISet<nat>) -> bool {
+    forall|t: nat| t < e.count && #[trigger] roots.contains(t) ==> root_keep(a.nodes[t].perm,
+        e.nodes[t].perm)
+}
+
+/// With `loop_latch_ok`, the relation without roots is the relation with them.
+pub proof fn lemma_loop_latch(e: AbsState, a: AbsState, roots: ISet<nat>)
+    requires loop_rel(e, a, ISet::empty()), loop_latch_ok(a, e, roots),
+    ensures loop_rel(e, a, roots),
+{
+    assert forall|t: nat| t < e.count && roots.contains(t) implies root_keep(
+        (#[trigger] a.nodes[t]).perm, e.nodes[t].perm) by {
+        assert(roots.contains(t));
+    }
+}
+
+/// The bit of `keep` in `monitor_loop_latch`: whether a tag's permission (valid, frozen, active,
+/// conflicted and interior bits `sv`..`si` in the current state, `ev`..`ei` at entry) is kept.
+proof fn lemma_latch_keep_bit(sv: u64, sf: u64, sa: u64, sc: u64, si: u64, ev: u64, ef: u64,
+    ea: u64, ec: u64, ei: u64, i: u64)
+    requires i < 64,
+    ensures ({
+        let s_active = sv & !sf & sa;
+        let s_same = sv & !sf & !sa & !(sc ^ ec) & !(si ^ ei);
+        let keep = (!ev & !sv) | (ev & ef & sv & sf) | (ev & !ef & ea & s_active)
+            | (ev & !ef & !ea & (s_same | (!ec & s_active)));
+        bit(keep, i) == (
+            (!bit(ev, i) && !bit(sv, i))
+            || (bit(ev, i) && bit(ef, i) && bit(sv, i) && bit(sf, i))
+            || (bit(ev, i) && !bit(ef, i) && bit(ea, i) && bit(sv, i) && !bit(sf, i)
+                && bit(sa, i))
+            || (bit(ev, i) && !bit(ef, i) && !bit(ea, i) && (
+                (bit(sv, i) && !bit(sf, i) && !bit(sa, i) && bit(sc, i) == bit(ec, i)
+                    && bit(si, i) == bit(ei, i))
+                || (!bit(ec, i) && bit(sv, i) && !bit(sf, i) && bit(sa, i)))))
+    }),
+{
+    assert(((((!ev & !sv) | (ev & ef & sv & sf) | (ev & !ef & ea & (sv & !sf & sa))
+        | (ev & !ef & !ea & ((sv & !sf & !sa & !(sc ^ ec) & !(si ^ ei)) | (!ec & (sv & !sf & sa)))))
+        >> i) & 1u64 == 1u64) == (
+            (!((ev >> i) & 1u64 == 1u64) && !((sv >> i) & 1u64 == 1u64))
+            || (((ev >> i) & 1u64 == 1u64) && ((ef >> i) & 1u64 == 1u64)
+                && ((sv >> i) & 1u64 == 1u64) && ((sf >> i) & 1u64 == 1u64))
+            || (((ev >> i) & 1u64 == 1u64) && !((ef >> i) & 1u64 == 1u64)
+                && ((ea >> i) & 1u64 == 1u64) && ((sv >> i) & 1u64 == 1u64)
+                && !((sf >> i) & 1u64 == 1u64) && ((sa >> i) & 1u64 == 1u64))
+            || (((ev >> i) & 1u64 == 1u64) && !((ef >> i) & 1u64 == 1u64)
+                && !((ea >> i) & 1u64 == 1u64) && (
+                (((sv >> i) & 1u64 == 1u64) && !((sf >> i) & 1u64 == 1u64)
+                    && !((sa >> i) & 1u64 == 1u64)
+                    && (((sc >> i) & 1u64 == 1u64) == ((ec >> i) & 1u64 == 1u64))
+                    && (((si >> i) & 1u64 == 1u64) == ((ei >> i) & 1u64 == 1u64)))
+                || (!((ec >> i) & 1u64 == 1u64) && ((sv >> i) & 1u64 == 1u64)
+                    && !((sf >> i) & 1u64 == 1u64) && ((sa >> i) & 1u64 == 1u64)))))
+    ) by (bit_vector) requires i < 64;
+}
+
+/// `monitor_loop_latch` decides `loop_latch_ok`: a tag of `local` (the roots alive at entry) is
+/// clear in `keep` exactly when its permission is not kept.
+proof fn lemma_loop_latch_bits(s: MonitorState, e: MonitorState, common: u64, local: u64,
+    keep: u64)
+    requires
+        monitor_wf(&s), monitor_wf(&e), e.count <= s.count,
+        local == common & live_mask(e.count as u64),
+        keep == ((!e.valid & !s.valid) | (e.valid & e.frozen & s.valid & s.frozen)
+            | (e.valid & !e.frozen & e.active & (s.valid & !s.frozen & s.active))
+            | (e.valid & !e.frozen & !e.active & ((s.valid & !s.frozen & !s.active
+                & !(s.conflicted ^ e.conflicted) & !(s.interior ^ e.interior))
+                | (!e.conflicted & (s.valid & !s.frozen & s.active))))),
+    ensures
+        (local & !keep == 0) == loop_latch_ok(abstraction(&s), abstraction(&e),
+            mask_set(common & live_mask(e.count as u64))),
+{
+    let m = local & !keep;
+    let a = abstraction(&s);
+    let b = abstraction(&e);
+    let roots = mask_set(common & live_mask(e.count as u64));
+    assert forall|i: u64| i < 64 implies #[trigger] bit(m, i) == (bit(common, i) && i < e.count
+        && !root_keep(perm_of(&s, i), perm_of(&e, i))) by {
+        lemma_bits_and_not(local, keep, i);
+        lemma_bit_and(common, live_mask(e.count as u64), i);
+        lemma_bit_live(e.count as u64, i);
+        lemma_latch_keep_bit(s.valid, s.frozen, s.active, s.conflicted, s.interior, e.valid,
+            e.frozen, e.active, e.conflicted, e.interior, i);
+    }
+    lemma_zero_iff(m);
+    if m == 0 {
+        assert forall|t: nat| t < b.count && #[trigger] roots.contains(t) implies root_keep(
+            a.nodes[t].perm, b.nodes[t].perm) by {
+            let i = t as u64;
+            lemma_bit_and(common, live_mask(e.count as u64), i);
+            lemma_bit_live(e.count as u64, i);
+            assert(!bit(m, i));
+            assert(a.nodes[t] == node_of(&s, i));
+            assert(b.nodes[t] == node_of(&e, i));
+        }
+    } else {
+        assert(!(forall|i: u64| i < 64 ==> !bit(m, i)));
+        assert(exists|i: u64| i < 64 && #[trigger] bit(m, i));
+        let i = choose|i: u64| i < 64 && #[trigger] bit(m, i);
+        let t = i as nat;
+        lemma_bit_and(common, live_mask(e.count as u64), i);
+        lemma_bit_live(e.count as u64, i);
+        assert(bit(m, i));
+        assert(roots.contains(t));
+        assert(a.nodes[t] == node_of(&s, i));
+        assert(b.nodes[t] == node_of(&e, i));
+        assert(!root_keep(a.nodes[t].perm, b.nodes[t].perm));
+    }
+}
+
 } // verus!
+
