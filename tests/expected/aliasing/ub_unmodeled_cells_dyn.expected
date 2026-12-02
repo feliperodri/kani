@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the creation of this shared reference: they do not know which bytes of its referent are inside an `UnsafeCell` (an unsized referent, an enum or union containing one, or one past the first 64 bytes)
+VERIFICATION:- FAILED

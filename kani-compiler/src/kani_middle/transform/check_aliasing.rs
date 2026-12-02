@@ -69,6 +69,8 @@ use tracing::trace;
 const ROOT_TAG: u8 = 0;
 const UNKNOWN_TAG: u8 = u8::MAX;
 const EXPOSED_TAG: u8 = u8::MAX - 1;
+/// What `aliasing_new_borrow` returns for a protected reference the checks cannot create.
+const UNMODELED_TAG: u8 = u8::MAX - 2;
 const ACCESS_INVALIDATED: u8 = 1;
 const ACCESS_WRITE_FROZEN: u8 = 2;
 const ACCESS_PROTECTOR: u8 = 3;
@@ -108,6 +110,15 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
          pointers",
     ),
 ];
+/// A shared reference whose referent's `UnsafeCell` bytes are unknown is created over the tracked
+/// byte (see `reborrow`).
+const MSG_UNMODELED_CELLS: &str = "Kani's aliasing checks cannot check the creation of this shared \
+    reference: they do not know which bytes of its referent are inside an `UnsafeCell` (an \
+    unsized referent, an enum or union containing one, or one past the first 64 bytes)";
+/// A function's reference argument is retagged with more than 64 tags alive (see
+/// `aliasing_new_borrow_bytes`).
+const MSG_UNMODELED_PROTECTOR: &str = "Kani's aliasing checks cannot check the protector of this \
+    reference argument: more than 64 references are alive";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
@@ -271,6 +282,9 @@ enum Action {
     /// The read that creating a shared reference to `place` performs, except at the bytes in
     /// `cell_mask`.
     ReadOutsideCells { place: Place, tag: TagValue, cell_mask: u64, guard: Guard },
+    /// A shared reference to `place` is created, whose referent's `UnsafeCell` bytes are
+    /// unknown: unsupported if it covers the tracked byte (see `reborrow`).
+    UnmodeledRetag { place: Place, guard: Guard },
     /// The protector of the argument tagged by `tag_local` ends.
     EndProtector { tag_local: Local },
     /// Reborrow the dropped place and pass the new tag to the drop glue `callee`.
@@ -1217,8 +1231,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         } else if let Some(mask) = self.is_sized(ty).then(|| self.cell_mask(ty)).flatten() {
             mask
         } else if is_shared {
-            // A shared reference may write the cell's bytes and not the others; without their
-            // layout, the checks cannot tell which.
+            // Whether the tracked byte is inside an `UnsafeCell` decides both whether creating
+            // the reference reads it and the new tag's permission (and protector) there, and the
+            // checks do not know the layout of the cells. If the reference covers the tracked
+            // byte, creating it fails as unsupported. Otherwise its creation neither reads nor
+            // protects that byte, and every access through the unknown tag it gets fails as
+            // unsupported where it reaches the byte.
+            actions.push(Action::UnmodeledRetag { place: place.clone(), guard });
             if let Some(tag_local) = dest {
                 actions.push(Action::SetTag { tag_local, value: TagValue::Const(UNKNOWN_TAG) });
             }
@@ -2442,6 +2461,51 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 args.push(bool_operand(is_protected, span));
                 args.push(bool_operand(is_strong, span));
                 body.insert_call(&new_borrow, source, position, args, Place::from(tag_local));
+                if is_protected {
+                    // Out of tags, a protector that applies at the tracked byte is unsupported;
+                    // the check's assumption keeps `UNMODELED_TAG` out of every tag local.
+                    self.insert_decided_check(
+                        body,
+                        tag_local,
+                        UNMODELED_TAG,
+                        MSG_UNMODELED_PROTECTOR,
+                        true,
+                        source,
+                        position,
+                    );
+                }
+            }
+            Action::UnmodeledRetag { place, guard } => {
+                // An access through the unknown tag, which changes nothing: its result is
+                // `ACCESS_UNKNOWN_TAG` exactly when the reference covers the tracked byte. The
+                // execution goes on as if the reference had not been created, as it did before
+                // this check: the reference has the unknown tag, so accesses through it fail too.
+                let ty = place.ty(body.locals()).unwrap();
+                let model = if self.is_sized(ty) {
+                    KaniModel::AliasingAccess
+                } else {
+                    KaniModel::AliasingAccessUnsized
+                };
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let ptr = self.address_of(body, place, source, position);
+                let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                let access = self.model(model, vec![ty]);
+                let args = vec![
+                    enabled,
+                    body.new_uint_operand(UNKNOWN_TAG as u128, UintTy::U8, span),
+                    Operand::Move(Place::from(ptr)),
+                    bool_operand(false, span),
+                ];
+                body.insert_call(&access, source, position, args, Place::from(code));
+                self.insert_decided_check(
+                    body,
+                    code,
+                    ACCESS_UNKNOWN_TAG,
+                    MSG_UNMODELED_CELLS,
+                    false,
+                    source,
+                    position,
+                );
             }
             Action::ReadOutsideCells { place, tag, cell_mask, guard } => {
                 let ty = place.ty(body.locals()).unwrap();
@@ -2563,6 +2627,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             );
             body.insert_check(&self.pass.unknown_check_type, source, position, Some(decided), msg);
         }
+    }
+
+    /// Fail as unsupported if `value` is `undecided`; with `stop`, the execution also stops
+    /// there.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_decided_check(
+        &self,
+        body: &mut MutableBody,
+        value: Local,
+        undecided: u8,
+        msg: &str,
+        stop: bool,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) {
+        let span = source.span(body.blocks());
+        let undecided = body.new_uint_operand(undecided as u128, UintTy::U8, span);
+        let decided = body.insert_binary_op(
+            BinOp::Ne,
+            Operand::Copy(Place::from(value)),
+            undecided,
+            source,
+            position,
+        );
+        let check_type = if stop { &self.pass.unknown_check_type } else { &self.pass.check_type };
+        body.insert_check(check_type, source, position, Some(decided), msg);
     }
 
     /// A `bool` operand that is true if every place of `guard` has its variant.
