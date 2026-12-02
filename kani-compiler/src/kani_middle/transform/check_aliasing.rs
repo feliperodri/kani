@@ -110,8 +110,9 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
 ];
 /// A reference or `Box` in an argument that the function-entry retag cannot cover.
 const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this function: a \
-    reference or Box in its arguments is nested too deeply, or comes after too many pointers, for \
-    them to track its tag, so they cannot protect it while the function runs";
+    reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
+    inside a slice or trait object passed by value, for them to track its tag, so they cannot \
+    protect it while the function runs";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
@@ -907,6 +908,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     cut.push(prefix);
                 }
             }
+            // An unsized argument passed by value (`unsized_fn_params`): a slice, whose length
+            // the paths cannot enumerate, or a trait object, whose type is only known at run
+            // time. Miri retags the pointers in either.
+            rustc_middle::ty::TyKind::Slice(_) | rustc_middle::ty::TyKind::Dynamic(..)
+                if self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) =>
+            {
+                cut.push(prefix);
+            }
             _ => {}
         }
     }
@@ -914,7 +923,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// Whether a value of type `ty` may hold a pointer that Miri retags when it is a function
     /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box`, outside unions,
     /// `MaybeDangling`, `ManuallyDrop` and coroutines (see `retag_kind`). `true` for a type
-    /// nested more than `depth` levels deep, which this does not inspect.
+    /// nested more than `depth` levels deep, which this does not inspect, and for a trait object,
+    /// whose value may have any type.
     fn may_hold_retag(&self, ty: Ty, depth: usize) -> bool {
         if let Some(pointee) = ty.kind().is_ref().then(|| ty.kind().builtin_deref(true)).flatten() {
             return pointee.mutability == Mutability::Not || self.is_unpin(pointee.ty);
@@ -925,6 +935,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let internal = rustc_internal::internal(self.tcx, ty);
         if internal.is_like_maybe_dangling() {
             return false;
+        }
+        if matches!(internal.kind(), rustc_middle::ty::TyKind::Dynamic(..)) {
+            return true;
         }
         let typing_env = TypingEnv::fully_monomorphized();
         let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
@@ -943,9 +956,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .iter()
                 .map(|field_ty| normalize(Unnormalized::new(field_ty)))
                 .collect(),
-            rustc_middle::ty::TyKind::Pat(inner, _) | rustc_middle::ty::TyKind::Array(inner, _) => {
-                vec![normalize(Unnormalized::new(*inner))]
-            }
+            rustc_middle::ty::TyKind::Pat(inner, _)
+            | rustc_middle::ty::TyKind::Array(inner, _)
+            | rustc_middle::ty::TyKind::Slice(inner) => vec![normalize(Unnormalized::new(*inner))],
             _ => vec![],
         };
         if fields.is_empty() {
