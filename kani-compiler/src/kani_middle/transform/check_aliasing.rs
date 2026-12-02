@@ -114,7 +114,7 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
 /// byte (see `reborrow`).
 const MSG_UNMODELED_CELLS: &str = "Kani's aliasing checks cannot check the creation of this shared \
     reference: they do not know which bytes of its referent are inside an `UnsafeCell` (an \
-    unsized referent, an enum or union containing one, or one past the first 64 bytes)";
+    unsized referent, a single-variant enum containing one, or one past the first 64 bytes)";
 /// A function's reference argument is retagged with more than 64 tags alive (see
 /// `aliasing_new_borrow_bytes`).
 const MSG_UNMODELED_PROTECTOR: &str = "Kani's aliasing checks cannot check the protector of this \
@@ -968,7 +968,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// The bytes of a value of type `ty` that are inside an `UnsafeCell`, as a mask over its first
-    /// 64 bytes, or `None` if the layout is not one the checks can describe (an enum or a union
+    /// 64 bytes, or `None` if the layout is not one the checks can describe (a single-variant enum
     /// containing an `UnsafeCell`, or one past byte 64).
     fn cell_mask(&self, ty: Ty) -> Option<u64> {
         let mut mask = 0;
@@ -984,6 +984,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let internal = rustc_internal::internal(self.tcx, ty);
         if let rustc_middle::ty::TyKind::Adt(def, _) = internal.kind()
             && def.is_unsafe_cell()
+        {
+            let end = base + layout.size.bytes();
+            if end > 64 {
+                return false;
+            }
+            for byte in base..end {
+                *mask |= 1 << byte;
+            }
+            return true;
+        }
+        // Miri does not read memory to find which variant a value is in: it treats a union, or
+        // an enum with several variants, that contains an `UnsafeCell` as one `UnsafeCell`
+        // (`visit_freeze_sensitive`).
+        if matches!(layout.fields, FieldsShape::Union(_))
+            || matches!(layout.variants, VariantsShape::Multiple { .. })
         {
             let end = base + layout.size.bytes();
             if end > 64 {
