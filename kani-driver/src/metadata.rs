@@ -192,6 +192,7 @@ pub mod tests {
             goto_file: model_file,
             contract: Default::default(),
             has_loop_contracts: false,
+            checks_state: vec![],
             is_automatically_generated: false,
             is_bounded: false,
             is_ctor_based: false,
