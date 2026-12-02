@@ -31,6 +31,11 @@
 //! An access through an unknown tag to the tracked byte fails as an unsupported construct, so
 //! that a harness never verifies because of what the checks could not see.
 //!
+//! A call that a function contract replaces (`#[kani::stub_verified]`, and the inner calls of a
+//! recursive function under `#[kani::proof_for_contract]`) fails as unsupported too: the
+//! contract does not describe the function's Tree Borrows events, so the checks cannot know what
+//! its body would have done to the state.
+//!
 //! Not modelled yet: `UnsafeCell` in unsized types, and the tags of pointers that memory
 //! intrinsics copy.
 
@@ -108,6 +113,9 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
          pointers",
     ),
 ];
+const MSG_REPLACED_CALL: &str = "Kani's aliasing checks cannot check a call that a function \
+    contract replaces: the contract does not describe the function's reads, retags and \
+    protectors, so the checks cannot know how its body would change what the program may access";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
@@ -185,6 +193,22 @@ impl TransformPass for AliasingPass {
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
+        if is_contract_replacement(tcx, instance) {
+            // Before anything the replacement does, including its precondition check: an
+            // assumption in its `ensures` clause must not make the failure unreachable.
+            let instrumenter = Instrumenter::new(tcx, &body, instance, self);
+            let mut source = if body.blocks()[0].statements.is_empty() {
+                SourceInstruction::Terminator { bb: 0 }
+            } else {
+                SourceInstruction::Statement { idx: 0, bb: 0 }
+            };
+            instrumenter.insert(
+                &mut body,
+                Action::ReplacedCall,
+                &mut source,
+                InsertPosition::Before,
+            );
+        }
         (true, body.into())
     }
 
@@ -252,6 +276,9 @@ enum Action {
     Dealloc { ptr: Operand, tag: TagValue, size: Operand },
     /// A construct the checks do not support: fail if reached.
     Unsupported { msg: String },
+    /// A function contract replaces the call that runs this body: fail as unsupported, and stop
+    /// the execution, unless a specification is being evaluated (see `aliasing_replaced_call`).
+    ReplacedCall,
     /// Set a tag local.
     SetTag { tag_local: Local, value: TagValue },
     /// Set several tag locals at once: all values are read before any is written.
@@ -2376,6 +2403,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             Action::Unsupported { msg } => {
                 body.insert_check(&self.pass.unsupported_check_type, source, position, None, &msg);
             }
+            Action::ReplacedCall => {
+                let skipped = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
+                body.insert_call(&replaced, source, position, vec![], Place::from(skipped));
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(skipped),
+                    MSG_REPLACED_CALL,
+                );
+            }
             Action::SetTag { tag_local, value } => {
                 let operand = self.tag_operand(body, value, source, position);
                 body.assign_to(
@@ -3043,6 +3082,49 @@ pub fn is_instrumented(instance: Instance) -> bool {
             && !is_aliasing_model(instance)
             && !is_loop_contract_register_fn(instance)
             && !is_loop_invariant_closure(instance))
+}
+
+/// Whether `instance` is the closure by which a function contract replaces a call to its function:
+/// the closure that the contract macros bind to the name in the function's `replaced_with`
+/// attribute, in the function's body (`#[kani::stub_verified]`) or in its recursion check's
+/// closure (the inner calls of a recursive function under `#[kani::proof_for_contract]`). The
+/// contract transformation empties it where the harness does not use it.
+///
+/// Fails closed: if the closure lies in a function with a contract whose body cannot be read, it
+/// counts as a replacement.
+fn is_contract_replacement(tcx: TyCtxt, instance: Instance) -> bool {
+    use rustc_middle::mir::VarDebugInfoContents as Contents;
+    use rustc_middle::ty::TyKind as InternalTyKind;
+    let InstanceKind::Item = instance.kind else { return false };
+    let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else { return false };
+    let closure = rustc_internal::internal(tcx, closure.def_id());
+    // The closures of a function's contract are in its body or in the closures there.
+    let Some(parent) = tcx.opt_parent(closure) else { return false };
+    let mut item = parent;
+    while tcx.is_closure_like(item) {
+        let Some(next) = tcx.opt_parent(item) else { return false };
+        item = next;
+    }
+    let attributes = KaniAttributes::for_item(tcx, item);
+    if !attributes.has_contract() {
+        return false;
+    }
+    let Some(contract) = attributes.contract_attributes() else { return true };
+    if !tcx.is_mir_available(parent) {
+        return true;
+    }
+    let mir = tcx.optimized_mir(parent);
+    let is_this_closure = |ty: rustc_middle::ty::Ty| match ty.kind() {
+        InternalTyKind::Closure(def, _) => *def == closure,
+        _ => false,
+    };
+    mir.var_debug_info.iter().any(|info| {
+        info.name == contract.replaced_with
+            && match &info.value {
+                Contents::Place(place) => is_this_closure(place.ty(&mir.local_decls, tcx).ty),
+                Contents::Const(constant) => is_this_closure(constant.ty()),
+            }
+    })
 }
 
 /// Whether `instance` is the body of a loop invariant's closure, which `#[kani::loop_invariant]`

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check a call that a function contract replaces: the contract does not describe the function's reads, retags and protectors, so the checks cannot know how its body would change what the program may access
+VERIFICATION:- FAILED
