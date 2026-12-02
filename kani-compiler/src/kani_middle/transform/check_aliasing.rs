@@ -34,8 +34,9 @@
 //! Not modelled yet: `UnsafeCell` in unsized types, and the tags of pointers that memory
 //! intrinsics copy.
 
-use crate::args::ExtraChecks;
+use crate::args::{ExtraChecks, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
+use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction,
@@ -130,9 +131,8 @@ pub struct AliasingPass {
     /// `loop_ghost_locals`).
     pub loop_ghost_locals: Vec<(Instance, Vec<Local>)>,
     /// Whether the functions that can only end in a panic run without the checks (see
-    /// `is_panic_only` and `PanicOnlyCheck`). False when a harness of the unit expects a panic,
-    /// and when the unit replaces function bodies (stubs, verified contracts): `PanicOnlyCheck`
-    /// reads the MIR the compiler built, not the replacements.
+    /// `is_panic_only` and `PanicOnlyCheck`). Set by `panic_shortcut_enabled`, which says when
+    /// the shortcut is off.
     pub skip_panic_only: bool,
     /// The results of `PanicOnlyCheck`, by function and whether it must not return.
     pub panic_only_cache: HashMap<(Instance, bool), bool>,
@@ -3052,6 +3052,82 @@ fn is_panic_only(instance: Instance) -> bool {
         && !name.contains("abort")
 }
 
+/// Whether the panic shortcut may apply in `unit` (`AliasingPass::skip_panic_only`). The shortcut
+/// relies on every panic, abort and failed `Assert` being a failed property, and `PanicOnlyCheck`
+/// relies on the MIR the compiler built being the MIR Kani compiles. So the shortcut is off when:
+/// - a harness expects a panic (`should_panic`): the panic is not a failure;
+/// - `--prove-safety-only` is on: Kani compiles a panic to an assumption
+///   (`codegen_assert_assume`), which ends the path without a failure;
+/// - a harness checks a contract with a `panics_if` or `panics_only_if` clause: during the check,
+///   a panic the clause permits also ends the path without a failure (`panic_permitted_flag`);
+/// - the unit replaces function bodies (stubs, `stub_verified`).
+///
+/// Without the checks it returns at once: the pass is not run, and nothing else reads the value.
+pub fn panic_shortcut_enabled(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> bool {
+    queries.args().ub_check.contains(&ExtraChecks::Aliasing)
+        && !queries.args().prove_safety_only
+        && unit.stubs.is_empty()
+        && unit.harnesses.iter().all(|harness| {
+            ["should_panic", "stub_verified"].iter().all(|attr| {
+                harness.def.tool_attrs(&["kanitool".to_string(), attr.to_string()]).is_empty()
+            }) && !checks_contract_permitting_panics(tcx, queries, *harness)
+        })
+}
+
+/// Whether `harness` checks the contract of a function whose check can permit a panic: its check
+/// closure (the one `FunctionWithContractPass` runs for the target of `proof_for_contract`, or of
+/// an automatic harness) calls `set_panics_only_if` or `set_panics_if`. When the closure cannot be
+/// found or read, the answer is yes, so the shortcut is off.
+fn checks_contract_permitting_panics(tcx: TyCtxt, queries: &QueryDb, harness: Instance) -> bool {
+    let generic_args = harness.args().0;
+    let target = if matches!(queries.args().reachability_analysis, ReachabilityType::AllFns)
+        && !generic_args.is_empty()
+    {
+        // An automatic harness: its first generic argument is the function it verifies.
+        match generic_args[0].ty().and_then(|ty| ty.kind().fn_def().map(|(def, _)| def)) {
+            Some(def) => def,
+            None => return true,
+        }
+    } else {
+        match KaniAttributes::for_instance(tcx, harness).interpret_for_contract_attribute() {
+            Some(def) => def,
+            None => return false,
+        }
+    };
+    let Some(contract) = KaniAttributes::for_def_id(tcx, target.def_id()).contract_attributes()
+    else {
+        // No contract, so no check closure: the target runs as written.
+        return false;
+    };
+    let Some(body) = target.body() else { return true };
+    let check = body.var_debug_info.iter().find_map(|info| {
+        if info.name.as_str() != contract.checked_with.as_str() {
+            return None;
+        }
+        let ty = match &info.value {
+            VarDebugInfoContents::Place(place) => place.ty(body.locals()).ok()?,
+            VarDebugInfoContents::Const(op) => op.ty(),
+        };
+        match ty.kind() {
+            TyKind::RigidTy(RigidTy::Closure(def, _)) => Some(def),
+            _ => None,
+        }
+    });
+    let Some(check_body) = check.and_then(|def| def.body()) else { return true };
+    check_body.blocks.iter().any(|block| {
+        let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return false };
+        let Some(RigidTy::FnDef(def, _)) =
+            func.ty(check_body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+        else {
+            return false;
+        };
+        matches!(
+            KaniFunction::try_from(def),
+            Ok(KaniFunction::Model(KaniModel::SetPanicsOnlyIf | KaniModel::SetPanicsIf))
+        )
+    })
+}
+
 /// Bounds on the call tree `PanicOnlyCheck` reads for one function: past them it gives up, and the
 /// function is instrumented.
 const PANIC_ONLY_MAX_DEPTH: usize = 8;
@@ -3103,7 +3179,11 @@ impl<'a, 'tcx> PanicOnlyCheck<'a, 'tcx> {
             return false;
         }
         self.budget -= 1;
-        let accepted = instance.body().is_some_and(|body| self.body_fails(&body, diverges, depth));
+        let body = instance.body();
+        if body.is_none() {
+            trace!(function = ?instance.name(), "panic shortcut check: no body");
+        }
+        let accepted = body.is_some_and(|body| self.body_fails(&body, diverges, depth));
         self.active.remove(&instance);
         debug!(function = ?instance.name(), diverges, accepted, "panic shortcut check");
         self.cache.insert((instance, diverges), accepted);
@@ -3122,11 +3202,15 @@ impl<'a, 'tcx> PanicOnlyCheck<'a, 'tcx> {
                 TerminatorKind::Return if !diverges => vec![],
                 TerminatorKind::Call { func, target, .. } => {
                     if !self.call_fails(body, func, target.is_some(), depth) {
+                        trace!(bb, ?func, "panic shortcut check: call rejected");
                         return false;
                     }
                     target.iter().copied().collect()
                 }
-                _ => return false,
+                kind => {
+                    trace!(bb, ?kind, "panic shortcut check: terminator rejected");
+                    return false;
+                }
             };
             for succ in successors {
                 if seen.insert(succ) {
