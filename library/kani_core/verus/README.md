@@ -80,8 +80,27 @@ unsupported.
 
 ## Mutation check
 
-`exp/alias/verus/mutants.py` (outside the repository) applies one-line bugs to the monitor; the
-proof must reject each of them.
+A mutation check measures what the theorems protect. It applies one-line bugs to the executable
+code of `kani_aliasing_monitor!` (never to a `verus_spec` clause, a proof block or this crate):
+flipped bit operations, dropped mask terms, swapped `is_write`, skipped protector and
+initialized checks, changed comparisons, early or different results. Then it runs Verus on
+each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/verus_mutants.py`,
+outside the repository. Of 210 mutants covering every function of the monitor, Verus rejects
+188. Seven survivors are equivalent to the original. The other 15 show what the theorems leave
+to the instrumentation and to tests:
+
+- `monitor_covers` and `monitor_new` have no contract. `monitor_initialize`'s contract does not
+  state the tracked byte or `exposed_values`. A monitor that tracks no byte, so that every
+  harness verifies, passes the proof.
+- The theorems do not fix which code an undefined behavior returns. `apply_refines` accepts
+  `ACCESS_WRITE_FROZEN` for a read, and the compiler checks that code only after writes
+  (`insert_access_checks` in `check_aliasing.rs`). A monitor that reported a read through a
+  Disabled tag with that code would pass the proof, and Kani would accept the read.
+- No theorem uses `monitor_wildcard_settle`. Its contract restates its code. A monitor that
+  skips it passes the proof: it then reports a wildcard access whose result depends on the
+  order of Miri's traversal, computed from the candidates before the access (`wild_access`).
+- `ACCESS_UNKNOWN_WILDCARD` may follow any successful access from a wildcard tree. This is
+  sound, because the result fails as unsupported, but the theorems do not prove completeness.
 
 ## What is not proved (trusted)
 
@@ -92,6 +111,18 @@ proof must reject each of them.
 - The wrappers in `aliasing.rs` (pointer to object/offset, coverage of the tracked byte,
   `UnsafeCell` byte masks, passing tags across calls) and the compiler instrumentation in
   `kani-compiler/src/kani_middle/transform/check_aliasing.rs`.
+- The tracked byte: `monitor_covers` and `monitor_new` have no contract, and nothing proves that
+  `monitor_initialize` tracks the byte it is given. `monitor_new`'s state is meant never to be
+  used: `aliasing_initialize` must run first, at harness entry. `EXPOSED_TAG` must reach the
+  monitor only after `monitor_note_exposed`.
+- That the instrumentation checks every code an undefined behavior can return after the access
+  that returns it. The theorems allow any of `ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and
+  `ACCESS_PROTECTOR` for any access. The compiler checks `ACCESS_WRITE_FROZEN` only after writes;
+  the monitor returns it only for writes.
+- That `monitor_wildcard_settle` detects every wildcard access whose result in Miri depends on
+  the order of its traversal. When it does not, the code returns `ACCESS_UNKNOWN_WILDCARD`; the
+  theorems compare a wildcard access with `wild_access`, which uses the candidates before the
+  access, and say nothing about the cases where Miri's result differs.
 - That dropping the tags created by earlier iterations of a loop is sound: it relies on the
   instrumentation giving the pointers the loop assigns the unknown tag at the head, and on
   forgetting the shadow tags the loop may overwrite, so that no later access acts through them.
