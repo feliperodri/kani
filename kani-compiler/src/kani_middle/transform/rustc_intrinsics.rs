@@ -75,7 +75,7 @@ impl TransformPass for RustcIntrinsicsPass {
     }
 }
 
-fn is_panic_function(tcx: &TyCtxt, def_id: rustc_public::DefId) -> bool {
+pub(crate) fn is_panic_function(tcx: &TyCtxt, def_id: rustc_public::DefId) -> bool {
     let def_id = rustc_internal::internal(*tcx, def_id);
     Some(def_id) == tcx.lang_items().panic_fn()
         || tcx.is_lang_item(def_id, LangItem::PanicDisplay)

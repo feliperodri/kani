@@ -156,12 +156,18 @@ impl BodyTransformation {
                 unknown_check_type: CheckType::new_safety_check_assert_assume(queries),
                 kani_functions: queries.kani_functions().clone(),
                 loop_ghost_locals: vec![],
-                skip_panic_only: !unit.harnesses.iter().any(|harness| {
-                    !harness
-                        .def
-                        .tool_attrs(&["kanitool".to_string(), "should_panic".to_string()])
-                        .is_empty()
-                }),
+                // The check that the shortcut needs reads the MIR the compiler built, so units
+                // that replace bodies (stubs, verified contracts) keep the checks everywhere.
+                skip_panic_only: unit.stubs.is_empty()
+                    && !unit.harnesses.iter().any(|harness| {
+                        ["should_panic", "stub_verified"].iter().any(|attr| {
+                            !harness
+                                .def
+                                .tool_attrs(&["kanitool".to_string(), attr.to_string()])
+                                .is_empty()
+                        })
+                    }),
+                panic_only_cache: HashMap::new(),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
