@@ -2142,16 +2142,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // Tags go through the call buffer keyed by the callee, or by the trait method for a
                 // call through `dyn`. A call through a function pointer passes none, and clears the
                 // buffer so that its callee cannot read tags pushed for an earlier call.
-                let callee = direct_callee(body, func)
-                    .map(instance_id)
-                    .or_else(|| virtual_method_id(self.tcx, body, func));
-                let tags: Vec<_> = args
-                    .iter()
-                    .flat_map(|arg| {
+                let direct = direct_callee(body, func);
+                let callee =
+                    direct.map(instance_id).or_else(|| virtual_method_id(self.tcx, body, func));
+                // A call through `dyn` that passes the receiver by value (a trait object, which
+                // holds no tracked pointer) runs the method's vtable shim, whose first argument
+                // is a raw pointer to the receiver: Miri passes the receiver's address, with the
+                // provenance of the pointer it is reached through. Listing that tag first keeps
+                // the shim's slots aligned with the caller's: without it, the shim would give
+                // each pointer in the other arguments the tag of the one after it.
+                let receiver_tag = match args.first() {
+                    Some(Operand::Copy(place) | Operand::Move(place))
+                        if direct.is_none()
+                            && callee.is_some()
+                            && !self.is_sized(place.ty(body.locals()).unwrap()) =>
+                    {
+                        Some(self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG)))
+                    }
+                    _ => None,
+                };
+                let tags: Vec<_> = receiver_tag
+                    .into_iter()
+                    .chain(args.iter().flat_map(|arg| {
                         self.flat_paths(arg.ty(body.locals()).unwrap())
                             .into_iter()
                             .map(move |path| self.operand_subtag(arg, &path))
-                    })
+                    }))
                     .take(MAX_ARG_TAGS)
                     .collect();
                 if !tags.is_empty() {
