@@ -37,6 +37,21 @@ macro_rules! kani_aliasing {
         // (tests/script-based-pre/kani_lib_dep).
         const _: () = assert!(MAX_ARG_TAGS == 8 && MAX_RET_TAGS == 4);
 
+        // The failure of an access to, or a reference to, an unsized place whose size the checks
+        // cannot compute: its metadata is invalid (the size exceeds `isize::MAX`, which Miri
+        // reports as undefined behavior) or its type ends in an `extern type` (Miri then uses the
+        // size of the known prefix). Taking the size as 0 would skip the event. A literal at each
+        // use: the `unsupported` hook needs a constant message.
+        macro_rules! unknown_size {
+            () => {
+                super::unsupported(
+                    "Kani's aliasing checks do not support an access to, or a reference to, an \
+                     unsized place whose size they cannot compute (invalid metadata or an \
+                     `extern type`)",
+                )
+            };
+        }
+
         // The functions below that are not generic are exported as `__VERIFIER_kani_aliasing_*`,
         // like the monitor's (see `kani_aliasing_monitor!`): CBMC's contract instrumentation does
         // not instrument them, so a function contract's `modifies` check is not threaded through
@@ -489,7 +504,9 @@ macro_rules! kani_aliasing {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None => 0,
+                // Specifications (loop invariants) do not access memory: see `aliasing_spec`.
+                None if calls!().spec != 0 => return ACCESS_OK,
+                None => unknown_size!(),
             };
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);
@@ -609,7 +626,8 @@ macro_rules! kani_aliasing {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None => 0,
+                None if calls!().spec != 0 => return UNKNOWN_TAG,
+                None => unknown_size!(),
             };
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);

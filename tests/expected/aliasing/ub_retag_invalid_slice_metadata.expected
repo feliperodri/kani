@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks do not support an access to, or a reference to, an unsized place whose size they cannot compute (invalid metadata or an `extern type`)
+VERIFICATION:- FAILED
