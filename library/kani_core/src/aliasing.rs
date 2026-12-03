@@ -670,6 +670,28 @@ macro_rules! kani_aliasing {
             monitor_expose(s, tag);
         }
 
+        /// The storage of the local at `ptr`, which may be exposed, ends where it can start
+        /// again (in a loop). Miri gives each start of its storage a new allocation, with no
+        /// exposed tags, but Kani keeps one object for the local of every iteration (see the
+        /// codegen of `StorageLive`), so exposures of this allocation, or of pointers to it
+        /// that outlive it, would count for the next one. If the tracked byte is in it, record
+        /// an exposed pointer with an unknown tag: accesses to it through pointers created from
+        /// integers then fail as unsupported (`ACCESS_UNKNOWN_EXPOSED`) rather than being
+        /// allowed by the exposure of another allocation.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingStorageEndModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_storage_end")]
+        fn aliasing_storage_end(ptr: *const u8) {
+            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
+            if calls!().spec != 0 {
+                return;
+            }
+            let s = state!();
+            if super::mem::pointer_object(ptr) == s.tracked_object_id {
+                monitor_expose(s, UNKNOWN_TAG);
+            }
+        }
+
         /// Record the tags of the pointers in the arguments of a direct call to `callee`, in
         /// the order the compiler lists them.
         #[kanitool::disable_checks(pointer)]

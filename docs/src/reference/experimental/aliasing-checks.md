@@ -81,7 +81,9 @@ Today the tag is unknown for:
 - pointers returned by, or passed as arguments to, indirect calls (function pointers, `dyn`),
   and pointer arguments past the fourth;
 - pointers created from integers, once a pointer with an unknown tag into the same allocation
-  was exposed, and pointers transmuted from integers;
+  was exposed or, for a local declared in a loop, once the local of an earlier iteration ended
+  (Kani keeps one object for the local of every iteration, so it cannot tell their exposures
+  apart); and pointers transmuted from integers;
 - pointer locals whose own address is taken;
 - shared references to types whose `UnsafeCell` bytes the checks cannot locate: an enum or a
   union that contains an `UnsafeCell`, an `UnsafeCell` past the first 64 bytes, or an unsized

@@ -28,7 +28,9 @@
 //! The library numbers the tags of all allocations in one tree, whose root, tag 0, is the root of
 //! every allocation, while Tree Borrows keeps a tree per allocation. Exposing a pointer
 //! (`expose_provenance`) therefore passes the pointer, and counts only if it belongs to the
-//! tracked object.
+//! tracked object. A local declared in a loop is a new allocation in each iteration but one CBMC
+//! object: where its storage ends in a loop, accesses to it through pointers created from
+//! integers stop being decided (`aliasing_storage_end`).
 //!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
 //! memory where no tag was stored, pointers returned by indirect calls, and integer to pointer
@@ -253,6 +255,8 @@ enum Action {
     AccessBytes { place: Place, offset: u64, size: u64, tag: TagValue, is_write: bool },
     /// Record that the pointer `ptr`, tagged `tag`, was exposed (in its own allocation).
     Expose { tag: TagValue, ptr: Operand },
+    /// The storage of `local`, which may be exposed, ends in a loop: see `aliasing_storage_end`.
+    StorageEnd { local: Local },
     /// Deallocate `size` bytes at `ptr`, tagged `tag`.
     Dealloc { ptr: Operand, tag: TagValue, size: Operand },
     /// A construct the checks do not support: fail if reached.
@@ -479,9 +483,31 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut entries: Vec<usize> = vec![];
         let mut entry_snapshots: Vec<(usize, Local)> = vec![];
         let blocks = body.blocks().to_vec();
+        // The locals a pointer can point to: those whose address is taken, and those dropped
+        // in place, whose drop glue gets a pointer to them. If the storage of one ends in a
+        // loop, the next iteration's local is a new allocation for Miri but the same object
+        // for CBMC (see `aliasing_storage_end`).
+        let mut pointed_to = self.address_taken.clone();
+        for block in &blocks {
+            if let TerminatorKind::Drop { place, .. } = &block.terminator.kind
+                && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+            {
+                pointed_to.insert(place.local);
+            }
+        }
+        let mut in_cycle: HashMap<usize, bool> = HashMap::new();
         for (bb, block) in blocks.iter().enumerate() {
             for (idx, stmt) in block.statements.iter().enumerate() {
-                let (before, after) = self.statement_actions(body, &stmt.kind);
+                let (mut before, after) = self.statement_actions(body, &stmt.kind);
+                if let StatementKind::StorageDead(local) = &stmt.kind
+                    && pointed_to.contains(local)
+                    && !self.spec_locals.contains(local)
+                    && *in_cycle
+                        .entry(bb)
+                        .or_insert_with(|| strongly_connected(&blocks, bb).contains(&bb))
+                {
+                    before.push(Action::StorageEnd { local: *local });
+                }
                 if !before.is_empty() || !after.is_empty() {
                     work.push((SourceInstruction::Statement { idx, bb }, before, after));
                 }
@@ -2227,6 +2253,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let args = vec![self.tag_operand(body, tag, source, position), ptr];
                 let ret = unit_place(body, span);
                 body.insert_call(&expose, source, position, args, ret);
+            }
+            Action::StorageEnd { local } => {
+                let ptr = self.byte_address(body, Place::from(local), source, position);
+                let end = self.model(KaniModel::AliasingStorageEnd, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&end, source, position, vec![ptr], ret);
             }
             Action::Dealloc { ptr, tag, size } => {
                 let ptr_ty = ptr.ty(body.locals()).unwrap();
