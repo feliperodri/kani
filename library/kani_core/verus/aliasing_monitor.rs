@@ -363,6 +363,62 @@ pub open spec fn initial_spec(a: AbsState) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The tracked byte
+// ---------------------------------------------------------------------------------------------
+//
+// The abstraction is about one location and does not contain it. These predicates are what the
+// wrappers in `aliasing.rs` rely on to apply the transitions to that location only (L6 in the
+// campaign's correspondence chain): `monitor_initialize` tracks the byte the harness chose, and
+// `monitor_covers` is range membership of that byte.
+
+/// The `size` bytes at `offset` of object `obj` contain the tracked byte (integer arithmetic:
+/// no wrap-around).
+pub open spec fn covers_spec(s: &MonitorState, obj: usize, offset: usize, size: usize) -> bool {
+    &&& s.tracked_object_id == obj
+    &&& offset <= s.tracked_offset
+    &&& s.tracked_offset < offset + size
+}
+
+/// The fields of the state before the harness chooses the tracked byte (`monitor_new`), which
+/// `lemma_initial_fields` shows well formed and initial.
+pub open spec fn initial_fields(s: &MonitorState) -> bool {
+    &&& s.count == 1
+    &&& s.ancestors[0] == 1u64
+    &&& s.main == 1u64
+    &&& s.valid == 1u64
+    &&& s.active == 1u64
+    &&& s.frozen == 0u64
+    &&& s.conflicted == 0u64
+    &&& s.interior == 0u64
+    &&& s.protected == 0u64
+    &&& s.strong == 0u64
+    &&& s.initialized == 1u64
+    &&& s.cell == 0u64
+    &&& s.alias[0] == 0u8
+    &&& s.exposed == 0u64
+    &&& s.stored == 0u64
+    &&& !s.unknown_exposed
+    &&& !s.wildcard
+    &&& !s.exposed_values
+}
+
+/// The state `monitor_new` returns is well formed, with one root tag, Active and initialized.
+pub proof fn lemma_initial_fields(s: MonitorState)
+    requires initial_fields(&s),
+    ensures monitor_wf(&s), initial_spec(abstraction(&s)),
+{
+    lemma_initialize(s);
+}
+
+/// The monitor tracks byte `offset` of object `obj`, and no pointer created from an integer
+/// exists yet.
+pub open spec fn initial_tracking(s: &MonitorState, obj: usize, offset: usize) -> bool {
+    &&& s.tracked_object_id == obj
+    &&& s.tracked_offset == offset
+    &&& !s.exposed_values
+}
+
+// ---------------------------------------------------------------------------------------------
 // Well-formedness of the monitor state
 // ---------------------------------------------------------------------------------------------
 
@@ -1380,6 +1436,76 @@ pub open spec fn wildcard_refines(a: AbsState, b: AbsState, is_write: bool, code
 
 pub open spec fn settle_bits(br: u64, bw: u64, s: &MonitorState, own: u64) -> bool {
     (cand_mask(s, false) ^ br) & !own == 0 && (cand_mask(s, true) ^ bw) & !own == 0
+}
+
+/// The access from `a` to `b` left the candidates of wildcard accesses outside `own` (the
+/// source's tree) as they were, for reads and for writes. `access_refines` and
+/// `wildcard_refines` compute every tag's relatedness from the candidates before the access
+/// (`wild_access`), while Miri updates them during its children-first traversal
+/// (`tree.rs:1090-1105` at `89224698f`); the monitor decides a wildcard access only when they
+/// did not change, and reports `ACCESS_UNKNOWN_WILDCARD` (unsupported) otherwise.
+pub open spec fn wild_settled(a: AbsState, b: AbsState, own: ISet<nat>) -> bool {
+    &&& forall|c: nat| c < a.count && !own.contains(c) ==>
+        (#[trigger] is_cand(b, c, false)) == is_cand(a, c, false)
+    &&& forall|c: nat| c < a.count && !own.contains(c) ==>
+        (#[trigger] is_cand(b, c, true)) == is_cand(a, c, true)
+}
+
+/// `settle_bits`, the test `monitor_wildcard_settle` makes on the candidate masks before the
+/// access and the state after it, is `wild_settled`.
+proof fn lemma_settle(s0: MonitorState, s: MonitorState, own: u64)
+    requires monitor_wf(&s0), monitor_wf(&s), s.count == s0.count,
+    ensures
+        settle_bits(cand_mask(&s0, false), cand_mask(&s0, true), &s, own)
+            == wild_settled(abstraction(&s0), abstraction(&s), mask_set(own)),
+{
+    let a = abstraction(&s0);
+    let b = abstraction(&s);
+    let rd = (cand_mask(&s, false) ^ cand_mask(&s0, false)) & !own;
+    let wr = (cand_mask(&s, true) ^ cand_mask(&s0, true)) & !own;
+    assert forall|i: u64| i < 64 implies {
+        &&& bit(rd, i) == (!bit(own, i) && bit(cand_mask(&s, false), i)
+            != bit(cand_mask(&s0, false), i))
+        &&& bit(wr, i) == (!bit(own, i) && bit(cand_mask(&s, true), i)
+            != bit(cand_mask(&s0, true), i))
+        &&& bit(cand_mask(&s, false), i) == is_cand(b, i as nat, false)
+        &&& bit(cand_mask(&s0, false), i) == is_cand(a, i as nat, false)
+        &&& bit(cand_mask(&s, true), i) == is_cand(b, i as nat, true)
+        &&& bit(cand_mask(&s0, true), i) == is_cand(a, i as nat, true)
+    } by {
+        let x = cand_mask(&s, false);
+        let y = cand_mask(&s0, false);
+        let z = cand_mask(&s, true);
+        let w = cand_mask(&s0, true);
+        assert(bit((x ^ y) & !own, i) == (!bit(own, i) && bit(x, i) != bit(y, i))) by (bit_vector)
+            requires i < 64;
+        assert(bit((z ^ w) & !own, i) == (!bit(own, i) && bit(z, i) != bit(w, i))) by (bit_vector)
+            requires i < 64;
+        lemma_cand(s, false, i);
+        lemma_cand(s0, false, i);
+        lemma_cand(s, true, i);
+        lemma_cand(s0, true, i);
+    }
+    if rd == 0 && wr == 0 {
+        assert forall|c: nat| c < a.count && !mask_set(own).contains(c) implies
+            is_cand(b, c, false) == is_cand(a, c, false) && is_cand(b, c, true)
+            == is_cand(a, c, true) by {
+            let i = c as u64;
+            lemma_bit_zero(i);
+        }
+    } else if rd != 0 {
+        lemma_nonzero_witness(rd);
+        let i = choose|i: u64| i < 64 && bit(rd, i);
+        assert(i < a.count);
+        assert(!mask_set(own).contains(i as nat));
+        assert(is_cand(b, i as nat, false) != is_cand(a, i as nat, false));
+    } else {
+        lemma_nonzero_witness(wr);
+        let i = choose|i: u64| i < 64 && bit(wr, i);
+        assert(i < a.count);
+        assert(!mask_set(own).contains(i as nat));
+        assert(is_cand(b, i as nat, true) != is_cand(a, i as nat, true));
+    }
 }
 
 /// A non-zero mask has a lowest set bit.

@@ -18,7 +18,7 @@ With Verus 0.2026.10.04.426d8b0 (Rust 1.98.1):
 verus library/kani_core/verus/aliasing_monitor.rs
 ```
 
-Expected: `verification results:: 163 verified, 0 errors`. The proof uses no `assume`, `admit` or
+Expected: `verification results:: 167 verified, 0 errors`. Nothing in the proof is assumed, admitted or
 `external_body`.
 
 ## What is proved
@@ -40,7 +40,9 @@ compute the sets that Miri's rules give.
 
 | Function | Theorem (ensures) | Plan stage |
 |---|---|---|
-| `monitor_initialize` | one root tag, Active and initialized (`initial_spec`) | 0 |
+| `monitor_new` | the fields of a fresh state (`initial_fields`), which `lemma_initial_fields` shows well formed and `initial_spec` | 0 |
+| `monitor_initialize` | one root tag, Active and initialized (`initial_spec`); its body also proves that it tracks the byte it is given (`initial_tracking`, see below) | 0 |
+| `monitor_covers` | `covers_spec`: the access's bytes contain the tracked byte, in integer arithmetic | 0 |
 | `monitor_new_borrow` | `retag_spec`: a child of `parent`, or the root of a wildcard tree, with Miri's `NewPermission` (inside and outside the range; protected references are never interior-mutable) | 0, 1, 7, 8, 9, 11 |
 | `monitor_apply` | `apply_refines`: the transitions of an access, given its local and foreign tags | 2-7, 9 |
 | `monitor_access` | `access_refines`: the access through a tag; from a wildcard tree, also Miri's wildcard access to the other trees | 2-7, 9, 11 |
@@ -53,6 +55,28 @@ compute the sets that Miri's rules give.
 | `monitor_loop_head` | `loop_head_spec`; when its result is true the state is well formed (`lemma_loop_head_wf`) | loops |
 
 All of them also preserve `monitor_wf`.
+
+## The tracked byte and the wildcard settle guard
+
+The abstraction is about one location and does not contain it, so the theorems above say
+nothing about which byte is tracked. `monitor_covers` now has a contract (`covers_spec`: range
+membership of the tracked byte), and `monitor_new` one (`initial_fields`). `monitor_initialize`
+proves in its body that it records the object and offset it is given and clears
+`exposed_values` (`initial_tracking`). Its theorem is unchanged, so callers cannot use that
+fact. A theorem that states it would be a change to the frozen specification.
+
+`monitor_access` and `monitor_wildcard_access` prove in their bodies that a wildcard access is
+decided only when the candidates outside the source tree did not change (`wild_settled`, which
+`lemma_settle` shows is the test `monitor_wildcard_settle` makes), and that they return
+`ACCESS_UNKNOWN_WILDCARD` only when the candidates did change. `wild_access` computes the
+access from the candidates before it, while Miri updates them as it visits the tree, so the
+monitor must not decide the other case. These are assertions about the state, not
+postconditions. They protect the guard, but do not constrain the returned code.
+
+Not covered: which undefined behavior code an access returns. `apply_refines` allows any of
+`ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and `ACCESS_PROTECTOR`, and the compiler checks
+`ACCESS_WRITE_FROZEN` only after writes. Fixing the code needs a postcondition of
+`monitor_apply`, a change to its theorem.
 
 ## Loops with contracts
 
