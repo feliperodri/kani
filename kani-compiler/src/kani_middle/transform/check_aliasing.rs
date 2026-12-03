@@ -1169,6 +1169,85 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// Whether evaluating `operand` may read memory that `lhs` covers: it reads a checked place,
+    /// unless both places are parts of distinct locals.
+    fn may_read_from(&self, body: &MutableBody, operand: &Operand, lhs: &Place) -> bool {
+        let (Operand::Copy(place) | Operand::Move(place)) = operand else { return false };
+        let derefs = |place: &Place| {
+            place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+        };
+        self.place_tag(body, place).is_some()
+            && (derefs(place) || derefs(lhs) || place.local == lhs.local)
+    }
+
+    /// The accesses of `lhs = kind(operands)` (`lhs` accessed through `tag`) when an operand may
+    /// be read from `lhs`'s memory, in the order Miri performs them (`write_aggregate` in
+    /// rustc_const_eval's `interpret/step.rs`): a union is first written whole (`write_uninit`);
+    /// then, for each field in order, its operand is read and the field written; the
+    /// discriminant is written last. Writing the whole value after reading every operand, as
+    /// for other rvalues, would miss a read through a tag that an earlier write of the same
+    /// statement disabled. The bytes outside the fields (the tag, and the padding Miri does not
+    /// write) are written after the fields, as before. If the layout of the fields is not known,
+    /// the statement is unsupported.
+    #[allow(clippy::too_many_arguments)]
+    fn aggregate_in_place(
+        &self,
+        body: &MutableBody,
+        lhs: &Place,
+        lhs_ty: Ty,
+        tag: TagValue,
+        kind: &AggregateKind,
+        operands: &[Operand],
+        actions: &mut Vec<Action>,
+    ) {
+        let Some((size, fields)) = aggregate_fields(lhs_ty, kind, operands, body.locals()) else {
+            for operand in operands {
+                self.read_operand(body, operand, actions);
+            }
+            actions.push(Action::Unsupported {
+                msg: "Kani's aliasing checks cannot check an aggregate assignment whose operands \
+                      may overlap its destination, with an unknown layout"
+                    .to_string(),
+            });
+            self.write(body, lhs, actions);
+            return;
+        };
+        let write_bytes = |offset: u64, size: u64, actions: &mut Vec<Action>| {
+            if size > 0 {
+                actions.push(Action::AccessBytes {
+                    place: lhs.clone(),
+                    offset,
+                    size,
+                    tag: tag.clone(),
+                    is_write: true,
+                });
+            }
+        };
+        let is_union = matches!(lhs_ty.kind(), TyKind::RigidTy(RigidTy::Adt(def, _))
+            if def.kind() == AdtKind::Union);
+        if is_union {
+            self.write(body, lhs, actions);
+        }
+        for (operand, &(offset, field_size)) in operands.iter().zip(&fields) {
+            self.read_operand(body, operand, actions);
+            write_bytes(offset, field_size, actions);
+        }
+        if !is_union {
+            let mut covered = fields;
+            covered.sort_unstable();
+            let mut next = 0;
+            for (offset, field_size) in covered {
+                if offset > next {
+                    write_bytes(next, offset - next, actions);
+                }
+                next = next.max(offset + field_size);
+            }
+            if size > next {
+                write_bytes(next, size - next, actions);
+            }
+        }
+    }
+
     /// The instrumentation of a retag of the pointer at `ptr` (a reference, or the pointer inside
     /// a `Box`), tagged `parent`, whose new tag goes to `dest`.
     #[allow(clippy::too_many_arguments)]
@@ -1531,6 +1610,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     self.dest_tag(lhs)
                 };
                 let mut new_tag = None;
+                // Whether the rvalue's instrumentation already wrote `lhs`.
+                let mut lhs_written = false;
                 match rvalue {
                     Rvalue::Ref(_, borrow_kind, place) => {
                         let parent =
@@ -1660,8 +1741,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         self.read_operand(body, operand, &mut actions);
                     }
                     Rvalue::Aggregate(kind, operands) => {
-                        for operand in operands {
-                            self.read_operand(body, operand, &mut actions);
+                        if let Some(tag) = self.place_tag(body, lhs)
+                            && !matches!(kind, AggregateKind::RawPtr(..))
+                            && operands.iter().any(|operand| self.may_read_from(body, operand, lhs))
+                        {
+                            self.aggregate_in_place(
+                                body,
+                                lhs,
+                                lhs_ty,
+                                tag,
+                                kind,
+                                operands,
+                                &mut actions,
+                            );
+                            lhs_written = true;
+                        } else {
+                            for operand in operands {
+                                self.read_operand(body, operand, &mut actions);
+                            }
                         }
                         // A raw pointer built from a data pointer and metadata
                         // (`ptr::from_raw_parts`) has the data pointer's provenance.
@@ -1671,7 +1768,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     }
                     Rvalue::Len(_) | Rvalue::ThreadLocalRef(_) => {}
                 }
-                self.write(body, lhs, &mut actions);
+                if !lhs_written {
+                    self.write(body, lhs, &mut actions);
+                }
                 if let Some(tag_local) = dest
                     && !actions.iter().any(|a| matches!(a, Action::NewBorrow { .. }))
                 {
@@ -2795,6 +2894,61 @@ fn enum_tag_bytes(ty: Ty) -> Option<(u64, u64, Option<rustc_public::ty::VariantI
         TagEncoding::Niche { untagged_variant, .. } => Some(*untagged_variant),
     };
     Some((offset, size, untagged))
+}
+
+/// The size of a value of type `ty` that the aggregate `kind` builds from `operands`, and the
+/// offset and size of the field each operand initializes, in operand order (as Miri's
+/// `write_aggregate` projects them); `None` if the layout does not give them.
+fn aggregate_fields(
+    ty: Ty,
+    kind: &AggregateKind,
+    operands: &[Operand],
+    locals: &[rustc_public::mir::LocalDecl],
+) -> Option<(u64, Vec<(u64, u64)>)> {
+    let shape = ty.layout().ok()?.shape();
+    let sizes = operands
+        .iter()
+        .map(|operand| Some(operand.ty(locals).ok()?.layout().ok()?.shape().size.bytes() as u64))
+        .collect::<Option<Vec<_>>>()?;
+    let count = operands.len();
+    let offsets: Vec<u64> = match (kind, &shape.fields, &shape.variants) {
+        // A union's one operand initializes the active field, at offset 0.
+        (AggregateKind::Adt(_, _, _, _, Some(_)), FieldsShape::Union(_), _) => vec![0; count],
+        (AggregateKind::Array(_), FieldsShape::Array { stride, count: len }, _)
+            if *len == count as u64 =>
+        {
+            (0..count as u64).map(|index| index * stride.bytes() as u64).collect()
+        }
+        // An enum with several variants: the offsets of the variant's fields.
+        (
+            AggregateKind::Adt(_, variant, _, _, None),
+            _,
+            VariantsShape::Multiple { variants, .. },
+        ) => variants.get(variant.to_index())?.offsets.iter().map(|o| o.bytes() as u64).collect(),
+        (
+            AggregateKind::Adt(_, variant, _, _, None),
+            FieldsShape::Arbitrary { offsets },
+            VariantsShape::Single { index },
+        ) if index == variant => offsets.iter().map(|o| o.bytes() as u64).collect(),
+        (
+            AggregateKind::Tuple | AggregateKind::Closure(..) | AggregateKind::CoroutineClosure(..),
+            FieldsShape::Arbitrary { offsets },
+            VariantsShape::Single { .. },
+        ) => offsets.iter().map(|o| o.bytes() as u64).collect(),
+        // A coroutine's operands are its upvars, its first fields; the tag follows them.
+        (AggregateKind::Coroutine(..), FieldsShape::Arbitrary { offsets }, _)
+            if offsets.len() >= count =>
+        {
+            offsets[..count].iter().map(|o| o.bytes() as u64).collect()
+        }
+        _ => return None,
+    };
+    if offsets.len() != count {
+        return None;
+    }
+    let size = shape.size.bytes() as u64;
+    let fields: Vec<_> = offsets.into_iter().zip(sizes).collect();
+    fields.iter().all(|(offset, field_size)| offset + field_size <= size).then_some((size, fields))
 }
 
 /// The path key of `place`, if it is a local or a field of one, reached without dereferencing.
