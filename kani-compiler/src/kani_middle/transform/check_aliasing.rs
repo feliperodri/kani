@@ -460,9 +460,29 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 _ => None,
             })
             .collect();
-        self.dead_after_call.retain(|local| fresh.contains(local));
-        self.dead_at_storage_dead
-            .retain(|local| fresh.contains(local) && !self.address_taken.contains(local));
+        // A reborrow that creates no tag (`ref_copies_parent_tag`) gives its destination the tag
+        // of the reference it goes through, so that reference's tag is still held once its own
+        // storage ends, and dropping it would let the next reference reuse the number. Miri never
+        // reuses tags; keeping one only costs capacity, which fails closed.
+        let shared_tag: HashSet<Local> = body
+            .blocks()
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|stmt| match &stmt.kind {
+                StatementKind::Assign(_, Rvalue::Ref(_, kind, place))
+                    if self.ref_copies_parent_tag(kind, place.ty(body.locals()).unwrap()) =>
+                {
+                    Some(place.local)
+                }
+                _ => None,
+            })
+            .collect();
+        self.dead_after_call.retain(|local| fresh.contains(local) && !shared_tag.contains(local));
+        self.dead_at_storage_dead.retain(|local| {
+            fresh.contains(local)
+                && !self.address_taken.contains(local)
+                && !shared_tag.contains(local)
+        });
 
         // Collect the instrumentation of the original instructions, then insert it from the last
         // instruction to the first so that earlier positions stay valid.
@@ -703,11 +723,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// `reborrow` instrument it, rather than reusing its parent's or the unknown tag.
     fn ref_creates_tag(&self, body: &MutableBody, kind: &BorrowKind, place: &Place) -> bool {
         let ty = place.ty(body.locals()).unwrap();
-        let is_shared = matches!(kind, BorrowKind::Shared);
-        if matches!(kind, BorrowKind::Fake(_)) || (!is_shared && !self.is_unpin(ty)) {
+        if self.ref_copies_parent_tag(kind, ty) {
             return false;
         }
+        let is_shared = matches!(kind, BorrowKind::Shared);
         !is_shared || self.is_freeze(ty) || (self.is_sized(ty) && self.cell_mask(ty).is_some())
+    }
+
+    /// Whether a borrow of kind `kind` of a place of type `ty` gives its destination the tag of
+    /// the pointer the place goes through instead of a new one: a fake borrow, which only the
+    /// borrow checker uses, or a mutable reference to a type that is not `Unpin`, which Miri does
+    /// not retag.
+    fn ref_copies_parent_tag(&self, kind: &BorrowKind, ty: Ty) -> bool {
+        matches!(kind, BorrowKind::Fake(_))
+            || (!matches!(kind, BorrowKind::Shared) && !self.is_unpin(ty))
     }
 
     /// The tag to use for an access to `place`, if the access is checked: the tag of the pointer
@@ -1537,12 +1566,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG));
                         let is_shared = matches!(borrow_kind, BorrowKind::Shared);
                         let ty = place.ty(body.locals()).unwrap();
-                        if matches!(borrow_kind, BorrowKind::Fake(_))
-                            || (!is_shared && !self.is_unpin(ty))
-                        {
-                            // A fake borrow is only used by the borrow checker, and Miri does not
-                            // retag a mutable reference to a type that is not `Unpin`: no new
-                            // tag.
+                        if self.ref_copies_parent_tag(borrow_kind, ty) {
+                            // No new tag. `run` keeps the parent's tag alive for this copy.
                             new_tag = Some(parent);
                         } else {
                             actions.extend(self.reborrow(
@@ -3202,7 +3227,8 @@ fn fn_def(body: &MutableBody, func: &Operand) -> Option<(FnDef, GenericArgs)> {
 /// The references nothing else holds the tag of: assigned once, by a reborrow, and otherwise only
 /// used through a dereference (accesses to the pointee and reborrows of it, which get tags of
 /// their own). A copy or move of the reference, or a raw pointer to its pointee, would carry the
-/// same tag, so any of them excludes it. Once its storage ends, nothing reaches its tag, unless a
+/// same tag, so any of them excludes it; so does a reborrow that creates no tag, which
+/// `Instrumenter::run` excludes since telling it apart needs the type queries. Once its storage ends, nothing reaches its tag, unless a
 /// child outlives it, in which case the tag is not the last one and the library keeps it.
 fn dead_at_storage_dead(body: &Body) -> HashSet<Local> {
     struct Scan {
