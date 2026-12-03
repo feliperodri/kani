@@ -2630,6 +2630,91 @@ proof fn lemma_return(s0: MonitorState, s1: MonitorState, s: MonitorState, frame
     }
 }
 
+/// `aliasing_return` passes the unknown tag instead of a returned tag that the returning
+/// function did not create (below `frame`, or not a live tag): the return is the same.
+pub proof fn lemma_return_not_fresh(a: AbsState, b: AbsState, frame: nat, kept: Seq<u8>,
+    passed: Seq<u8>)
+    requires
+        kept.len() == 4, passed.len() == 4, a.count <= 64,
+        forall|i: int| 0 <= i < 4 ==> passed[i] == kept[i] || (passed[i] == UNKNOWN_TAG
+            && !(frame <= kept[i] as nat && (kept[i] as nat) < a.count)),
+    ensures
+        kept_count(a.count, frame, passed) == kept_count(a.count, frame, kept),
+        return_spec(a, b, frame, passed) == return_spec(a, b, frame, kept),
+{
+    let step = |c: nat, k: u8| if frame <= k && (k as nat) < a.count && c <= k { k as nat + 1 } else { c };
+    assert(UNKNOWN_TAG == 255u8);
+    assert(passed[0] == kept[0] || (passed[0] == UNKNOWN_TAG && !(frame <= kept[0] as nat && (kept[0] as nat) < a.count)));
+    assert(passed[1] == kept[1] || (passed[1] == UNKNOWN_TAG && !(frame <= kept[1] as nat && (kept[1] as nat) < a.count)));
+    assert(passed[2] == kept[2] || (passed[2] == UNKNOWN_TAG && !(frame <= kept[2] as nat && (kept[2] as nat) < a.count)));
+    assert(passed[3] == kept[3] || (passed[3] == UNKNOWN_TAG && !(frame <= kept[3] as nat && (kept[3] as nat) < a.count)));
+    let c0 = step(frame, kept[0]);
+    let c1 = step(c0, kept[1]);
+    let c2 = step(c1, kept[2]);
+    assert(step(frame, passed[0]) == c0);
+    assert(step(c0, passed[1]) == c1);
+    assert(step(c1, passed[2]) == c2);
+    assert(step(c2, passed[3]) == step(c2, kept[3]));
+}
+
+/// Whether the root tag is stored decides nothing at a return: for a frame that starts at tag 1
+/// or later (every frame does), a state `a2` that differs from `a` at most in the root's stored
+/// flag returns to the state `b` would, up to that flag. This is why `aliasing_store_tag` need
+/// not record the root tag as stored.
+pub proof fn lemma_return_root_stored(a: AbsState, b: AbsState, a2: AbsState, frame: nat,
+    kept: Seq<u8>)
+    requires
+        frame >= 1,
+        return_spec(a, b, frame, kept),
+        a2.count == a.count,
+        a2.unknown_exposed == a.unknown_exposed,
+        forall|t: nat| 0 < t < a.count ==> node_eq(#[trigger] a2.nodes[t], a.nodes[t]),
+        a.count > 0 ==> node_eq(a2.nodes[0], Node { stored: a2.nodes[0].stored, ..a.nodes[0] }),
+    ensures
+        return_spec(a2, AbsState {
+            nodes: b.nodes.insert(0, Node { stored: a2.nodes[0].stored, ..b.nodes[0] }), ..b }, frame,
+            kept),
+{
+    let b2 = AbsState {
+        nodes: b.nodes.insert(0, Node { stored: a2.nodes[0].stored, ..b.nodes[0] }), ..b };
+    let step = |c: nat, k: u8| if frame <= k && (k as nat) < a.count && c <= k { k as nat + 1 } else { c };
+    let c0 = step(frame, kept[0]);
+    let c1 = step(c0, kept[1]);
+    let c2 = step(c1, kept[2]);
+    let c3 = step(c2, kept[3]);
+    assert(c3 >= frame);
+    let c = kept_count(a.count, frame, kept);
+    assert(c == if c3 < a.count { c3 } else { a.count });
+    assert(kept_count(a2.count, frame, kept) == c);
+    // The tags that decide whether all are kept are at least `c`, which is at least 1 whenever
+    // there are any.
+    assert forall|t: nat| c <= t < a.count implies t > 0 && node_eq(#[trigger] a2.nodes[t], a.nodes[t])
+    by {}
+    let keep_all = exists|t: nat| c <= t < a.count
+        && ((#[trigger] a.nodes[t]).exposed || a.nodes[t].stored);
+    let keep_all2 = exists|t: nat| c <= t < a2.count
+        && ((#[trigger] a2.nodes[t]).exposed || a2.nodes[t].stored);
+    if keep_all {
+        let t = choose|t: nat| c <= t < a.count && ((#[trigger] a.nodes[t]).exposed || a.nodes[t].stored);
+        assert(c <= t < a2.count && (a2.nodes[t].exposed || a2.nodes[t].stored));
+    }
+    if keep_all2 {
+        let t = choose|t: nat| c <= t < a2.count && ((#[trigger] a2.nodes[t]).exposed || a2.nodes[t].stored);
+        assert(c <= t < a.count && (a.nodes[t].exposed || a.nodes[t].stored));
+    }
+    assert(keep_all == keep_all2);
+    assert forall|t: nat| t < b2.count implies node_eq(#[trigger] b2.nodes[t],
+        if frame < 64 && t >= frame { unprotect(a2.nodes[t]) } else { a2.nodes[t] }) by {
+        if t == 0 {
+            assert(node_eq(b.nodes[0], a.nodes[0]));
+        } else {
+            assert(b2.nodes[t] == b.nodes[t]);
+            assert(t < a.count);
+            assert(node_eq(a2.nodes[t], a.nodes[t]));
+        }
+    }
+}
+
 /// A skipped step of `monitor_holders`: a free slot adds nothing.
 proof fn lemma_holders_skip(s: MonitorState, b: u64, v: nat, h: u64)
     requires v < 64, v >= s.count, h == holders_upto(&s, b, v),

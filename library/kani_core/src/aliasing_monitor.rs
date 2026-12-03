@@ -1664,6 +1664,94 @@ macro_rules! kani_aliasing_monitor {
             proof! { lemma_return(s0, s1, *s, frame_count, kept, count); }
         }
 
+        /// `monitor_return` for a function that returns with at least the `frame_count` tags it
+        /// started with, which the caller checks: the same state, written so that symbolic
+        /// execution sees a constant `count` after the return whenever the function keeps no
+        /// tag it created. `monitor_return` leaves `count` as it was when nothing is dropped, and
+        /// CBMC merges the program paths of the function before its return: if they created
+        /// different numbers of tags, `count` is an if-then-else from then on, and so is every
+        /// later tag index. Here every path that drops nothing assigns `count` its (equal) value
+        /// computed from `frame_count` and `kept`, so the merged value is that of the paths.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            requires monitor_wf(&*old(s)), 1 <= frame_count <= old(s).count,
+            ensures
+                monitor_wf(&*final(s)),
+                return_spec(abstraction(&*old(s)), abstraction(&*final(s)), frame_count as nat,
+                    kept@),
+                final(s).tracked_object_id == old(s).tracked_object_id,
+                final(s).tracked_offset == old(s).tracked_offset,
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_return_frame"))]
+        pub fn monitor_return_frame(s: &mut MonitorState, frame_count: u8, kept: [u8; 4]) {
+            if s.count <= frame_count {
+                // `count == frame_count`: the function created no tag that is still alive.
+                s.count = frame_count;
+                #[cfg(verus_keep_ghost)]
+                proof! { lemma_return_nothing(*s, frame_count, kept); }
+                return;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost s0 = *s; }
+            if frame_count < MAX_TAGS {
+                #[cfg(verus_keep_ghost)]
+                proof! { lemma_shift_pos(frame_count as u64); }
+                let below = (1u64 << frame_count) - 1;
+                s.protected = s.protected & below;
+                s.strong = s.strong & below;
+                s.conflicted = s.conflicted & below;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost s1 = *s; }
+            // The test against `MAX_TAGS` first: it is concrete when a returned pointer has the
+            // unknown or the exposed tag, which `count` would not make it.
+            let mut count = frame_count;
+            if kept[0] < MAX_TAGS && frame_count <= kept[0] && kept[0] < s.count && count <= kept[0]
+            {
+                count = kept[0] + 1;
+            }
+            if kept[1] < MAX_TAGS && frame_count <= kept[1] && kept[1] < s.count && count <= kept[1]
+            {
+                count = kept[1] + 1;
+            }
+            if kept[2] < MAX_TAGS && frame_count <= kept[2] && kept[2] < s.count && count <= kept[2]
+            {
+                count = kept[2] + 1;
+            }
+            if kept[3] < MAX_TAGS && frame_count <= kept[3] && kept[3] < s.count && count <= kept[3]
+            {
+                count = kept[3] + 1;
+            }
+            if count < s.count {
+                #[cfg(verus_keep_ghost)]
+                proof! { lemma_shift_pos(count as u64); }
+                let below = (1u64 << count) - 1;
+                if (s.exposed | s.stored) & !below != 0 {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { lemma_return(s0, s1, *s, frame_count, kept, count); }
+                    return;
+                }
+                s.count = count;
+                s.main = s.main & below;
+                s.valid = s.valid & below;
+                s.active = s.active & below;
+                s.frozen = s.frozen & below;
+                s.conflicted = s.conflicted & below;
+                s.interior = s.interior & below;
+                s.protected = s.protected & below;
+                s.strong = s.strong & below;
+                s.initialized = s.initialized & below;
+                s.cell = s.cell & below;
+                s.exposed = s.exposed & below;
+                s.stored = s.stored & below;
+            } else {
+                // `count == s.count`: the function keeps every tag it created.
+                s.count = count;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_return(s0, s1, *s, frame_count, kept, count); }
+        }
+
         /// The nondeterministic choices of `monitor_loop_head`: the new bits of each mask, and
         /// the two flags.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
