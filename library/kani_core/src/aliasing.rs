@@ -646,16 +646,28 @@ macro_rules! kani_aliasing {
             code
         }
 
-        /// Record that the pointer tagged `tag` was exposed.
+        /// Record that the pointer `ptr`, tagged `tag`, was exposed.
+        ///
+        /// Miri exposes a tag in the tree of the pointer's allocation only (`tb_expose_tag`),
+        /// and a pointer created from an integer may only act through the exposed tags of the
+        /// allocation it points to. The tags of all allocations share one numbering here, and
+        /// tag 0 is the root of every allocation, so an exposure only counts if `ptr` belongs to
+        /// the tracked object: CBMC's object of a pointer is the allocation it was derived from,
+        /// whatever its offset. An exposed pointer with an unknown tag of another object is
+        /// ignored for the same reason.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_expose")]
-        fn aliasing_expose(tag: u8) {
+        fn aliasing_expose(tag: u8, ptr: *const u8) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
                 return;
             }
-            monitor_expose(state!(), tag);
+            let s = state!();
+            if super::mem::pointer_object(ptr) != s.tracked_object_id {
+                return;
+            }
+            monitor_expose(s, tag);
         }
 
         /// Record the tags of the pointers in the arguments of a direct call to `callee`, in

@@ -25,6 +25,11 @@
 //! Loop contracts and C functions write memory without instrumentation: where they may, every
 //! stored tag is forgotten.
 //!
+//! The library numbers the tags of all allocations in one tree, whose root, tag 0, is the root of
+//! every allocation, while Tree Borrows keeps a tree per allocation. Exposing a pointer
+//! (`expose_provenance`) therefore passes the pointer, and counts only if it belongs to the
+//! tracked object.
+//!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
 //! memory where no tag was stored, pointers returned by indirect calls, and integer to pointer
 //! casts.
@@ -246,8 +251,8 @@ enum Action {
     /// Check and record an access to the `size` bytes at offset `offset` of `place` through
     /// `tag`: the tag of an enum, which reading or setting its discriminant accesses.
     AccessBytes { place: Place, offset: u64, size: u64, tag: TagValue, is_write: bool },
-    /// Record that the pointer tagged `tag` was exposed.
-    Expose { tag: TagValue },
+    /// Record that the pointer `ptr`, tagged `tag`, was exposed (in its own allocation).
+    Expose { tag: TagValue, ptr: Operand },
     /// Deallocate `size` bytes at `ptr`, tagged `tag`.
     Dealloc { ptr: Operand, tag: TagValue, size: Operand },
     /// A construct the checks do not support: fail if reached.
@@ -1609,8 +1614,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                         | PointerCoercion::Unsize
                                 )
                         );
-                        if matches!(cast_kind, CastKind::PointerExposeAddress) {
-                            actions.push(Action::Expose { tag: self.operand_tag(operand) });
+                        // Exposure is per allocation: the library records it only if the
+                        // pointer belongs to the tracked object, so it needs the pointer. A
+                        // function pointer exposes no data allocation, and Miri records nothing
+                        // for it (`tb_expose_tag`).
+                        if matches!(cast_kind, CastKind::PointerExposeAddress)
+                            && operand.ty(body.locals()).unwrap().kind().is_raw_ptr()
+                        {
+                            let ptr = match operand {
+                                Operand::Move(place) => Operand::Copy(place.clone()),
+                                _ => operand.clone(),
+                            };
+                            actions.push(Action::Expose { tag: self.operand_tag(operand), ptr });
                         }
                         new_tag = Some(match cast_kind {
                             // The pointer inside a `Box`.
@@ -2205,9 +2220,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
             }
-            Action::Expose { tag } => {
+            Action::Expose { tag, ptr } => {
                 let expose = self.model(KaniModel::AliasingExpose, vec![]);
-                let args = vec![self.tag_operand(body, tag, source, position)];
+                let ptr =
+                    self.raw_ptr_operand(body, ptr, Ty::unsigned_ty(UintTy::U8), source, position);
+                let args = vec![self.tag_operand(body, tag, source, position), ptr];
                 let ret = unit_place(body, span);
                 body.insert_call(&expose, source, position, args, ret);
             }
