@@ -1,0 +1,8 @@
+PASS: with the real tools every harness verifies
+PASS: a goto-instrument crash is its harness's outcome (CRASHED, status 6) and the run goes on
+PASS: a goto-instrument out-of-memory report is its harness's outcome (OUT_OF_MEMORY)
+PASS: the out-of-memory report is seen under --verbose
+PASS: a goto-instrument killed by SIGKILL is its harness's outcome (OUT_OF_MEMORY, --quiet)
+PASS: kani autoharness --jobs 2 verifies the other harnesses and finalizes the export
+PASS: with -Z aliasing-checks, an out-of-memory goto-instrument is its harness's outcome
+PASS: a goto-cc failure is its harness's outcome (CRASHED, status 1)

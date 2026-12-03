@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A goto-instrument that fails, the way FAKE_MODE says, on the last step that Kani runs to prepare
+# a harness's model (`--ensure-one-backedge-per-target`) when that model contains a function whose
+# name contains FAKE_MARKER. Unused functions are dropped before that step, so only the models of
+# the harnesses that reach the function fail. Every other call runs the real goto-instrument.
+
+set -u
+
+real="${FAKE_REAL_GOTO_INSTRUMENT:?}"
+mode="${FAKE_MODE:-pass}"
+
+if [[ "${mode}" != "pass" ]] && [[ " $* " == *" --ensure-one-backedge-per-target "* ]]; then
+    # Kani passes the input and the output model as the last two arguments.
+    input="${@: -2:1}"
+    if "${real}" --list-goto-functions "${input}" 2>/dev/null | grep -q -- "${FAKE_MARKER:?}"; then
+        case "${mode}" in
+            status)
+                # A crash with CBMC's exit status for exceptions and internal errors.
+                echo "fake goto-instrument: failing on purpose" >&2
+                exit 6
+                ;;
+            oom)
+                # What goto-instrument prints, and its exit status, when an allocation fails
+                # (e.g. under an address-space cap): CBMC's `parse_options_baset::main` catches
+                # `std::bad_alloc` and reports it this way.
+                echo "Reading GOTO program from '${input}'"
+                echo "Out of memory" >&2
+                exit 6
+                ;;
+            sigkill)
+                # Killed like by the kernel's OOM killer or a memory cap.
+                kill -KILL $$
+                ;;
+            *)
+                echo "fake goto-instrument: unknown FAKE_MODE ${mode}" >&2
+                exit 99
+                ;;
+        esac
+    fi
+fi
+
+exec "${real}" "$@"
