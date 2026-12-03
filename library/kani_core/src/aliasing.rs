@@ -532,7 +532,11 @@ macro_rules! kani_aliasing {
             shadow_set(slot, FIELD_TAG_INV, !stored);
             shadow_set(slot, FIELD_EPOCH_AT, epoch);
             shadow_set(slot, FIELD_EPOCH_AT_INV, !epoch);
-            if outlives_frame {
+            // The root tag is no frame's to drop (`monitor_return` reads the stored bits of the
+            // tags of the returning frame only, which start at 1), so recording it would only
+            // make the stored bits differ between program paths that store the root's pointer
+            // and those that do not.
+            if outlives_frame && tag != ROOT_TAG {
                 monitor_store(state!(), tag);
             }
         }
@@ -926,8 +930,14 @@ macro_rules! kani_aliasing {
         /// `monitor_store` records the ones that may outlive the function. So once a function
         /// returns, the tags it created (`frame_count..count`) are unreachable, except the ones it
         /// returns or stored, which may need the tags created before them as ancestors.
+        ///
+        /// `fresh_i` is false only if `tag_i` is not one the function created (below
+        /// `frame_count`, or not a tag), which the compiler computes on each program path before
+        /// the paths meet at the return (and this function checks): a tag that differs between
+        /// paths but is created by none of them then leaves the number of tags kept a constant.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingReturnModel"]
+        #[allow(clippy::too_many_arguments)]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_return")]
         fn aliasing_return(
             callee: u64,
@@ -937,6 +947,10 @@ macro_rules! kani_aliasing {
             tag1: u8,
             tag2: u8,
             tag3: u8,
+            fresh0: bool,
+            fresh1: bool,
+            fresh2: bool,
+            fresh3: bool,
         ) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
@@ -946,7 +960,39 @@ macro_rules! kani_aliasing {
             c.ret_callee = callee;
             c.ret_method = method;
             c.ret_tags = [tag0, tag1, tag2, tag3];
-            monitor_return(state!(), frame_count, [tag0, tag1, tag2, tag3]);
+            // A function that creates no tags passes `UNKNOWN_TAG` as its frame count: it drops
+            // nothing (`monitor_return` keeps every tag then).
+            if frame_count > MAX_TAGS {
+                return;
+            }
+            let s = state!();
+            // `monitor_return_frame` requires that no tag of the function's frame was dropped
+            // before it returns, which the instrumentation maintains (tags are only dropped by
+            // the functions that created them, and by the caller of a call for the reference it
+            // created for the call). Checked rather than assumed: if it did not hold, the
+            // checks could not tell which tags the function created. So is each `fresh_i`.
+            // Fails as unsupported, never passes: the return is then not checked.
+            if !(frame_count >= 1
+                && frame_count <= s.count
+                && (fresh0 || !(frame_count <= tag0 && tag0 < s.count))
+                && (fresh1 || !(frame_count <= tag1 && tag1 < s.count))
+                && (fresh2 || !(frame_count <= tag2 && tag2 < s.count))
+                && (fresh3 || !(frame_count <= tag3 && tag3 < s.count)))
+            {
+                super::unsupported(
+                    "Kani's aliasing checks do not support this return, so they cannot check \
+                     it: they lost track of the tags the returning function created",
+                );
+            }
+            // A tag the function did not create is kept whatever it is: `monitor_return_frame`
+            // keeps the same tags for it as for the unknown tag (`lemma_return_not_fresh`).
+            let kept = [
+                if fresh0 { tag0 } else { UNKNOWN_TAG },
+                if fresh1 { tag1 } else { UNKNOWN_TAG },
+                if fresh2 { tag2 } else { UNKNOWN_TAG },
+                if fresh3 { tag3 } else { UNKNOWN_TAG },
+            ];
+            monitor_return_frame(s, frame_count, kept);
         }
 
         /// A reference tagged `tag`, created only to be passed to a call that just returned, is

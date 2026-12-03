@@ -469,6 +469,30 @@ impl MutableBody {
         }
     }
 
+    /// Give each block that jumps to `target` a new empty block of its own in between, which jumps
+    /// to `target`, and return the new blocks: instructions inserted in one of them run only on
+    /// the paths through its predecessor, before they meet at `target`.
+    pub fn split_edges_to(&mut self, target: BasicBlockIdx) -> Vec<BasicBlockIdx> {
+        let span = self.blocks[target].terminator.source_info.span;
+        let preds: Vec<BasicBlockIdx> = (0..self.blocks.len())
+            .filter(|bb| self.blocks[*bb].terminator.successors().contains(&target))
+            .collect();
+        let mut new_blocks = vec![];
+        for pred in preds {
+            let new_idx = self.blocks.len();
+            self.blocks.push(BasicBlock {
+                statements: vec![],
+                terminator: Terminator {
+                    kind: TerminatorKind::Goto { target },
+                    source_info: synthetic_source_info(span),
+                },
+            });
+            retarget(&mut self.blocks[pred].terminator.kind, target, new_idx);
+            new_blocks.push(new_idx);
+        }
+        new_blocks
+    }
+
     /// Clear all the existing logic of this body and turn it into a simple `return`.
     ///
     /// This function can be used when a new implementation of the body is needed.

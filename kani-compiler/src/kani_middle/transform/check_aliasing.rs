@@ -83,6 +83,7 @@ use tracing::{debug, trace};
 
 /// Tag values shared with `kani_core::kani_aliasing`.
 const ROOT_TAG: u8 = 0;
+const MAX_TAGS: u8 = 64;
 const UNKNOWN_TAG: u8 = u8::MAX;
 const EXPOSED_TAG: u8 = u8::MAX - 1;
 /// What `aliasing_new_borrow` returns for a protected reference the checks cannot create.
@@ -436,8 +437,15 @@ enum Action {
     NoteExposed,
     /// Record the argument tags of a direct call.
     PushCall { callee: u64, tags: Vec<TagValue> },
-    /// Record the tag of the returned pointer, and drop the tags of this call.
-    Return { tags: Vec<TagValue> },
+    /// Record the tag of the returned pointer, and drop the tags of this call. `fresh` holds,
+    /// for each returned pointer, whether its tag may be one the function created (see
+    /// `RetFresh`); empty if not computed.
+    Return { tags: Vec<TagValue>, fresh: Vec<Local> },
+    /// Record in `fresh[i]` whether `tags[i]`, the tag of the `i`-th pointer the function is about
+    /// to return, may be one the function created (at least its frame count, below `MAX_TAGS`).
+    /// Inserted on each edge into the return block, where the tags still have the values of the
+    /// path they come from (see `aliasing_return`).
+    RetFresh { fresh: Vec<Local>, tags: Vec<TagValue> },
     /// The reference tagged `tag_local`, which a call just consumed, is unreachable unless the
     /// callee kept it: drop it if it is the last tag.
     DropTag { tag_local: Local },
@@ -469,6 +477,9 @@ struct Instrumenter<'a, 'tcx> {
     frame_count: Option<Local>,
     /// Ghost locals holding the tags of the protected retags of the arguments, in order.
     protector_tags: Vec<Local>,
+    /// Ghost `bool` locals: whether the tag of each pointer the function returns may be one it
+    /// created, computed on the edges into the return block (`Action::RetFresh`).
+    ret_fresh: Vec<Local>,
     /// Compiler temporaries assigned a reference once and moved into a call once, and used nowhere
     /// else: their tag cannot be reached through them after the call.
     dead_after_call: HashSet<Local>,
@@ -511,6 +522,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             arg_layout: arg_layout(tcx, instance),
             frame_count: None,
             protector_tags: vec![],
+            ret_fresh: vec![],
             dead_after_call: HashSet::new(),
             dead_at_storage_dead: HashSet::new(),
             spec_locals: HashSet::new(),
@@ -674,6 +686,55 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // instruction to the first so that earlier positions stay valid.
         body.split_entry_block();
         let mut work = vec![];
+        // The return block is where the program paths of the function meet. A returned tag that
+        // differs between them (the root tag on one, the unknown tag on another) is then an
+        // if-then-else for symbolic execution, and so would be the number of tags that
+        // `aliasing_return` keeps, although no path keeps any. Whether each returned tag may be
+        // one the function created is computed instead on each edge into the return block, where
+        // it is still the constant of its path, and passed to `aliasing_return`, which checks it.
+        // Only for return blocks that do not write the returned value.
+        let ret_paths = self.flat_paths(body.locals()[0].ty).len().min(MAX_RET_TAGS);
+        if self.frame_count.is_some() && ret_paths > 0 {
+            let returns: Vec<usize> = body
+                .blocks()
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| {
+                    matches!(block.terminator.kind, TerminatorKind::Return)
+                        && block.statements.iter().all(|stmt| {
+                            matches!(
+                                stmt.kind,
+                                StatementKind::StorageLive(_)
+                                    | StatementKind::StorageDead(_)
+                                    | StatementKind::Nop
+                            )
+                        })
+                })
+                .map(|(bb, _)| bb)
+                .collect();
+            if !returns.is_empty() {
+                self.ret_fresh = (0..ret_paths)
+                    .map(|_| body.new_local(Ty::bool_ty(), span, Mutability::Mut))
+                    .collect();
+                let tags: Vec<_> = self
+                    .flat_paths(body.locals()[0].ty)
+                    .into_iter()
+                    .take(MAX_RET_TAGS)
+                    .map(|path| self.place_ptr_tag(&Place::from(0), &path))
+                    .collect();
+                for ret in returns {
+                    for edge in body.split_edges_to(ret) {
+                        let action =
+                            Action::RetFresh { fresh: self.ret_fresh.clone(), tags: tags.clone() };
+                        work.push((
+                            SourceInstruction::Terminator { bb: edge },
+                            vec![action],
+                            vec![],
+                        ));
+                    }
+                }
+            }
+        }
         let mut heads: Vec<(usize, Vec<Action>)> = vec![];
         // (head block, snapshot local, tag resets, blocks of the loop)
         let mut loops: Vec<LoopInfo> = vec![];
@@ -970,6 +1031,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     InsertPosition::Before,
                 );
             }
+        }
+        // Every edge into a return block sets these; `true` (may be created by the function) is
+        // what `aliasing_return` assumes without them.
+        for fresh in self.ret_fresh.clone() {
+            body.assign_to(
+                Place::from(fresh),
+                Rvalue::Use(bool_operand(true, span), rustc_public::mir::WithRetag::No),
+                &mut source,
+                InsertPosition::Before,
+            );
         }
     }
 
@@ -2820,7 +2891,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     before.push(Action::EndProtector { tag_local: *tag_local });
                 }
                 if !tags.is_empty() || self.frame_count.is_some() {
-                    before.push(Action::Return { tags });
+                    before.push(Action::Return { tags, fresh: self.ret_fresh.clone() });
                 }
             }
             TerminatorKind::Goto { .. }
@@ -3358,7 +3429,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 body.insert_call(&push, source, position, args, ret);
             }
-            Action::Return { tags } => {
+            Action::RetFresh { fresh, tags } => {
+                let frame_count = Operand::Copy(Place::from(self.frame_count.unwrap()));
+                for (fresh, tag) in fresh.iter().zip(tags) {
+                    let tag = self.tag_operand(body, tag, source, position);
+                    let in_frame = body.insert_binary_op(
+                        BinOp::Le,
+                        frame_count.clone(),
+                        tag.clone(),
+                        source,
+                        position,
+                    );
+                    let max = body.new_uint_operand(MAX_TAGS as u128, UintTy::U8, span);
+                    let is_tag = body.insert_binary_op(BinOp::Lt, tag, max, source, position);
+                    body.assign_to(
+                        Place::from(*fresh),
+                        Rvalue::BinaryOp(
+                            BinOp::BitAnd,
+                            Operand::Copy(Place::from(in_frame)),
+                            Operand::Copy(Place::from(is_tag)),
+                        ),
+                        source,
+                        position,
+                    );
+                }
+            }
+            Action::Return { tags, fresh } => {
                 let ret_model = self.model(KaniModel::AliasingReturn, vec![]);
                 // Without a frame count, the function created no tags: passing the unknown tag
                 // as the count keeps them all.
@@ -3374,6 +3470,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 for index in 0..MAX_RET_TAGS {
                     let tag = tags.get(index).cloned().unwrap_or(TagValue::Const(UNKNOWN_TAG));
                     args.push(self.tag_operand(body, tag, source, position));
+                }
+                // Without the edge computation, every returned tag may be one the function
+                // created; a missing pointer has the unknown tag, which is not.
+                for index in 0..MAX_RET_TAGS {
+                    args.push(match fresh.get(index) {
+                        Some(local) => Operand::Copy(Place::from(*local)),
+                        None => bool_operand(index < tags.len(), span),
+                    });
                 }
                 let ret = unit_place(body, span);
                 body.insert_call(&ret_model, source, position, args, ret);
