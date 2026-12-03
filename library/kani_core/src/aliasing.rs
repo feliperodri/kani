@@ -711,7 +711,9 @@ macro_rules! kani_aliasing {
         /// accesses, deallocations and protector ends run on that state (the stored tags do not
         /// change them), returns make the same decision on it, and the exposure of a tag of
         /// another object is a store of that tag there, which only keeps it alive. An exposed
-        /// pointer with an unknown tag only matters for its own object.
+        /// pointer with an unknown tag only matters for its own object. The instrumentation also
+        /// passes the unknown tag where the storage of a local ends in a loop (see
+        /// `Action::StorageEnd` in `check_aliasing.rs`).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_expose")]
@@ -731,28 +733,6 @@ macro_rules! kani_aliasing {
                 }
             } else if tracked {
                 monitor_expose(s, tag);
-            }
-        }
-
-        /// The storage of the local at `ptr`, which may be exposed, ends where it can start
-        /// again (in a loop). Miri gives each start of its storage a new allocation, with no
-        /// exposed tags, but Kani keeps one object for the local of every iteration (see the
-        /// codegen of `StorageLive`), so exposures of this allocation, or of pointers to it
-        /// that outlive it, would count for the next one. If the tracked byte is in it, record
-        /// an exposed pointer with an unknown tag: accesses to it through pointers created from
-        /// integers then fail as unsupported (`ACCESS_UNKNOWN_EXPOSED`) rather than being
-        /// allowed by the exposure of another allocation.
-        #[kanitool::disable_checks(pointer)]
-        #[kanitool::fn_marker = "AliasingStorageEndModel"]
-        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_storage_end")]
-        fn aliasing_storage_end(ptr: *const u8) {
-            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
-                return;
-            }
-            let s = state!();
-            if super::mem::pointer_object(ptr) == s.tracked_object_id {
-                monitor_expose(s, UNKNOWN_TAG);
             }
         }
 

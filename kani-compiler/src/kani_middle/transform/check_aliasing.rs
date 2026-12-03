@@ -29,8 +29,8 @@
 //! every allocation, while Tree Borrows keeps a tree per allocation. Exposing a pointer
 //! (`expose_provenance`) therefore passes the pointer, and counts only if it belongs to the
 //! tracked object. A local declared in a loop is a new allocation in each iteration but one CBMC
-//! object: where its storage ends in a loop, accesses to it through pointers created from
-//! integers stop being decided (`aliasing_storage_end`).
+//! object: where its storage ends in a loop, an exposure of it with the unknown tag is recorded,
+//! so accesses to it through pointers created from integers stop being decided.
 //!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
 //! memory where no tag was stored, pointers returned by indirect calls, and integer to pointer
@@ -255,7 +255,13 @@ enum Action {
     AccessBytes { place: Place, offset: u64, size: u64, tag: TagValue, is_write: bool },
     /// Record that the pointer `ptr`, tagged `tag`, was exposed (in its own allocation).
     Expose { tag: TagValue, ptr: Operand },
-    /// The storage of `local`, which may be exposed, ends in a loop: see `aliasing_storage_end`.
+    /// The storage of `local`, which may be exposed, ends in a loop. Miri gives each start of
+    /// its storage a new allocation, with no exposed tags, but Kani keeps one object for the
+    /// local of every iteration (see the codegen of `StorageLive`), so the exposures of this
+    /// allocation, or of pointers to it that outlive it, would count for the next one. Record an
+    /// exposure of a pointer to it with the unknown tag: accesses to it through pointers created
+    /// from integers then fail as unsupported (`ACCESS_UNKNOWN_EXPOSED`) instead of being allowed
+    /// by the exposure of another allocation.
     StorageEnd { local: Local },
     /// Deallocate `size` bytes at `ptr`, tagged `tag`.
     Dealloc { ptr: Operand, tag: TagValue, size: Operand },
@@ -486,7 +492,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // The locals a pointer can point to: those whose address is taken, and those dropped
         // in place, whose drop glue gets a pointer to them. If the storage of one ends in a
         // loop, the next iteration's local is a new allocation for Miri but the same object
-        // for CBMC (see `aliasing_storage_end`).
+        // for CBMC (see `Action::StorageEnd`).
         let mut pointed_to = self.address_taken.clone();
         for block in &blocks {
             if let TerminatorKind::Drop { place, .. } = &block.terminator.kind
@@ -2256,9 +2262,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             Action::StorageEnd { local } => {
                 let ptr = self.byte_address(body, Place::from(local), source, position);
-                let end = self.model(KaniModel::AliasingStorageEnd, vec![]);
+                let expose = self.model(KaniModel::AliasingExpose, vec![]);
+                let tag = self.tag_operand(body, TagValue::Const(UNKNOWN_TAG), source, position);
                 let ret = unit_place(body, span);
-                body.insert_call(&end, source, position, vec![ptr], ret);
+                body.insert_call(&expose, source, position, vec![tag, ptr], ret);
             }
             Action::Dealloc { ptr, tag, size } => {
                 let ptr_ty = ptr.ty(body.locals()).unwrap();

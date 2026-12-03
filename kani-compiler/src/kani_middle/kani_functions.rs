@@ -123,8 +123,6 @@ pub enum KaniModel {
     AliasingReturn,
     #[strum(serialize = "AliasingSpecModel")]
     AliasingSpec,
-    #[strum(serialize = "AliasingStorageEndModel")]
-    AliasingStorageEnd,
     #[strum(serialize = "AliasingStoreTagModel")]
     AliasingStoreTag,
     #[strum(serialize = "AlignOfDynObjectModel")]
