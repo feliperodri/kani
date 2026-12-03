@@ -68,6 +68,10 @@ macro_rules! kani_aliasing {
             /// The tags of the loop whose head is being entered that every access of the loop
             /// goes through a descendant of (see `aliasing_loop_roots`).
             loop_common: u64,
+            /// The tags exposed through a pointer into the tracked object since they were created:
+            /// the only exposed tags that the rules for the tracked byte see (see
+            /// `aliasing_expose`).
+            tracked_exposed: u64,
         }
 
         #[kanitool::fn_marker = "KaniAliasingCallState"]
@@ -80,6 +84,7 @@ macro_rules! kani_aliasing {
             generation: 0,
             spec: 0,
             loop_common: 0,
+            tracked_exposed: 0,
         };
 
         // Macros rather than functions: they are used in every entry point, and each call to a
@@ -109,6 +114,7 @@ macro_rules! kani_aliasing {
             calls!().ret_callee = 0;
             calls!().generation = 0;
             calls!().spec = 0;
+            calls!().tracked_exposed = 0;
         }
 
         /// Record in `snapshot` the state where a loop with a contract starts, for
@@ -137,9 +143,12 @@ macro_rules! kani_aliasing {
             e.initialized = s.initialized;
             e.cell = s.cell;
             e.alias = s.alias;
-            e.exposed = s.exposed;
+            // The state the rules for the tracked byte see (see `aliasing_expose`), so that
+            // `aliasing_loop_head` starts from it.
+            let tracked = calls!().tracked_exposed;
+            e.exposed = s.exposed & tracked;
             e.unknown_exposed = s.unknown_exposed;
-            e.stored = s.stored;
+            e.stored = s.stored | (s.exposed & !tracked & !1);
             e.wildcard = s.wildcard;
             e.exposed_values = s.exposed_values;
         }
@@ -216,6 +225,9 @@ macro_rules! kani_aliasing {
                 exposed_values: super::any_raw::<u8>() & 1 == 1,
             };
             let ok = monitor_loop_head(state!(), e, calls!().loop_common, v);
+            // `e` holds the state the rules for the tracked byte see: every exposed tag in it
+            // was exposed through the tracked object (see `aliasing_loop_entry`).
+            calls!().tracked_exposed = state!().exposed;
             super::assume(ok);
         }
 
@@ -251,13 +263,26 @@ macro_rules! kani_aliasing {
             if !monitor_covers(s, obj, offset, size) {
                 return ACCESS_OK;
             }
-            let code = if s.exposed_values && tag == EXPOSED_TAG {
+            if !s.exposed_values {
+                return if tag < s.count {
+                    monitor_access(s, tag, is_write)
+                } else {
+                    ACCESS_UNKNOWN_TAG
+                };
+            }
+            // Pointers created from integers may exist: the access may choose among, or be
+            // foreign to, the exposed tags, which must be those of the tracked object only
+            // (see `aliasing_expose`).
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
+            let code = if tag == EXPOSED_TAG {
                 monitor_wildcard_access(s, is_write)
             } else if tag < s.count {
                 monitor_access(s, tag, is_write)
             } else {
                 ACCESS_UNKNOWN_TAG
             };
+            s.exposed = all;
             code
         }
 
@@ -553,7 +578,21 @@ macro_rules! kani_aliasing {
             let s = state!();
             let covers = monitor_covers(s, obj, offset, size);
             let cell = in_cell(s, obj, offset, size, cell_mask);
-            monitor_new_borrow(s, parent, covers, cell, freeze, is_shared, is_protected, is_strong)
+            let tag = monitor_new_borrow(
+                s,
+                parent,
+                covers,
+                cell,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+            );
+            // The tag's number may be that of a dropped tag: it was not exposed yet.
+            if tag < MAX_TAGS {
+                calls!().tracked_exposed &= !(1u64 << tag);
+            }
+            tag
         }
 
         /// `aliasing_new_borrow_bytes` for a reference to the `size_of::<T>()` bytes at `ptr`.
@@ -642,7 +681,14 @@ macro_rules! kani_aliasing {
             if !monitor_covers(s, obj, offset, size) {
                 return ACCESS_OK;
             }
+            if !s.exposed_values {
+                return monitor_dealloc(s, tag);
+            }
+            // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
             let code = monitor_dealloc(s, tag);
+            s.exposed = all;
             code
         }
 
@@ -651,10 +697,21 @@ macro_rules! kani_aliasing {
         /// Miri exposes a tag in the tree of the pointer's allocation only (`tb_expose_tag`),
         /// and a pointer created from an integer may only act through the exposed tags of the
         /// allocation it points to. The tags of all allocations share one numbering here, and
-        /// tag 0 is the root of every allocation, so an exposure only counts if `ptr` belongs to
-        /// the tracked object: CBMC's object of a pointer is the allocation it was derived from,
-        /// whatever its offset. An exposed pointer with an unknown tag of another object is
-        /// ignored for the same reason.
+        /// tag 0 is the root of every allocation, so the exposure only counts for the tracked
+        /// byte (`tracked_exposed`) if `ptr` belongs to the tracked object: CBMC's object of a
+        /// pointer is the allocation it was derived from, whatever its offset. A tag other than
+        /// the root belongs to one object, since every pointer with it derives from the
+        /// reference that created it.
+        ///
+        /// The monitor still records every exposure of a known tag, so that which tags a
+        /// returning function drops (`monitor_return`) does not depend on which object is
+        /// tracked, and the number of tags stays concrete for symbolic execution. The rules for
+        /// the tracked byte see the monitor's state with `exposed` restricted to
+        /// `tracked_exposed`, and the other exposed tags but the root counted as stored: the
+        /// accesses, deallocations and protector ends run on that state (the stored tags do not
+        /// change them), returns make the same decision on it, and the exposure of a tag of
+        /// another object is a store of that tag there, which only keeps it alive. An exposed
+        /// pointer with an unknown tag only matters for its own object.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_expose")]
@@ -664,10 +721,17 @@ macro_rules! kani_aliasing {
                 return;
             }
             let s = state!();
-            if super::mem::pointer_object(ptr) != s.tracked_object_id {
-                return;
+            let tracked = super::mem::pointer_object(ptr) == s.tracked_object_id;
+            if tag < s.count {
+                // The tag `monitor_expose` marks.
+                let e = monitor_eff(s, tag);
+                monitor_expose(s, tag);
+                if tracked {
+                    calls!().tracked_exposed |= 1u64 << e;
+                }
+            } else if tracked {
+                monitor_expose(s, tag);
             }
-            monitor_expose(s, tag);
         }
 
         /// The storage of the local at `ptr`, which may be exposed, ends where it can start
@@ -832,7 +896,16 @@ macro_rules! kani_aliasing {
             if calls!().spec != 0 {
                 return ACCESS_OK;
             }
-            let code = monitor_end_protector(state!(), tag);
+            let s = state!();
+            if !s.exposed_values {
+                // No wildcard tree: the exposed tags do not change the access.
+                return monitor_end_protector(s, tag);
+            }
+            // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
+            let code = monitor_end_protector(s, tag);
+            s.exposed = all;
             code
         }
 
