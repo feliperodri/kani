@@ -56,7 +56,7 @@ use rustc_public::mir::{
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
-    AdtKind, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
+    AdtKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
 };
 use rustc_public_bridge::IndexedVal;
 use rustc_span::Symbol;
@@ -238,8 +238,24 @@ enum TagValue {
 
 /// The enum variants a pointer inside an aggregate is in: an action on it only happens if each
 /// place has the variant (its discriminant), as Miri retags only the references of the active
-/// variant.
+/// variant. The discriminant is the value of `Rvalue::Discriminant` cast to `u128` with `as`
+/// (see `discr_as_u128`).
 type Guard = Vec<(Place, u128)>;
+
+/// The value `discr` has once cast to `u128` with `as`, which is how `guard_operand` compares
+/// it: sign-extended from the width of its type if that type is signed. `Discr::val` holds the
+/// bits truncated to that width (`-1i8` is `0xFF`), while the cast of a signed discriminant
+/// sign-extends it, so comparing the two directly never matches a negative discriminant.
+fn discr_as_u128(discr: &Discr) -> u128 {
+    match discr.ty.kind() {
+        TyKind::RigidTy(RigidTy::Int(int_ty)) => {
+            let shift = 128 - 8 * int_ty.num_bytes() as u32;
+            (((discr.val << shift) as i128) >> shift) as u128
+        }
+        TyKind::RigidTy(RigidTy::Uint(_)) => discr.val,
+        kind => unreachable!("enum discriminant of a non-integer type {kind:?}"),
+    }
+}
 
 /// One piece of instrumentation for an instruction.
 #[derive(Debug, Clone)]
@@ -1070,7 +1086,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 PathElem::Downcast(index) => {
                     let RigidTy::Adt(def, _) = ty.kind().rigid()?.clone() else { return None };
                     let idx = rustc_public::ty::VariantIdx::to_val(*index);
-                    let discr = def.discriminant_for_variant(idx).val;
+                    let discr = discr_as_u128(&def.discriminant_for_variant(idx));
                     guard.push((Place { local, projection: projection.clone() }, discr));
                     projection.push(ProjectionElem::Downcast(idx));
                     variant = Some(*index);
@@ -2804,7 +2820,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
-    /// A `bool` operand that is true if every place of `guard` has its variant.
+    /// A `bool` operand that is true if every place of `guard` has its variant. The discriminant
+    /// is compared as `u128`, which holds every discriminant type exactly.
     fn guard_operand(
         &self,
         body: &mut MutableBody,
@@ -2821,12 +2838,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Rvalue::Cast(
                     CastKind::IntToInt,
                     Operand::Copy(Place::from(value)),
-                    Ty::unsigned_ty(UintTy::U64),
+                    Ty::unsigned_ty(UintTy::U128),
                 ),
                 source,
                 position,
             );
-            let expected = body.new_uint_operand(*discr as u64 as u128, UintTy::U64, span);
+            let expected = body.new_uint_operand(*discr, UintTy::U128, span);
             let is_variant = body.insert_binary_op(
                 BinOp::Eq,
                 Operand::Copy(Place::from(value)),
