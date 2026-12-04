@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Runs the real CBMC. When FAKE_CBMC_LOG is set, first appends the model CBMC is run on (the
+# argument that names an existing file; `cbmc --version` has none) to that file, so the test can
+# tell which harnesses reached CBMC.
+
+set -u
+
+real="${FAKE_REAL_CBMC:?}"
+if [[ -n "${FAKE_CBMC_LOG:-}" ]]; then
+    for arg in "$@"; do
+        if [[ -f "${arg}" ]]; then
+            echo "${arg}" >> "${FAKE_CBMC_LOG}"
+        fi
+    done
+fi
+
+exec "${real}" "$@"

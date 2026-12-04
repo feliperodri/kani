@@ -11,7 +11,8 @@
 # with "goto-instrument exited with status ...", and the export was left INCOMPLETE.
 #
 # The fake tools in fake-bin/ run the real ones, except for the models that contain the function
-# `fails_in_goto_instrument` (goto-instrument) or for the harness `check_marker` (goto-cc).
+# `fails_in_goto_instrument` (goto-instrument), for the harness `check_marker` (goto-cc), or for
+# the contract instrumentation of the contract harness `check_dfcc_fails` (goto-instrument --dfcc).
 
 set -eu
 set -o pipefail
@@ -23,14 +24,15 @@ CHECK_EXPORT="${SCRIPT_DIR}/check_export.py"
 
 FAKE_REAL_GOTO_INSTRUMENT="$(command -v goto-instrument)"
 FAKE_REAL_GOTO_CC="$(command -v goto-cc)"
-export FAKE_REAL_GOTO_INSTRUMENT FAKE_REAL_GOTO_CC
+FAKE_REAL_CBMC="$(command -v cbmc)"
+export FAKE_REAL_GOTO_INSTRUMENT FAKE_REAL_GOTO_CC FAKE_REAL_CBMC
 export FAKE_MARKER=fails_in_goto_instrument
 FAKE_PATH="${SCRIPT_DIR}/fake-bin:${PATH}"
 
 # Kani writes its intermediate files next to the source: run on a copy.
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
-cp "${SCRIPT_DIR}/fixture.rs" "${WORK_DIR}/"
+cp "${SCRIPT_DIR}/fixture.rs" "${SCRIPT_DIR}/contract_fixture.rs" "${WORK_DIR}/"
 cd "${WORK_DIR}"
 
 fail() {
@@ -156,3 +158,42 @@ expect_line goto-cc.log "goto-cc failed with status 1"
 expect_line goto-cc.log "Complete - 2 successfully verified harnesses, 1 failures, 3 total."
 check_export goto-cc.json "${MANUAL_PASS[@]}" "check_marker=CRASHED:1:goto-cc"
 echo "PASS: a goto-cc failure is its harness's outcome (CRASHED, status 1)"
+
+# The contract instrumentation (goto-instrument --dfcc) of the contract harness check_dfcc_fails
+# fails, with and without the aliasing checks (with them, DFCC runs out of memory on contract
+# harnesses of core), in each of the three ways: a crash (exit status 6), an out-of-memory report,
+# and SIGKILL. The failure is that harness's outcome, CBMC never runs on its model, and the other
+# contract harness and the plain harness are verified and exported.
+CONTRACT_PASS=(check_halve=SUCCESS check_plain=SUCCESS)
+for arm in default aliasing; do
+    flags=(-Z function-contracts)
+    if [[ "${arm}" == "aliasing" ]]; then
+        flags+=(-Z aliasing-checks)
+    fi
+    run "dfcc-${arm}-control.log" zero kani contract_fixture.rs "${flags[@]}" \
+        -Z export-json --export-json "dfcc-${arm}-control.json"
+    expect_line "dfcc-${arm}-control.log" "Complete - 3 successfully verified harnesses, 0 failures, 3 total."
+    check_export "dfcc-${arm}-control.json" "${CONTRACT_PASS[@]}" check_dfcc_fails=SUCCESS
+    echo "PASS: (${arm}) with the real tools every contract harness verifies"
+    for mode_outcome in "status=CRASHED:6:goto-instrument" "oom=OUT_OF_MEMORY" "sigkill=OUT_OF_MEMORY"; do
+        mode="${mode_outcome%%=*}"
+        outcome="${mode_outcome#*=}"
+        log="dfcc-${arm}-${mode}.log"
+        rm -f induced.log cbmc-calls.log
+        run "${log}" nonzero env PATH="${FAKE_PATH}" FAKE_STEP=dfcc FAKE_MODE="${mode}" \
+            FAKE_DFCC_MARKER=check_dfcc_fails FAKE_LOG="${WORK_DIR}/induced.log" \
+            FAKE_CBMC_LOG="${WORK_DIR}/cbmc-calls.log" \
+            kani contract_fixture.rs "${flags[@]}" -Z export-json --export-json "dfcc-${arm}-${mode}.json"
+        expect_line "${log}" "Verification failed for - check_dfcc_fails"
+        expect_line "${log}" "Complete - 2 successfully verified harnesses, 1 failures, 3 total."
+        check_export "dfcc-${arm}-${mode}.json" "${CONTRACT_PASS[@]}" "check_dfcc_fails=${outcome}"
+        [[ -f induced.log ]] && [[ "$(wc -l < induced.log)" -eq 1 ]] ||
+            fail "expected exactly one induced --dfcc failure" "${log}"
+        [[ -f cbmc-calls.log ]] && [[ "$(wc -l < cbmc-calls.log)" -eq 2 ]] ||
+            fail "expected CBMC to run once on each of the 2 other harnesses' models" cbmc-calls.log
+        if grep -Fxq -- "$(cat induced.log)" cbmc-calls.log; then
+            fail "CBMC ran on the model whose preparation failed" cbmc-calls.log
+        fi
+        echo "PASS: (${arm}) goto-instrument --dfcc ${mode} on a contract harness is its outcome (${outcome%%:*}); CBMC never runs on its model"
+    done
+done
