@@ -3222,14 +3222,13 @@ fn fn_def(body: &MutableBody, func: &Operand) -> Option<(FnDef, GenericArgs)> {
     Some((def, args))
 }
 
-/// The compiler temporaries whose only uses are one assignment of a reference and one move into a
-/// call's arguments.
 /// The references nothing else holds the tag of: assigned once, by a reborrow, and otherwise only
 /// used through a dereference (accesses to the pointee and reborrows of it, which get tags of
 /// their own). A copy or move of the reference, or a raw pointer to its pointee, would carry the
 /// same tag, so any of them excludes it; so does a reborrow that creates no tag, which
-/// `Instrumenter::run` excludes since telling it apart needs the type queries. Once its storage ends, nothing reaches its tag, unless a
-/// child outlives it, in which case the tag is not the last one and the library keeps it.
+/// `Instrumenter::run` excludes since telling it apart needs the type queries. Once its storage
+/// ends, nothing reaches its tag, unless a child outlives it, in which case the tag is not the
+/// last one and the library keeps it.
 fn dead_at_storage_dead(body: &Body) -> HashSet<Local> {
     struct Scan {
         whole: Vec<usize>,
@@ -3282,6 +3281,8 @@ fn dead_at_storage_dead(body: &Body) -> HashSet<Local> {
         .collect()
 }
 
+/// The compiler temporaries whose only uses are one assignment of a reference and one move into a
+/// call's arguments.
 fn dead_after_call_temps(body: &Body) -> HashSet<Local> {
     struct Uses(Vec<usize>);
     impl MirVisitor for Uses {

@@ -4,10 +4,11 @@
 
 #![feature(negative_impls)]
 
-// Each iteration's `s` is a reborrow of a `!Unpin` field that holds `r`'s tag, so that tag is
-// kept when `r`'s storage ends. Seventy iterations need more tags than the checks have: the
-// access through the reference created past the capacity cannot be checked and fails as
-// unsupported. It must never pass, and it must not reuse a kept tag.
+// Safe code (no undefined behavior under either model) that the checks cannot decide. Each
+// iteration's `s` is a reborrow of a `!Unpin` field that holds `r`'s tag, so that tag is kept
+// when `r`'s storage ends. Seventy iterations need more tags than the checks have: the access
+// through the reference created past the capacity cannot be checked and fails as unsupported.
+// It must never pass, and it must not reuse a kept tag.
 struct P {
     v: u8,
 }
@@ -19,7 +20,7 @@ impl Unpin for Outer {}
 
 #[kani::proof]
 #[kani::unwind(72)]
-fn ok_unpin_reborrow_loop_capacity() {
+fn unsupported_unpin_reborrow_loop_capacity() {
     let mut outer = Outer { inner: P { v: 0 } };
     let mut i = 0u8;
     while i < 70 {

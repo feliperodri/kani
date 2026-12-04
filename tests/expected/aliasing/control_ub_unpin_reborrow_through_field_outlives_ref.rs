@@ -4,9 +4,11 @@
 
 #![feature(negative_impls)]
 
-// A reborrow of a `!Unpin` place behind a reference read from memory (`r.p`) holds that stored
-// reference's tag. It stays alive when `r`'s storage ends (and `r`'s own tag is dropped), so
-// the write through `s` after a foreign write is still caught.
+// A control: the checks before the fix for reborrows that create no tag already report this
+// program at the same line, and it must stay that way. A reborrow of a `!Unpin` place behind a
+// reference read from memory (`r.p`) holds that stored reference's tag, not `r`'s. That tag
+// stays alive when `r`'s storage ends (and `r`'s own tag is dropped), so the write through `s`
+// after a foreign write is still caught.
 struct P {
     v: u8,
 }
@@ -26,7 +28,7 @@ fn id(x: u8) -> u8 {
 }
 
 #[kani::proof]
-fn ub_unpin_reborrow_through_field_outlives_ref() {
+fn control_ub_unpin_reborrow_through_field_outlives_ref() {
     let mut outer = Outer { inner: P { v: 0 } };
     let raw = &raw mut outer;
     let mut h = Holder { p: unsafe { &mut *raw } };
