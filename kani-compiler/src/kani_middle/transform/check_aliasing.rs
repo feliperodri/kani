@@ -297,11 +297,12 @@ enum Action {
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
     LoopEntry { snapshot: Local },
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
-    /// reach from `snapshot` (see `aliasing_loop_head`). The roots and the writers' ancestors it
-    /// used go to `common`, a pair.
+    /// reach from `snapshot` (see `aliasing_loop_head`). The roots, the writers' ancestors and
+    /// the tags writes may be local to that it used go to `common`, a triple.
     LoopHead { snapshot: Local, common: Local },
     /// An iteration of a loop with a contract ends: check that the roots in `common` kept their
-    /// permissions in `snapshot`, and that the writers' ancestors valid there still are, which
+    /// permissions in `snapshot`, that the writers' ancestors valid there still are, and that
+    /// the tags no write is local to that were Reserved there are Reserved or Disabled, which
     /// the state at the head assumes (`aliasing_loop_latch`).
     LoopLatch { snapshot: Local, common: Local },
     /// The roots of a loop, for `LoopHead`: the tags it accesses memory through descendants of,
@@ -532,7 +533,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let snapshot = self.new_snapshot(body);
                 let u64_ty = Ty::unsigned_ty(UintTy::U64);
                 let common =
-                    body.new_local(Ty::new_tuple(&[u64_ty, u64_ty]), span, Mutability::Mut);
+                    body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
                 let in_loop = strongly_connected(&blocks, *head);
                 let written: HashSet<Local> = in_loop
                     .iter()
@@ -2490,6 +2491,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         Operand::Move(Place::from(ptr)),
                         Operand::Copy(field(0)),
                         Operand::Copy(field(1)),
+                        Operand::Copy(field(2)),
                     ],
                     Place::from(ok),
                 );
@@ -2964,7 +2966,8 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// a write, a deallocation, a call or a drop (whose callee may write through what it is passed)
 /// through one of its descendants, or, for the root objects of globals and the root tag of
 /// callees, a callee that may write memory (`Reach::writes`). Reborrows and the other accesses
-/// only read. `aliasing_loop_latch` checks the result where each iteration ends.
+/// only read. The write roots also give the tags that a write of the loop may be local to (see
+/// `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where each iteration ends.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,

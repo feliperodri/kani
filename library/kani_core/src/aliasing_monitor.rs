@@ -1767,5 +1767,31 @@ macro_rules! kani_aliasing_monitor {
             proof! { lemma_loop_valid_bits(*s, *e, writers, lost); }
             lost == 0
         }
+
+        /// Where an iteration of a loop with a contract ends, with `monitor_loop_latch` and
+        /// `monitor_loop_valid`: whether every tag outside `actives` (the tags a write of the
+        /// loop may be local to) that is alive and Reserved in `e`, the state where the loop
+        /// started, is still Reserved or Disabled. Only a local write makes a Reserved tag
+        /// Active, and only an Active one becomes Frozen. The head assumes it
+        /// (`lemma_loop_head_sound_reserved`), so the caller fails as undecided when it does not
+        /// hold, instead of trusting the compiler's account of what the loop writes.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && loop_reserved_ok(abstraction(s), abstraction(e),
+                    mask_set(!actives & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_reserved"))]
+        pub fn monitor_loop_reserved(s: &MonitorState, e: &MonitorState, actives: u64) -> bool {
+            if s.count < e.count {
+                return false;
+            }
+            let reserved = !actives & monitor_live(e) & e.valid & !e.frozen & !e.active;
+            let changed = reserved & s.valid & (s.frozen | s.active);
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_reserved_bits(*s, *e, actives, changed); }
+            changed == 0
+        }
     };
 }

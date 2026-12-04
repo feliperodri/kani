@@ -3692,5 +3692,398 @@ pub proof fn lemma_loop_head_sound_writers(e: MonitorState, s: MonitorState, com
     assert((v1.valid | writers) == v1.valid);
 }
 
-} // verus!
+// --- The latch: the Reserved tags no write of the loop is local to stay Reserved ------------
+//
+// Only a local write makes a Reserved tag Active (`local_step`), and only an Active tag becomes
+// Frozen (`foreign_step`). A tag that no write of the loop is local to (outside the loop's
+// `actives`, which contain every ancestor and every descendant of the tags it writes through)
+// therefore stays Reserved if it was, unless a foreign write disables it. The head keeps such
+// tags from becoming Active: `aliasing_loop_head` passes `active & actives` as the havoc's
+// active bits. That is complete for the states where they stayed Reserved or became Disabled
+// (`lemma_loop_head_sound_reserved`), and `monitor_loop_reserved`, which the checks run where
+// each iteration ends with `monitor_loop_latch` and `monitor_loop_valid`, decides it. So, as
+// with the roots and the writers, the compiler's account of what the loop writes only affects
+// precision: an iteration that made one of these tags Active or Frozen fails as undecided.
 
+/// The tags of `fixed` that are Reserved in `e`, the state where the loop started, are Reserved
+/// or Disabled in `a`.
+pub open spec fn loop_reserved_ok(a: AbsState, e: AbsState, fixed: ISet<nat>) -> bool {
+    forall|t: nat| t < e.count && #[trigger] fixed.contains(t)
+        && (e.nodes[t].perm matches Perm::Reserved { .. }) ==> ((a.nodes[t].perm
+        matches Perm::Reserved { .. }) || a.nodes[t].perm == Perm::Disabled)
+}
+
+/// The bit of `changed` in `monitor_loop_reserved`.
+proof fn lemma_reserved_changed_bit(n: u64, l: u64, ev: u64, ef: u64, ea: u64, sv: u64, sf: u64,
+    sa: u64, i: u64)
+    requires i < 64,
+    ensures bit(!n & l & ev & !ef & !ea & sv & (sf | sa), i) == (!bit(n, i) && bit(l, i)
+        && bit(ev, i) && !bit(ef, i) && !bit(ea, i) && bit(sv, i) && (bit(sf, i) || bit(sa, i))),
+{
+    assert((((!n & l & ev & !ef & !ea & sv & (sf | sa)) >> i) & 1u64 == 1u64) == (
+        !((n >> i) & 1u64 == 1u64) && ((l >> i) & 1u64 == 1u64) && ((ev >> i) & 1u64 == 1u64)
+        && !((ef >> i) & 1u64 == 1u64) && !((ea >> i) & 1u64 == 1u64)
+        && ((sv >> i) & 1u64 == 1u64) && (((sf >> i) & 1u64 == 1u64)
+        || ((sa >> i) & 1u64 == 1u64)))) by (bit_vector) requires i < 64;
+}
+
+/// `monitor_loop_reserved` decides `loop_reserved_ok`: a tag is set in `changed` exactly when
+/// it is outside `actives`, alive and Reserved at entry, and Active or Frozen in `s`.
+proof fn lemma_loop_reserved_bits(s: MonitorState, e: MonitorState, actives: u64, changed: u64)
+    requires
+        monitor_wf(&s), monitor_wf(&e), e.count <= s.count,
+        changed == !actives & live_mask(e.count as u64) & e.valid & !e.frozen & !e.active
+            & s.valid & (s.frozen | s.active),
+    ensures
+        (changed == 0) == loop_reserved_ok(abstraction(&s), abstraction(&e),
+            mask_set(!actives & live_mask(e.count as u64))),
+{
+    let a = abstraction(&s);
+    let b = abstraction(&e);
+    let lm = live_mask(e.count as u64);
+    let f = mask_set(!actives & lm);
+    assert forall|i: u64| i < 64 implies #[trigger] bit(changed, i) == (!bit(actives, i)
+        && i < e.count && bit(e.valid, i) && !bit(e.frozen, i) && !bit(e.active, i)
+        && bit(s.valid, i) && (bit(s.frozen, i) || bit(s.active, i))) by {
+        lemma_reserved_changed_bit(actives, lm, e.valid, e.frozen, e.active, s.valid, s.frozen,
+            s.active, i);
+        lemma_bit_live(e.count as u64, i);
+    }
+    lemma_zero_iff(changed);
+    if changed == 0 {
+        assert forall|t: nat| t < b.count && #[trigger] f.contains(t)
+            && (b.nodes[t].perm matches Perm::Reserved { .. }) implies ((a.nodes[t].perm
+            matches Perm::Reserved { .. }) || a.nodes[t].perm == Perm::Disabled) by {
+            let i = t as u64;
+            lemma_bit_not(actives, i);
+            lemma_bit_and(!actives, lm, i);
+            lemma_bit_live(e.count as u64, i);
+            assert(!bit(changed, i));
+            assert(a.nodes[t] == node_of(&s, i));
+            assert(b.nodes[t] == node_of(&e, i));
+        }
+    } else {
+        assert(!(forall|i: u64| i < 64 ==> !bit(changed, i)));
+        assert(exists|i: u64| i < 64 && #[trigger] bit(changed, i));
+        let i = choose|i: u64| i < 64 && #[trigger] bit(changed, i);
+        let t = i as nat;
+        lemma_bit_not(actives, i);
+        lemma_bit_and(!actives, lm, i);
+        lemma_bit_live(e.count as u64, i);
+        assert(bit(changed, i));
+        assert(f.contains(t));
+        assert(a.nodes[t] == node_of(&s, i));
+        assert(b.nodes[t] == node_of(&e, i));
+        assert(b.nodes[t].perm matches Perm::Reserved { .. });
+        assert(!((a.nodes[t].perm matches Perm::Reserved { .. })
+            || a.nodes[t].perm == Perm::Disabled));
+    }
+}
+
+/// The tags disabled in `e`, the state where a loop started, are disabled in `s`, which is in
+/// the loop relation with it, and `e` has no valid tag above its count.
+proof fn lemma_loop_disabled_masks(e: MonitorState, s: MonitorState, roots: ISet<nat>)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        loop_rel(abstraction(&e), abstraction(&s), roots),
+    ensures
+        !e.valid & s.valid & live_mask(e.count as u64) == 0,
+        e.valid & !live_mask(e.count as u64) == 0,
+{
+    let lm = live_mask(e.count as u64);
+    let (ae, as_) = (abstraction(&e), abstraction(&s));
+    assert forall|i: u64| i < 64 implies !#[trigger] bit(!e.valid & s.valid & lm, i) by {
+        lemma_bit_not(e.valid, i);
+        lemma_bit_and(!e.valid, s.valid, i);
+        lemma_bit_and(!e.valid & s.valid, lm, i);
+        lemma_bit_live(e.count as u64, i);
+        if i < e.count && !bit(e.valid, i) {
+            let t = i as nat;
+            assert(ae.nodes[t] == node_of(&e, i));
+            assert(as_.nodes[t] == node_of(&s, i));
+            assert(loop_le(as_.nodes[t], ae.nodes[t]));
+            assert(ae.nodes[t].perm == Perm::Disabled);
+        }
+    }
+    lemma_all_bits_clear(!e.valid & s.valid & lm);
+    assert forall|i: u64| i < 64 implies !#[trigger] bit(e.valid & !lm, i) by {
+        lemma_bit_not(lm, i);
+        lemma_bit_and(e.valid, !lm, i);
+        lemma_bit_live(e.count as u64, i);
+        if i >= e.count {
+            assert(!bit(e.valid, i));
+        }
+    }
+    lemma_all_bits_clear(e.valid & !lm);
+}
+
+/// `monitor_wf` for frozen interior-mutable tags, as a mask.
+proof fn lemma_frozen_interior_mask(e: MonitorState)
+    requires monitor_wf(&e),
+    ensures e.frozen & e.interior & !e.active == 0,
+{
+    assert forall|i: u64| i < 64 implies !#[trigger] bit(e.frozen & e.interior & !e.active, i) by {
+        lemma_bits_and_and_not(e.frozen, e.interior, e.active, i);
+        assert(bit(e.frozen, i) && bit(e.interior, i) ==> bit(e.active, i));
+    }
+    lemma_all_bits_clear(e.frozen & e.interior & !e.active);
+}
+
+/// The masks of `monitor_loop_head` for the witness of `lemma_loop_head_complete` (`ev`..`ei`
+/// from the entry state, `sv`..`sa` from the reached state, `lm` the live tags, `c` the roots),
+/// against those for the same witness with the writers `w` valid and only the tags of `n`
+/// Active: given the latch's premises, the valid masks are equal, and the active masks differ
+/// only on frozen tags, so that `loop_head_ok` still holds.
+proof fn lemma_reserved_head_masks(ev: u64, ef: u64, ea: u64, ei: u64, sv: u64, sf: u64,
+    sa: u64, lm: u64, w: u64, n: u64, c: u64, hc: u64, hin: u64)
+    requires
+        !ev & sv & lm == 0,
+        ev & !lm == 0,
+        w & lm & ev & !sv == 0,
+        !n & lm & ev & !ef & !ea & sv & (sf | sa) == 0,
+        ef & ei & !ea == 0,
+        ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm) & !ef
+            & !((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) == 0,
+        ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm) & ei
+            & !((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) == 0,
+        hc & (((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm)
+            | ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm)) == 0,
+        ((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) & !hin == 0,
+    ensures ({
+        let l = c & lm;
+        let va = ((sa & lm) | ((sf & lm) & !ef)) & (sv & lm);
+        let ha = (ea | va) & lm;
+        let h1a = (ea | (va & n)) & lm;
+        let hf = (ef | ((sf & lm) & (sv & lm) & !l)) & lm;
+        &&& ev & (((sv & lm) | w) | l) == ev & ((sv & lm) | l)
+        &&& (ha ^ h1a) & !hf == 0
+        &&& hf & !ef & !h1a == 0
+        &&& hf & ei & !h1a == 0
+        &&& hc & (h1a | hf) == 0
+        &&& h1a & !hin == 0
+    }),
+{
+    assert(ev & (((sv & lm) | w) | (c & lm)) == ev & ((sv & lm) | (c & lm))) by (bit_vector)
+        requires ev & !lm == 0, w & lm & ev & !sv == 0;
+    assert((((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm)
+        ^ ((ea | ((((sa & lm) | ((sf & lm) & !ef)) & (sv & lm)) & n)) & lm))
+        & !((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm) == 0) by (bit_vector)
+        requires
+            !ev & sv & lm == 0,
+            !n & lm & ev & !ef & !ea & sv & (sf | sa) == 0;
+    assert({
+        let ha = (ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm;
+        let h1a = (ea | ((((sa & lm) | ((sf & lm) & !ef)) & (sv & lm)) & n)) & lm;
+        let hf = (ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm;
+        &&& hf & !ef & !h1a == 0
+        &&& hf & ei & !h1a == 0
+        &&& hc & (h1a | hf) == 0
+        &&& h1a & !hin == 0
+    }) by (bit_vector)
+        requires
+            !ev & sv & lm == 0,
+            !n & lm & ev & !ef & !ea & sv & (sf | sa) == 0,
+            ef & ei & !ea == 0,
+            ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm) & !ef
+                & !((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) == 0,
+            ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm) & ei
+                & !((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) == 0,
+            hc & (((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm)
+                | ((ef | ((sf & lm) & (sv & lm) & !(c & lm))) & lm)) == 0,
+            ((ea | (((sa & lm) | ((sf & lm) & !ef)) & (sv & lm))) & lm) & !hin == 0;
+}
+
+/// Bit `i` of `(x ^ y) & !z`.
+proof fn lemma_bit_xor_and_not(x: u64, y: u64, z: u64, i: u64)
+    requires i < 64,
+    ensures bit((x ^ y) & !z, i) == ((bit(x, i) != bit(y, i)) && !bit(z, i)),
+{
+    assert(((((x ^ y) & !z) >> i) & 1u64 == 1u64) == ((((x >> i) & 1u64 == 1u64)
+        != ((y >> i) & 1u64 == 1u64)) && !((z >> i) & 1u64 == 1u64))) by (bit_vector)
+        requires i < 64;
+}
+
+/// The witness of `lemma_loop_head_complete` with the writers `writers` valid and only the
+/// tags of `actives` Active, as the values `aliasing_loop_head` passes are.
+pub open spec fn loop_head_witness_reserved(e: MonitorState, s: MonitorState, writers: u64,
+    actives: u64) -> LoopHavoc {
+    let v = loop_head_witness(e, s);
+    LoopHavoc { valid: v.valid | writers, active: v.active & actives, ..v }
+}
+
+/// Given the latch's premises as masks, `monitor_loop_head` with `loop_head_witness_reserved`
+/// accepts the state it produces and gives each tag of the entry state the node it gives with
+/// `loop_head_witness`.
+proof fn lemma_reserved_head_equiv(e: MonitorState, s: MonitorState, common: u64, writers: u64,
+    actives: u64)
+    requires
+        1 <= e.count <= 64,
+        !e.valid & s.valid & live_mask(e.count as u64) == 0,
+        e.valid & !live_mask(e.count as u64) == 0,
+        writers & live_mask(e.count as u64) & e.valid & !s.valid == 0,
+        !actives & live_mask(e.count as u64) & e.valid & !e.frozen & !e.active & s.valid
+            & (s.frozen | s.active) == 0,
+        e.frozen & e.interior & !e.active == 0,
+        loop_head_ok(&loop_head_spec(e, common, loop_head_witness(e, project(s, e.count))), &e),
+    ensures ({
+        let h = loop_head_spec(e, common, loop_head_witness(e, project(s, e.count)));
+        let h1 = loop_head_spec(e, common,
+            loop_head_witness_reserved(e, project(s, e.count), writers, actives));
+        &&& loop_head_ok(&h1, &e)
+        &&& h1.count == h.count
+        &&& h1.unknown_exposed == h.unknown_exposed
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h1).nodes[t],
+            abstraction(&h).nodes[t])
+    }),
+{
+    let p = project(s, e.count);
+    let v = loop_head_witness(e, p);
+    let v1 = loop_head_witness_reserved(e, p, writers, actives);
+    let h = loop_head_spec(e, common, v);
+    let h1 = loop_head_spec(e, common, v1);
+    let lm = live_mask(e.count as u64);
+    lemma_reserved_head_masks(e.valid, e.frozen, e.active, e.interior, s.valid, s.frozen,
+        s.active, lm, writers, actives, common, h.conflicted, h.initialized);
+    assert(h1.valid == h.valid);
+    assert(h1.frozen == h.frozen);
+    assert(h1.conflicted == h.conflicted);
+    assert(h1.initialized == h.initialized);
+    assert(loop_head_ok(&h1, &e));
+    let (ah, ah1) = (abstraction(&h), abstraction(&h1));
+    assert forall|t: nat| t < e.count implies node_eq(#[trigger] ah1.nodes[t], ah.nodes[t]) by {
+        let i = t as u64;
+        lemma_bit_xor_and_not(h.active, h1.active, h.frozen, i);
+        lemma_bit_zero(i);
+        assert(ah1.nodes[t] == node_of(&h1, i));
+        assert(ah.nodes[t] == node_of(&h, i));
+        assert(perm_of(&h1, i) == perm_of(&h, i));
+        assert(ah1.nodes[t].ancestors =~= ah.nodes[t].ancestors);
+    }
+}
+
+/// `lemma_loop_head_sound` with its witness: `monitor_loop_head` with `loop_head_witness` for
+/// the state without the later tags.
+proof fn lemma_loop_head_sound_witness(e: MonitorState, s: MonitorState, common: u64)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        s.tracked_object_id == e.tracked_object_id, s.tracked_offset == e.tracked_offset,
+        e.exposed_values ==> s.exposed_values,
+        loop_rel(abstraction(&e), abstraction(&s), mask_set(common & live_mask(e.count as u64))),
+    ensures ({
+        let h = loop_head_spec(e, common, loop_head_witness(e, project(s, e.count)));
+        &&& loop_head_ok(&h, &e)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    }),
+{
+    let p = project(s, e.count);
+    lemma_project(s, e.count);
+    let roots = mask_set(common & live_mask(e.count as u64));
+    let (ae, ap, as_) = (abstraction(&e), abstraction(&p), abstraction(&s));
+    assert forall|t: nat| t < ae.count implies loop_le(#[trigger] ap.nodes[t], ae.nodes[t]) by {
+        assert(node_eq(ap.nodes[t], as_.nodes[t]));
+        assert(loop_le(as_.nodes[t], ae.nodes[t]));
+        assert(ap.nodes[t].ancestors =~= as_.nodes[t].ancestors);
+    }
+    assert forall|t: nat| t < ae.count && roots.contains(t) implies root_keep(
+        (#[trigger] ap.nodes[t]).perm, ae.nodes[t].perm) by {
+        assert(node_eq(ap.nodes[t], as_.nodes[t]));
+        assert(root_keep(as_.nodes[t].perm, ae.nodes[t].perm));
+    }
+    lemma_loop_head_complete(e, p, common);
+    let h = loop_head_spec(e, common, loop_head_witness(e, p));
+    let ah = abstraction(&h);
+    assert forall|t: nat| t < e.count implies node_eq(#[trigger] ah.nodes[t], as_.nodes[t]) by {
+        assert(node_eq(ap.nodes[t], ah.nodes[t]));
+        assert(node_eq(ap.nodes[t], as_.nodes[t]));
+        assert(ah.nodes[t].ancestors =~= as_.nodes[t].ancestors);
+    }
+}
+
+/// The premises of `lemma_loop_head_sound_reserved` that `lemma_reserved_head_equiv` needs, as
+/// masks.
+proof fn lemma_reserved_premise_masks(e: MonitorState, s: MonitorState, common: u64,
+    writers: u64, actives: u64)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        loop_rel(abstraction(&e), abstraction(&s), mask_set(common & live_mask(e.count as u64))),
+        loop_valid_ok(abstraction(&s), abstraction(&e),
+            mask_set(writers & live_mask(e.count as u64))),
+        loop_reserved_ok(abstraction(&s), abstraction(&e),
+            mask_set(!actives & live_mask(e.count as u64))),
+    ensures
+        !e.valid & s.valid & live_mask(e.count as u64) == 0,
+        e.valid & !live_mask(e.count as u64) == 0,
+        writers & live_mask(e.count as u64) & e.valid & !s.valid == 0,
+        !actives & live_mask(e.count as u64) & e.valid & !e.frozen & !e.active & s.valid
+            & (s.frozen | s.active) == 0,
+        e.frozen & e.interior & !e.active == 0,
+{
+    let lm = live_mask(e.count as u64);
+    lemma_loop_disabled_masks(e, s, mask_set(common & lm));
+    lemma_loop_valid_bits(s, e, writers, writers & lm & e.valid & !s.valid);
+    lemma_loop_reserved_bits(s, e, actives,
+        !actives & lm & e.valid & !e.frozen & !e.active & s.valid & (s.frozen | s.active));
+    lemma_frozen_interior_mask(e);
+}
+
+/// The theorem for the loop head with writers and Reserved tags: given, besides the premises of
+/// `lemma_loop_head_sound_writers`, that the tags outside `actives` that are Reserved at entry
+/// are Reserved or Disabled in `s` (which `monitor_loop_reserved` checks where each iteration
+/// ends), some choice of the nondeterministic values whose valid bits contain `writers` and
+/// whose active bits are in `actives`, as those `aliasing_loop_head` passes are, makes
+/// `monitor_loop_head` produce, up to the abstraction, `s` without the tags created by earlier
+/// iterations, and accept it.
+pub proof fn lemma_loop_head_sound_reserved(e: MonitorState, s: MonitorState, common: u64,
+    writers: u64, actives: u64)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        s.tracked_object_id == e.tracked_object_id, s.tracked_offset == e.tracked_offset,
+        e.exposed_values ==> s.exposed_values,
+        loop_rel(abstraction(&e), abstraction(&s), mask_set(common & live_mask(e.count as u64))),
+        loop_valid_ok(abstraction(&s), abstraction(&e),
+            mask_set(writers & live_mask(e.count as u64))),
+        loop_reserved_ok(abstraction(&s), abstraction(&e),
+            mask_set(!actives & live_mask(e.count as u64))),
+    ensures exists|v: LoopHavoc| {
+        let h = #[trigger] loop_head_spec(e, common, v);
+        &&& (v.valid | writers) == v.valid
+        &&& (v.active & actives) == v.active
+        &&& loop_head_ok(&h, &e)
+        &&& monitor_wf(&h)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    },
+{
+    let p = project(s, e.count);
+    let v = loop_head_witness(e, p);
+    let v1 = loop_head_witness_reserved(e, p, writers, actives);
+    let h = loop_head_spec(e, common, v);
+    let h1 = loop_head_spec(e, common, v1);
+    lemma_loop_head_sound_witness(e, s, common);
+    lemma_reserved_premise_masks(e, s, common, writers, actives);
+    lemma_reserved_head_equiv(e, s, common, writers, actives);
+    lemma_loop_head_wf(e, h1, common, v1);
+    let (ah, ah1, ap, as_) = (abstraction(&h), abstraction(&h1), abstraction(&p),
+        abstraction(&s));
+    assert forall|t: nat| t < ap.count implies node_eq(#[trigger] ah1.nodes[t], ap.nodes[t]) by {
+        assert(node_eq(ah1.nodes[t], ah.nodes[t]));
+        assert(node_eq(ah.nodes[t], ap.nodes[t]));
+        assert(ah1.nodes[t].ancestors =~= ap.nodes[t].ancestors);
+    }
+    assert(same_state(ah1, ap));
+    assert forall|t: nat| t < e.count implies node_eq(#[trigger] ah1.nodes[t], as_.nodes[t]) by {
+        assert(node_eq(ah1.nodes[t], ah.nodes[t]));
+        assert(node_eq(ah.nodes[t], as_.nodes[t]));
+        assert(ah1.nodes[t].ancestors =~= as_.nodes[t].ancestors);
+    }
+    let (vv, w, va, n) = (v.valid, writers, v.active, actives);
+    assert(((vv | w) | w) == (vv | w)) by (bit_vector);
+    assert(((va & n) & n) == (va & n)) by (bit_vector);
+    assert((v1.valid | writers) == v1.valid);
+    assert((v1.active & actives) == v1.active);
+}
+
+} // verus!
