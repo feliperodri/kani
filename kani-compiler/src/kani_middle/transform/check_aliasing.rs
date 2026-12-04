@@ -114,6 +114,9 @@ const UNKNOWN_RESULTS: [(u8, &str); 3] = [
 const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
     iteration changed the permission of a reference or pointer that the state at the loop head \
     assumed only the loop's own accesses reach";
+/// An edge back to the head of a loop with a contract that skips the check where iterations end.
+const MSG_LOOP_BACK_EDGE: &str = "Kani's aliasing checks cannot check this loop with a contract: \
+    an iteration can return to the loop head without the check where iterations end";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
@@ -535,6 +538,26 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let common =
                     body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
                 let in_loop = strongly_connected(&blocks, *head);
+                // The head assumes what the check at this latch establishes, so every iteration
+                // must end here. The loop contract transformation redirects the loop's jumps and
+                // switches to the head here; any other back edge to the head (from a block that
+                // only the head leads to, such as a call or a drop that returns to it) fails as
+                // unsupported. The edges from blocks the entry reaches without the head enter
+                // the loop (an outer loop's blocks, which `in_loop` also has, enter an inner one).
+                let outside = reachable_avoiding(&blocks, *head);
+                for (pred, block) in blocks.iter().enumerate() {
+                    if pred != bb
+                        && in_loop.contains(&pred)
+                        && !outside.contains(&pred)
+                        && block.terminator.successors().contains(head)
+                    {
+                        work.push((
+                            SourceInstruction::Terminator { bb: pred },
+                            vec![Action::Unsupported { msg: MSG_LOOP_BACK_EDGE.to_string() }],
+                            vec![],
+                        ));
+                    }
+                }
                 let written: HashSet<Local> = in_loop
                     .iter()
                     .flat_map(|b| {
@@ -3450,6 +3473,19 @@ fn strongly_connected(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> 
     let forward = reach(&|bb| blocks[bb].terminator.successors());
     let backward = reach(&|bb| predecessors[bb].clone());
     forward.intersection(&backward).copied().collect()
+}
+
+/// The blocks that the entry block reaches without going through `head`: a block outside this
+/// set that `head` reaches is dominated by it.
+fn reachable_avoiding(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![0];
+    while let Some(bb) = stack.pop() {
+        if bb != head && seen.insert(bb) {
+            stack.extend(blocks[bb].terminator.successors());
+        }
+    }
+    seen
 }
 
 /// For each loop with a contract in `body`, by the instance of the function its latch calls to
