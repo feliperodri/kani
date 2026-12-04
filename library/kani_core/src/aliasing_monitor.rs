@@ -107,6 +107,9 @@ macro_rules! kani_aliasing_monitor {
 
         /// The state before the harness chooses the tracked byte.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            ensures initial_fields(&r),
+        ))]
         pub const fn monitor_new() -> MonitorState {
             MonitorState {
                 tracked_object_id: 0,
@@ -162,10 +165,15 @@ macro_rules! kani_aliasing_monitor {
             s.stored = 0;
             #[cfg(verus_keep_ghost)]
             proof! { lemma_initialize(*s); }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(initial_tracking(&*s, obj, offset)); }
         }
 
         /// Whether the `size` bytes at `offset` of object `obj` contain the tracked byte.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            ensures r == covers_spec(s, obj, offset, size),
+        ))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_covers"))]
         pub fn monitor_covers(s: &MonitorState, obj: usize, offset: usize, size: usize) -> bool {
             s.tracked_object_id == obj
@@ -1266,7 +1274,20 @@ macro_rules! kani_aliasing_monitor {
                     wild_foreign, code);
             }
             if code == ACCESS_OK && !monitor_wildcard_settle(before_read, before_write, s, own) {
+                // Give up only when the candidates outside the source tree changed.
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_settle(s0, *s, own);
+                    assert(!wild_settled(abstraction(&s0), abstraction(&*s), mask_set(own)));
+                }
                 return ACCESS_UNKNOWN_WILDCARD;
+            }
+            // A decided result: the candidates outside the source tree did not change.
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_settle(s0, *s, own);
+                assert(code != ACCESS_OK
+                    || wild_settled(abstraction(&s0), abstraction(&*s), mask_set(own)));
             }
             code
         }
@@ -1300,7 +1321,20 @@ macro_rules! kani_aliasing_monitor {
             #[cfg(verus_keep_ghost)]
             proof! { lemma_wildcard_spec(s0, *s, is_write, local, foreign, code); }
             if code == ACCESS_OK && !monitor_wildcard_settle(before_read, before_write, s, 0) {
+                // Give up only when the candidates changed.
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_settle(s0, *s, 0);
+                    assert(!wild_settled(abstraction(&s0), abstraction(&*s), mask_set(0)));
+                }
                 return ACCESS_UNKNOWN_WILDCARD;
+            }
+            // A decided result: the candidates did not change.
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_settle(s0, *s, 0);
+                assert(code != ACCESS_OK
+                    || wild_settled(abstraction(&s0), abstraction(&*s), mask_set(0)));
             }
             code
         }
