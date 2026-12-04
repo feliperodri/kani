@@ -39,13 +39,15 @@
 //! Not modelled yet: `UnsafeCell` in unsized types, and the tags of pointers that memory
 //! intrinsics copy.
 
-use crate::args::ExtraChecks;
+use crate::args::{ExtraChecks, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
+use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction,
 };
 use crate::kani_middle::transform::check_uninit::{is_harness, raw_ptr_arg};
+use crate::kani_middle::transform::rustc_intrinsics::is_panic_function;
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
@@ -68,7 +70,7 @@ use rustc_span::Symbol;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use tracing::trace;
+use tracing::{debug, trace};
 
 /// Tag values shared with `kani_core::kani_aliasing`.
 const ROOT_TAG: u8 = 0;
@@ -137,8 +139,11 @@ pub struct AliasingPass {
     /// `loop_ghost_locals`).
     pub loop_ghost_locals: Vec<(Instance, Vec<Local>)>,
     /// Whether the functions that can only end in a panic run without the checks (see
-    /// `is_panic_only`). False when a harness of the unit expects a panic.
+    /// `is_panic_only` and `PanicOnlyCheck`). Set by `panic_shortcut_enabled`, which says when
+    /// the shortcut is off.
     pub skip_panic_only: bool,
+    /// The results of `PanicOnlyCheck`, by function and whether it must not return.
+    pub panic_only_cache: HashMap<(Instance, bool), bool>,
 }
 
 impl TransformPass for AliasingPass {
@@ -164,10 +169,14 @@ impl TransformPass for AliasingPass {
         if !is_instrumented(instance) {
             return (false, body);
         }
-        if self.skip_panic_only && is_panic_only(instance) {
-            // The execution fails at the panic this function ends in, so checking what it does
-            // first cannot turn a failure into a success. It and its callees run in spec mode,
-            // where the monitor does nothing; the panic ends the execution, so it never leaves.
+        if self.skip_panic_only
+            && is_panic_only(instance)
+            && PanicOnlyCheck::new(tcx, &mut self.panic_only_cache).fails(instance, true, 0)
+        {
+            // Every execution that enters this function fails a property (`PanicOnlyCheck`), so
+            // checking what it does first cannot turn a failure into a success. It and its
+            // callees run in spec mode, where the monitor does nothing; the failure ends the
+            // execution, so it never leaves.
             let mut body = MutableBody::from(body);
             let instrumenter = Instrumenter::new(tcx, &body, instance, self);
             let mut source = if body.blocks()[0].statements.is_empty() {
@@ -3054,28 +3063,256 @@ fn loop_ghost_locals(
     result
 }
 
+/// Whether `instance` is a candidate for the panic shortcut: a function of the standard library
+/// declared to return `!`, other than the ones that end the process (`exit`, `abort`). The shortcut
+/// applies to it only if `PanicOnlyCheck` also shows that every execution that enters it fails a
+/// property.
+///
+/// The return type is the declared one, before the generic arguments are substituted: a generic
+/// function whose return type is a type parameter instantiated with `!`
+/// (`Option::map_or_else::<!, _, _>`, `thread::scope::<_, !>`) runs the closures and trait methods
+/// it is given, so it is ordinary code, and so are the shims (`FnOnce::call_once` of a function
+/// that returns `!`). The names are those of the definition: the generic arguments name the
+/// caller's types, whose names say nothing about the function.
+fn is_panic_only(instance: Instance) -> bool {
+    if !matches!(instance.kind, InstanceKind::Item) {
+        return false;
+    }
+    let TyKind::RigidTy(RigidTy::FnDef(def, _)) = instance.ty().kind() else {
+        return false;
+    };
+    if !matches!(def.fn_sig().skip_binder().output().kind(), TyKind::RigidTy(RigidTy::Never)) {
+        return false;
+    }
+    let krate = def.krate().name;
+    let name = def.name();
+    matches!(krate.as_str(), "core" | "std" | "alloc")
+        && !name.contains("exit")
+        && !name.contains("abort")
+}
+
+/// Whether the panic shortcut may apply in `unit` (`AliasingPass::skip_panic_only`). The shortcut
+/// relies on every panic, abort and failed `Assert` being a failed property, and `PanicOnlyCheck`
+/// relies on the MIR the compiler built being the MIR Kani compiles. So the shortcut is off when:
+/// - a harness expects a panic (`should_panic`): the panic is not a failure;
+/// - `--prove-safety-only` is on: Kani compiles a panic to an assumption
+///   (`codegen_assert_assume`), which ends the path without a failure;
+/// - a harness checks a contract with a `panics_if` or `panics_only_if` clause: during the check,
+///   a panic the clause permits also ends the path without a failure (`panic_permitted_flag`);
+/// - the unit replaces function bodies (stubs, `stub_verified`).
+///
+/// Without the checks it returns at once: the pass is not run, and nothing else reads the value.
+pub fn panic_shortcut_enabled(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> bool {
+    queries.args().ub_check.contains(&ExtraChecks::Aliasing)
+        && !queries.args().prove_safety_only
+        && unit.stubs.is_empty()
+        && unit.harnesses.iter().all(|harness| {
+            ["should_panic", "stub_verified"].iter().all(|attr| {
+                harness.def.tool_attrs(&["kanitool".to_string(), attr.to_string()]).is_empty()
+            }) && !checks_contract_permitting_panics(tcx, queries, *harness)
+        })
+}
+
+/// Whether `harness` checks the contract of a function whose check can permit a panic: its check
+/// closure (the one `FunctionWithContractPass` runs for the target of `proof_for_contract`, or of
+/// an automatic harness) calls `set_panics_only_if` or `set_panics_if`. When the closure cannot be
+/// found or read, the answer is yes, so the shortcut is off.
+fn checks_contract_permitting_panics(tcx: TyCtxt, queries: &QueryDb, harness: Instance) -> bool {
+    let generic_args = harness.args().0;
+    let target = if matches!(queries.args().reachability_analysis, ReachabilityType::AllFns)
+        && !generic_args.is_empty()
+    {
+        // An automatic harness: its first generic argument is the function it verifies.
+        match generic_args[0].ty().and_then(|ty| ty.kind().fn_def().map(|(def, _)| def)) {
+            Some(def) => def,
+            None => return true,
+        }
+    } else {
+        match KaniAttributes::for_instance(tcx, harness).interpret_for_contract_attribute() {
+            Some(def) => def,
+            None => return false,
+        }
+    };
+    let Some(contract) = KaniAttributes::for_def_id(tcx, target.def_id()).contract_attributes()
+    else {
+        // No contract, so no check closure: the target runs as written.
+        return false;
+    };
+    let Some(body) = target.body() else { return true };
+    let check = body.var_debug_info.iter().find_map(|info| {
+        if info.name.as_str() != contract.checked_with.as_str() {
+            return None;
+        }
+        let ty = match &info.value {
+            VarDebugInfoContents::Place(place) => place.ty(body.locals()).ok()?,
+            VarDebugInfoContents::Const(op) => op.ty(),
+        };
+        match ty.kind() {
+            TyKind::RigidTy(RigidTy::Closure(def, _)) => Some(def),
+            _ => None,
+        }
+    });
+    let Some(check_body) = check.and_then(|def| def.body()) else { return true };
+    check_body.blocks.iter().any(|block| {
+        let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return false };
+        let Some(RigidTy::FnDef(def, _)) =
+            func.ty(check_body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+        else {
+            return false;
+        };
+        matches!(
+            KaniFunction::try_from(def),
+            Ok(KaniFunction::Model(KaniModel::SetPanicsOnlyIf | KaniModel::SetPanicsIf))
+        )
+    })
+}
+
+/// Bounds on the call tree `PanicOnlyCheck` reads for one function: past them it gives up, and the
+/// function is instrumented.
+const PANIC_ONLY_MAX_DEPTH: usize = 8;
+const PANIC_ONLY_MAX_BODIES: usize = 64;
+
+/// The check behind the panic shortcut. `fails(f, true, _)`: every execution that enters `f` ends
+/// at a failed property. `fails(f, false, _)`: every execution that enters `f` returns from it or
+/// ends at a failed property.
+///
+/// The shortcut runs a function, and everything it calls, without the checks. That is sound only
+/// if no execution that enters it can end without a failed property: otherwise Kani could report
+/// success for accesses the checks never saw. A path ends without a failed property only at a
+/// return or at an assumption that cuts it (`kani::assume`, the inductive step of a loop contract,
+/// a contract's postcondition, CBMC's model of C `abort`). So the check accepts a body only if
+/// every terminator reachable from its entry is a jump, a branch, an assertion (`Assert`,
+/// `Unreachable`, which Kani compiles to an assertion before any assumption), a call of a panic
+/// (`is_panic_sink`: Kani replaces it with a failed assertion), of the intrinsics `abort`,
+/// `abort_immediate` or `unreachable` (failed assertions too), of one of a few intrinsics that
+/// only compute a value, or of a function the check accepts in turn; and a return only where the
+/// function may return. Anything else rejects the body: calls through pointers or `dyn` (code it
+/// cannot see), foreign functions, Kani's functions (assumptions, loop contracts, nondeterminism),
+/// other intrinsics, drops (destructors), inline assembly. Statements cannot end a path: Kani
+/// compiles the checks they carry to an assertion before any assumption. A loop fails at its
+/// unwinding assertion or keeps the verification from ending (Kani runs CBMC with
+/// `--no-self-loops-to-assumptions`); it never ends a path without a failure.
+///
+/// It reads the MIR the compiler built (`Instance::body`), so the pass disables the shortcut for
+/// units that replace bodies (stubs, verified contracts).
+struct PanicOnlyCheck<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    cache: &'a mut HashMap<(Instance, bool), bool>,
+    /// The functions being checked: a recursive call rejects the function.
+    active: HashSet<Instance>,
+    /// How many more bodies this check may read.
+    budget: usize,
+}
+
+impl<'a, 'tcx> PanicOnlyCheck<'a, 'tcx> {
+    fn new(tcx: TyCtxt<'tcx>, cache: &'a mut HashMap<(Instance, bool), bool>) -> Self {
+        PanicOnlyCheck { tcx, cache, active: HashSet::new(), budget: PANIC_ONLY_MAX_BODIES }
+    }
+
+    /// See the type. `diverges`: `instance` must not return.
+    fn fails(&mut self, instance: Instance, diverges: bool, depth: usize) -> bool {
+        if let Some(known) = self.cache.get(&(instance, diverges)) {
+            return *known;
+        }
+        if depth > PANIC_ONLY_MAX_DEPTH || self.budget == 0 || !self.active.insert(instance) {
+            return false;
+        }
+        self.budget -= 1;
+        let body = instance.body();
+        if body.is_none() {
+            trace!(function = ?instance.name(), "panic shortcut check: no body");
+        }
+        let accepted = body.is_some_and(|body| self.body_fails(&body, diverges, depth));
+        self.active.remove(&instance);
+        debug!(function = ?instance.name(), diverges, accepted, "panic shortcut check");
+        self.cache.insert((instance, diverges), accepted);
+        accepted
+    }
+
+    fn body_fails(&mut self, body: &Body, diverges: bool, depth: usize) -> bool {
+        let mut seen = HashSet::from([0usize]);
+        let mut todo = vec![0usize];
+        while let Some(bb) = todo.pop() {
+            let successors = match &body.blocks[bb].terminator.kind {
+                TerminatorKind::Goto { target } => vec![*target],
+                TerminatorKind::SwitchInt { targets, .. } => targets.all_targets(),
+                TerminatorKind::Assert { target, .. } => vec![*target],
+                TerminatorKind::Unreachable => vec![],
+                TerminatorKind::Return if !diverges => vec![],
+                TerminatorKind::Call { func, target, .. } => {
+                    if !self.call_fails(body, func, target.is_some(), depth) {
+                        trace!(bb, ?func, "panic shortcut check: call rejected");
+                        return false;
+                    }
+                    target.iter().copied().collect()
+                }
+                kind => {
+                    trace!(bb, ?kind, "panic shortcut check: terminator rejected");
+                    return false;
+                }
+            };
+            for succ in successors {
+                if seen.insert(succ) {
+                    todo.push(succ);
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether every execution of the call `func` (which may return iff `returns`) returns from it
+    /// or ends at a failed property.
+    fn call_fails(&mut self, body: &Body, func: &Operand, returns: bool, depth: usize) -> bool {
+        let Some(RigidTy::FnDef(def, args)) =
+            func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+        else {
+            // A call through a function pointer.
+            return false;
+        };
+        if is_panic_sink(self.tcx, def) {
+            return true;
+        }
+        let Ok(callee) = Instance::resolve(def, &args) else { return false };
+        match callee.kind {
+            InstanceKind::Intrinsic => {
+                let name = callee.intrinsic_name().map(|name| name.to_string()).unwrap_or_default();
+                match name.as_str() {
+                    "abort" | "abort_immediate" | "unreachable" => true,
+                    "caller_location"
+                    | "ub_checks"
+                    | "cold_path"
+                    | "likely"
+                    | "unlikely"
+                    | "assert_inhabited"
+                    | "assert_zero_valid"
+                    | "assert_mem_uninitialized_valid" => returns,
+                    _ => false,
+                }
+            }
+            InstanceKind::Item | InstanceKind::Shim => {
+                !callee.is_foreign_item()
+                    && KaniFunction::try_from(callee).is_err()
+                    && is_instrumented(callee)
+                    && self.fails(callee, !returns, depth + 1)
+            }
+            InstanceKind::LlvmIntrinsic | InstanceKind::Virtual { .. } => false,
+        }
+    }
+}
+
+/// Whether a call of `def` is a panic, which Kani compiles to a failed assertion that ends the
+/// path: the functions `RustcIntrinsicsPass` replaces with `panic_stub` (`is_panic_function`) and
+/// the slicing error path that the `Panic` hook handles (`hooks.rs`).
+fn is_panic_sink(tcx: TyCtxt, def: FnDef) -> bool {
+    is_panic_function(&tcx, def.def_id()) || def.name() == "core::str::slice_error_fail"
+}
+
 /// Whether the aliasing checks instrument `instance`: Kani functions are not instrumented, nor
 /// is any function of the aliasing model's module (its helpers and the monitor have no marker).
 /// The body of an automatic harness is: it is the harness, so it starts the monitor, and the
 /// references it passes to the function under verification need tags.
 /// Nor is the function that registers and evaluates a loop invariant: the invariant is a
 /// specification, evaluated in the aliasing checks' specification mode (`aliasing_spec`).
-/// Whether `instance` can only end in a panic: a function of the standard library that never
-/// returns, other than the ones that end the process (`exit`, `abort`).
-fn is_panic_only(instance: Instance) -> bool {
-    let Ok(sig) = instance.ty().kind().fn_sig().map(|sig| sig.skip_binder()).ok_or(()) else {
-        return false;
-    };
-    if !matches!(sig.output().kind(), TyKind::RigidTy(RigidTy::Never)) {
-        return false;
-    }
-    let krate = instance.def.krate().name;
-    let name = instance.name();
-    matches!(krate.as_str(), "core" | "std" | "alloc")
-        && !name.contains("exit")
-        && !name.contains("abort")
-}
-
 pub fn is_instrumented(instance: Instance) -> bool {
     is_automatic_harness(instance)
         || (KaniFunction::try_from(instance).is_err()
