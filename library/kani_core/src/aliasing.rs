@@ -231,6 +231,19 @@ macro_rules! kani_aliasing {
             c.spec = if enter { c.spec.saturating_add(1) } else { c.spec.saturating_sub(1) };
         }
 
+        /// A function contract replaces a call: whether the checks may skip what the function's
+        /// body would have done. A contract describes the values the function reads and writes,
+        /// not its Tree Borrows events (its reads, retags, protectors and the accesses through
+        /// pointers it does not receive), so the state after the replacement can miss
+        /// invalidations that the body performs. That is harmless only while a specification
+        /// is evaluated, where every event is ignored anyway (see `aliasing_spec`); elsewhere
+        /// the compiler reports the call as unsupported.
+        #[kanitool::fn_marker = "AliasingReplacedCallModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_replaced_call")]
+        fn aliasing_replaced_call() -> bool {
+            calls!().spec != 0
+        }
+
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`. Return
         /// `ACCESS_OK` or the rule the access breaks.
         #[kanitool::disable_checks(pointer)]

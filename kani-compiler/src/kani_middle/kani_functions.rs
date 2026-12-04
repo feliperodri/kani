@@ -117,6 +117,8 @@ pub enum KaniModel {
     AliasingPushCall,
     #[strum(serialize = "AliasingReadOutsideCellsModel")]
     AliasingReadOutsideCells,
+    #[strum(serialize = "AliasingReplacedCallModel")]
+    AliasingReplacedCall,
     #[strum(serialize = "AliasingRetTagModel")]
     AliasingRetTag,
     #[strum(serialize = "AliasingReturnModel")]
