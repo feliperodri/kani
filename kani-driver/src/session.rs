@@ -8,7 +8,7 @@ use crate::args::common::Verbosity;
 use crate::util::render_command;
 use anyhow::{Context, Result, bail};
 use std::io::IsTerminal;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -162,6 +162,11 @@ impl KaniSession {
         run_suppress(&self.args.common_args, cmd)
     }
 
+    /// Call [run_model_tool] with the verbosity configured by the user.
+    pub fn run_model_tool(&self, cmd: Command) -> Result<()> {
+        run_model_tool(&self.args.common_args, cmd)
+    }
+
     /// Call [run_piped] with the verbosity configured by the user.
     pub fn run_piped(&self, cmd: Command) -> Result<Child> {
         run_piped(&self.args.common_args, cmd)
@@ -274,6 +279,150 @@ pub fn run_suppress(verbosity: &impl Verbosity, mut cmd: Command) -> Result<()> 
         bail!("{} exited with status {}", cmd.get_program().to_string_lossy(), result.status);
     }
     Ok(())
+}
+
+/// A tool that Kani ran to prepare one harness's model for CBMC exited without success.
+///
+/// [run_model_tool] returns it inside its error, so that the harness runner can tell a tool's
+/// failure from other errors and report it as the outcome of that harness (c.f.
+/// `crate::call_cbmc::PreparationFailure`).
+#[derive(Debug)]
+pub struct ToolExit {
+    /// The program, as Kani invoked it (e.g., `goto-instrument`).
+    pub program: String,
+    /// The exit status, or 128 + the signal number if a signal ended the tool (the shell's
+    /// convention, also used for CBMC's own status).
+    pub status: i32,
+    /// Whether the tool reported that it ran out of memory. The tools of CBMC catch
+    /// `std::bad_alloc`, print `Out of memory` and exit with status 6, a status that they share
+    /// with other errors, so only the message tells.
+    pub reported_out_of_memory: bool,
+    /// The last non-empty line of the tool's error output (or of its output, if it wrote no
+    /// error output), shortened, to say why it failed.
+    pub last_line: Option<String>,
+}
+
+impl std::fmt::Display for ToolExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} exited with status {}", self.program, self.status)?;
+        if let Some(line) = &self.last_line {
+            write!(f, ": {line}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ToolExit {}
+
+/// The longest `ToolExit::last_line`, in characters.
+const TOOL_EXIT_LINE_MAX_CHARS: usize = 300;
+
+/// The exit status of a process, or 128 + the signal number if a signal ended it.
+pub fn shell_exit_status(status: &std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => code,
+        // The convention of bash and zsh: https://tldp.org/LDP/abs/html/exitcodes.html
+        (None, Some(signal)) => 128 + signal,
+        (None, None) => unreachable!("Process exited with neither status code nor signal?"),
+    }
+}
+
+/// Whether a CBMC tool's output reports that an allocation failed (c.f. `ToolExit`).
+fn reports_out_of_memory(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output).lines().any(|line| line.trim() == "Out of memory")
+}
+
+/// The last non-empty line of `output`, shortened to `TOOL_EXIT_LINE_MAX_CHARS` characters.
+fn last_nonempty_line(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let mut shortened: String = line.chars().take(TOOL_EXIT_LINE_MAX_CHARS).collect();
+    if shortened.len() < line.len() {
+        shortened.push_str("...");
+    }
+    Some(shortened)
+}
+
+/// Read `source` to its end and return what it read; with `echo`, also write it there as it
+/// comes. A failure to echo stops the echo, never the reading, so the tool never blocks on a
+/// full pipe.
+fn relay(mut source: impl Read, mut echo: Option<impl Write>) -> std::io::Result<Vec<u8>> {
+    let mut captured = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(0) => return Ok(captured),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(sink) = echo.as_mut()
+            && (sink.write_all(&buffer[..read]).is_err() || sink.flush().is_err())
+        {
+            echo = None;
+        }
+        captured.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// Run a tool that prepares one harness's model for CBMC (goto-cc, goto-instrument,
+/// goto-synthesizer) and fail with a [ToolExit] error if it does not succeed.
+///
+/// The output policy is [run_suppress]'s: the tool's output is shown only if it fails, never with
+/// `--quiet`, and as it runs with `--verbose`. Unlike [run_suppress], the output is captured with
+/// every verbosity, so that an `Out of memory` report is recognized with `--quiet` and
+/// `--verbose` too.
+pub fn run_model_tool(verbosity: &impl Verbosity, mut cmd: Command) -> Result<()> {
+    let echo = verbosity.verbose();
+    if echo {
+        println!("[Kani] Running: `{}`", render_command(&cmd).to_string_lossy());
+    }
+    let program = cmd.get_program().to_string_lossy().to_string();
+    let (status, stdout, stderr) = with_timer(
+        verbosity,
+        || -> Result<_> {
+            let mut child = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("Failed to invoke {program}"))?;
+            let child_stdout = child.stdout.take().expect("stdout is piped");
+            let child_stderr = child.stderr.take().expect("stderr is piped");
+            // Drain both pipes at once: a tool that fills one while Kani waits on the other
+            // would block forever.
+            let (stdout, stderr) = std::thread::scope(|scope| {
+                let stdout = scope.spawn(|| relay(child_stdout, echo.then(std::io::stdout)));
+                let stderr = relay(child_stderr, echo.then(std::io::stderr));
+                (stdout.join().expect("the stdout relay does not panic"), stderr)
+            });
+            let status = child.wait().with_context(|| format!("Failed to wait for {program}"))?;
+            Ok((
+                status,
+                stdout.with_context(|| format!("Failed to read the output of {program}"))?,
+                stderr.with_context(|| format!("Failed to read the error output of {program}"))?,
+            ))
+        },
+        &program,
+    )?;
+    if status.success() {
+        return Ok(());
+    }
+    if !verbosity.is_set() {
+        // As `run_suppress`, show the output of a tool that failed.
+        let stdout_handle = std::io::stdout();
+        let mut handle = stdout_handle.lock();
+        handle.write_all(&stdout)?;
+        handle.write_all(&stderr)?;
+    }
+    Err(ToolExit {
+        program,
+        status: shell_exit_status(&status),
+        reported_out_of_memory: reports_out_of_memory(&stderr) || reports_out_of_memory(&stdout),
+        last_line: last_nonempty_line(&stderr).or_else(|| last_nonempty_line(&stdout)),
+    }
+    .into())
 }
 
 /// Run a job and pipe its output to this process.
@@ -567,8 +716,136 @@ pub fn get_cargo_path() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::utc_timestamp;
+    use super::{ToolExit, Verbosity, last_nonempty_line, run_model_tool, utc_timestamp};
+    use std::process::Command;
     use std::time::{Duration, UNIX_EPOCH};
+
+    /// A verbosity without command-line arguments.
+    struct TestVerbosity {
+        quiet: bool,
+        verbose: bool,
+    }
+
+    impl Verbosity for TestVerbosity {
+        fn quiet(&self) -> bool {
+            self.quiet
+        }
+        fn verbose(&self) -> bool {
+            self.verbose
+        }
+        fn debug(&self) -> bool {
+            false
+        }
+        fn is_set(&self) -> bool {
+            self.quiet || self.verbose
+        }
+    }
+
+    const VERBOSITIES: [TestVerbosity; 3] = [
+        TestVerbosity { quiet: false, verbose: false },
+        TestVerbosity { quiet: true, verbose: false },
+        TestVerbosity { quiet: false, verbose: true },
+    ];
+
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    fn tool_exit(result: anyhow::Result<()>) -> ToolExit {
+        let error = result.expect_err("the tool failed");
+        let exit = error.downcast_ref::<ToolExit>().expect("a tool's exit is a ToolExit");
+        ToolExit {
+            program: exit.program.clone(),
+            status: exit.status,
+            reported_out_of_memory: exit.reported_out_of_memory,
+            last_line: exit.last_line.clone(),
+        }
+    }
+
+    #[test]
+    fn run_model_tool_succeeds_with_the_tool() {
+        for verbosity in &VERBOSITIES {
+            run_model_tool(verbosity, shell("echo output; echo error >&2")).unwrap();
+        }
+    }
+
+    /// A failed tool's exit status and last error line are its `ToolExit`, under every
+    /// verbosity (the output is captured even when it is shown as it comes or not at all).
+    #[test]
+    fn run_model_tool_reports_the_exit_status_and_reason() {
+        for verbosity in &VERBOSITIES {
+            let exit = tool_exit(run_model_tool(
+                verbosity,
+                shell("echo progress; echo 'invariant violated' >&2; echo >&2; exit 6"),
+            ));
+            assert_eq!(exit.program, "sh");
+            assert_eq!(exit.status, 6);
+            assert!(!exit.reported_out_of_memory);
+            assert_eq!(exit.last_line.as_deref(), Some("invariant violated"));
+            assert_eq!(exit.to_string(), "sh exited with status 6: invariant violated");
+        }
+    }
+
+    /// CBMC's tools report a failed allocation with an `Out of memory` line and exit status 6,
+    /// which they share with other errors.
+    #[test]
+    fn run_model_tool_recognizes_an_out_of_memory_report() {
+        for verbosity in &VERBOSITIES {
+            let exit = tool_exit(run_model_tool(
+                verbosity,
+                shell("echo 'Reading GOTO program'; echo 'Out of memory' >&2; exit 6"),
+            ));
+            assert_eq!(exit.status, 6);
+            assert!(exit.reported_out_of_memory);
+            // Only a whole line counts.
+            let exit = tool_exit(run_model_tool(
+                verbosity,
+                shell("echo 'not Out of memory here' >&2; exit 6"),
+            ));
+            assert!(!exit.reported_out_of_memory);
+        }
+    }
+
+    /// A tool ended by a signal has status 128 + the signal number, as for CBMC.
+    #[test]
+    fn run_model_tool_maps_a_signal_to_128_plus_its_number() {
+        let exit = tool_exit(run_model_tool(&VERBOSITIES[0], shell("kill -KILL $$")));
+        assert_eq!(exit.status, 137);
+        assert_eq!(exit.last_line, None);
+    }
+
+    /// A tool that cannot be started is an error, but not a tool's exit.
+    #[test]
+    fn run_model_tool_does_not_report_a_missing_tool_as_its_exit() {
+        let error = run_model_tool(&VERBOSITIES[0], Command::new("/nonexistent/goto-instrument"))
+            .expect_err("the tool cannot run");
+        assert!(error.downcast_ref::<ToolExit>().is_none());
+        assert!(error.to_string().contains("Failed to invoke"), "{error}");
+    }
+
+    /// A tool that writes more than a pipe holds to both streams must not block: Kani drains
+    /// both at once.
+    #[test]
+    fn run_model_tool_drains_both_streams() {
+        let script = "i=0; while [ $i -lt 20000 ]; do \
+                      echo 'some output line that is long enough'; \
+                      echo 'some error line that is long enough' >&2; i=$((i+1)); done; exit 3";
+        let exit = tool_exit(run_model_tool(&VERBOSITIES[1], shell(script)));
+        assert_eq!(exit.status, 3);
+        assert_eq!(exit.last_line.as_deref(), Some("some error line that is long enough"));
+    }
+
+    #[test]
+    fn last_nonempty_line_is_shortened() {
+        assert_eq!(last_nonempty_line(b""), None);
+        assert_eq!(last_nonempty_line(b"\n  \n"), None);
+        assert_eq!(last_nonempty_line(b"a\n b \n\n").as_deref(), Some("b"));
+        let long = "x".repeat(500);
+        let shortened = last_nonempty_line(long.as_bytes()).unwrap();
+        assert_eq!(shortened, format!("{}...", "x".repeat(300)));
+    }
 
     #[test]
     fn utc_timestamp_matches_known_dates() {

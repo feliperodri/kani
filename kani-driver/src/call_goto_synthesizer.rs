@@ -51,7 +51,7 @@ impl KaniSession {
         let mut cmd = Command::new("goto-synthesizer");
         cmd.args(args);
 
-        self.run_suppress(cmd)?;
+        self.run_model_tool(cmd)?;
 
         Ok(())
     }

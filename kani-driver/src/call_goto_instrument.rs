@@ -271,6 +271,6 @@ impl KaniSession {
         let mut cmd = Command::new("goto-instrument");
         cmd.args(args);
 
-        self.run_suppress(cmd)
+        self.run_model_tool(cmd)
     }
 }

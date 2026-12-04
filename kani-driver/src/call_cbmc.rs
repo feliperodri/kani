@@ -26,7 +26,7 @@ use crate::cbmc_property_renderer::{
 };
 use crate::coverage::cov_results::{CoverageCheck, CoverageResults};
 use crate::coverage::cov_results::{CoverageRegion, CoverageTerm};
-use crate::session::KaniSession;
+use crate::session::{KaniSession, ToolExit};
 use crate::util::render_command;
 
 const MAX_WARNING_MESSAGE_CHARS: usize = 4096;
@@ -126,7 +126,7 @@ pub enum FailedProperties {
 }
 
 /// The possible CBMC exit statuses
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum ExitStatus {
     Timeout,
     OutOfMemory,
@@ -135,6 +135,59 @@ pub enum ExitStatus {
     IncompleteResults(i32),
     /// the integer is the process exit status
     Other(i32),
+    /// Kani failed to prepare the harness's model for CBMC (e.g. a goto-cc, goto-instrument or
+    /// goto-synthesizer step failed), so CBMC never ran. The harness has no verification result.
+    PreparationFailed(PreparationFailure),
+}
+
+/// The failure to prepare one harness's model for CBMC, c.f. [`ExitStatus::PreparationFailed`].
+///
+/// Reporting the failure as the harness's outcome, rather than as an error of the whole run,
+/// lets Kani verify the other harnesses and finish its reports (e.g. `--export-json`) with the
+/// failed harness recorded. The harness's status is always [`VerificationStatus::Failure`].
+#[derive(Clone, Debug)]
+pub struct PreparationFailure {
+    /// The tool that failed (e.g. `goto-instrument`), when the failure is a tool's unsuccessful
+    /// exit.
+    pub tool: Option<String>,
+    /// That tool's exit status, or 128 + the signal number if a signal ended it.
+    pub code: Option<i32>,
+    /// Whether the tool ran out of memory: it reported `Out of memory`, or its status is 137
+    /// (killed by SIGKILL, as by the kernel's OOM killer or a memory cap), as for CBMC itself
+    /// (c.f. `VerificationResult::from`).
+    pub out_of_memory: bool,
+    /// The error, with its causes.
+    pub reason: String,
+}
+
+impl PreparationFailure {
+    /// The failure that `error`, an error of the preparation of a harness's model, reports.
+    pub fn from_error(error: &anyhow::Error) -> Self {
+        let tool_exit = error.chain().find_map(|cause| cause.downcast_ref::<ToolExit>());
+        PreparationFailure {
+            tool: tool_exit.map(|exit| exit.program.clone()),
+            code: tool_exit.map(|exit| exit.status),
+            out_of_memory: tool_exit
+                .is_some_and(|exit| exit.reported_out_of_memory || exit.status == 137),
+            reason: format!("{error:#}"),
+        }
+    }
+
+    /// A one-line summary, e.g. "goto-instrument failed with status 6".
+    pub fn headline(&self) -> String {
+        match (&self.tool, self.code) {
+            (Some(tool), Some(code)) if self.out_of_memory => {
+                format!("{tool} ran out of memory (exit status {code})")
+            }
+            (Some(tool), Some(code)) => format!("{tool} failed with status {code}"),
+            _ => String::from("Kani failed to prepare the harness's model for CBMC"),
+        }
+    }
+
+    /// The full description: what failed and why.
+    pub fn message(&self) -> String {
+        format!("Kani failed to prepare the harness's model for CBMC: {}", self.reason)
+    }
 }
 
 /// Our (kani-driver) notions of CBMC results.
@@ -569,6 +622,25 @@ impl VerificationResult {
         }
     }
 
+    /// The result of a harness whose model Kani failed to prepare for CBMC, `runtime` after the
+    /// preparation started.
+    pub fn preparation_failure(
+        failure: PreparationFailure,
+        runtime: Duration,
+    ) -> VerificationResult {
+        VerificationResult {
+            status: VerificationStatus::Failure,
+            failed_properties: FailedProperties::Other,
+            results: Err(ExitStatus::PreparationFailed(failure)),
+            runtime,
+            generated_concrete_test: false,
+            ignored_quantifiers: 0,
+            coverage_results: None,
+            warnings: Vec::new(),
+            warnings_truncated: 0,
+        }
+    }
+
     fn mock_failure() -> VerificationResult {
         VerificationResult {
             status: VerificationStatus::Failure,
@@ -624,6 +696,8 @@ impl VerificationResult {
             }
             Err(exit_status) => {
                 let verification_result = console::style("FAILED").red();
+                // The explanation of a failed preparation, which the match below borrows.
+                let preparation_explanation: String;
                 let (header, explanation) = match exit_status {
                     ExitStatus::OutOfMemory => (
                         String::from("CBMC failed"),
@@ -645,6 +719,20 @@ impl VerificationResult {
                     ),
                     ExitStatus::Other(exit_status) => {
                         (format!("CBMC failed with status {exit_status}"), "")
+                    }
+                    ExitStatus::PreparationFailed(failure) => {
+                        let advice = if failure.out_of_memory {
+                            " You may want to rerun your proof in an environment with additional \
+                            memory or use stubbing to reduce the size of the code the verifier \
+                            reasons about."
+                        } else {
+                            ""
+                        };
+                        preparation_explanation = format!(
+                            "{}. The harness was not verified.{advice}\n",
+                            failure.message()
+                        );
+                        (failure.headline(), preparation_explanation.as_str())
                     }
                 };
                 format!(
@@ -800,9 +888,90 @@ mod tests {
     use crate::args;
     use crate::cbmc_output_parser::{PropertyId, SourceLocation};
     use crate::metadata::tests::mock_proof_harness;
+    use anyhow::Context;
     use clap::Parser;
 
     use super::*;
+
+    fn tool_exit(status: i32, reported_out_of_memory: bool) -> anyhow::Error {
+        anyhow::Error::new(ToolExit {
+            program: "goto-instrument".to_string(),
+            status,
+            reported_out_of_memory,
+            last_line: Some("details".to_string()),
+        })
+    }
+
+    /// The failure of a tool, also behind added context, names the tool and its exit status.
+    #[test]
+    fn preparation_failure_from_a_tool_exit() {
+        let error = Err::<(), _>(tool_exit(6, false)).context("while instrumenting").unwrap_err();
+        let failure = PreparationFailure::from_error(&error);
+        assert_eq!(failure.tool.as_deref(), Some("goto-instrument"));
+        assert_eq!(failure.code, Some(6));
+        assert!(!failure.out_of_memory);
+        assert_eq!(failure.headline(), "goto-instrument failed with status 6");
+        assert_eq!(
+            failure.message(),
+            "Kani failed to prepare the harness's model for CBMC: while instrumenting: \
+             goto-instrument exited with status 6: details"
+        );
+    }
+
+    /// A tool ran out of memory when it reports it, or when it was killed by SIGKILL (137).
+    #[test]
+    fn preparation_failure_out_of_memory() {
+        for (status, reported, out_of_memory) in
+            [(6, true, true), (137, false, true), (6, false, false), (134, false, false)]
+        {
+            let failure = PreparationFailure::from_error(&tool_exit(status, reported));
+            assert_eq!(failure.out_of_memory, out_of_memory, "status {status}");
+            if out_of_memory {
+                assert_eq!(
+                    failure.headline(),
+                    format!("goto-instrument ran out of memory (exit status {status})")
+                );
+            }
+        }
+    }
+
+    /// An error that is not a tool's exit (e.g. a tool that cannot be started) has no tool and
+    /// no code.
+    #[test]
+    fn preparation_failure_from_another_error() {
+        let error = anyhow::anyhow!("Failed to invoke goto-instrument");
+        let failure = PreparationFailure::from_error(&error);
+        assert_eq!(failure.tool, None);
+        assert_eq!(failure.code, None);
+        assert!(!failure.out_of_memory);
+        assert_eq!(failure.headline(), "Kani failed to prepare the harness's model for CBMC");
+        assert_eq!(
+            failure.message(),
+            "Kani failed to prepare the harness's model for CBMC: Failed to invoke goto-instrument"
+        );
+    }
+
+    /// A failed preparation is a failed verification, rendered with its reason, in every format.
+    #[test]
+    fn preparation_failure_result_is_a_rendered_failure() {
+        let failure = PreparationFailure::from_error(&tool_exit(6, true));
+        let result = VerificationResult::preparation_failure(failure, Duration::from_secs(3));
+        assert_eq!(result.status, VerificationStatus::Failure);
+        assert_eq!(result.runtime, Duration::from_secs(3));
+        for format in [OutputFormat::Regular, OutputFormat::Terse] {
+            let rendered = console::strip_ansi_codes(&result.render(&format, false)).to_string();
+            assert!(
+                rendered.contains("goto-instrument ran out of memory (exit status 6)"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("VERIFICATION:- FAILED"), "{rendered}");
+            assert!(rendered.contains("The harness was not verified."), "{rendered}");
+            assert!(rendered.contains("additional memory"), "{rendered}");
+            // A should_panic harness whose model could not be prepared did not panic either.
+            let rendered = console::strip_ansi_codes(&result.render(&format, true)).to_string();
+            assert!(rendered.contains("VERIFICATION:- FAILED"), "{rendered}");
+        }
+    }
 
     fn property(class: &str, id: u32, status: CheckStatus) -> Property {
         Property {

@@ -451,8 +451,8 @@ The narrower `INCOMPLETE` marker follows its presence matrix below.
 | `harnesses[].attributes.verified_stubs[]` | array of strings | never null, may be empty | Functions stubbed by their verified contract. |
 | `harnesses[].outcome.kind` | `"COMPLETED"` \| `"TIMEOUT"` \| `"OUT_OF_MEMORY"` \| `"CRASHED"` | — | |
 | `harnesses[].outcome.verdict` | `"SUCCESS"` \| `"FAILURE"` | present only on `COMPLETED`, never null there | The per-harness pass/fail call. |
-| `harnesses[].outcome.code` | integer | nullable, present only on `CRASHED` | Process exit code when known; per-harness crashes still reach the terminal write. |
-| `harnesses[].outcome.message` | string | nullable, present only on `CRASHED` | Free-text reason for this harness crash; wording is non-contractual. |
+| `harnesses[].outcome.code` | integer | nullable, present only on `CRASHED` | Process exit code when known: CBMC's, or that of the tool that failed to prepare the harness's model for CBMC (goto-cc, goto-instrument, goto-synthesizer); `null` when no tool exited (e.g. the tool could not be started). Per-harness crashes still reach the terminal write. |
+| `harnesses[].outcome.message` | string | nullable, present only on `CRASHED` | Free-text reason for this harness crash (for a failed preparation step, the tool and its last error line); wording is non-contractual. |
 | `harnesses[].resolved_solver` | string | nullable | The solver CBMC actually runs with; `null` when CBMC chooses for itself (bare `--smt2`). |
 | `harnesses[].resolved_unwind` | integer | nullable | The effective `--unwind` bound; `null` when none applies. |
 | `harnesses[].generated_concrete_test` | bool | — | Whether `--concrete-playback` produced a test for this harness. |
@@ -555,7 +555,9 @@ replace the SAT solver Kani passes. With `--external-smt2-solver <path>` (or, wi
   Marker failure precedes verification; terminal export follows harness verdicts but precedes SARIF/final
   summary, so failure aborts those steps. Whether to suppress SARIF remains an implementation question.
 - Undetermined tool version: null, never guessed; Kani's own version is always known.
-- Harness timeout/OOM/CBMC crash: record that harness outcome and still write the file. Complete accounting
+- Harness timeout/OOM/CBMC crash, or a failure of a tool that prepares one harness's model for CBMC (goto-cc,
+  goto-instrument, goto-synthesizer): record that harness outcome (`OUT_OF_MEMORY` or `CRASHED`,
+  never `COMPLETED`), verify the remaining harnesses, and still write the file. Complete accounting
   is verdict-independent, even if every harness times out; missing entries mean `PARTIAL`, marker-only means `INCOMPLETE`.
 - Kani crash (compiler ICE, driver panic, SIGKILL): no terminal document; the single final `verify_project`
   write is bypassed. An `INCOMPLETE` marker remains, or whatever file existed if the crash preceded it.
@@ -606,6 +608,10 @@ outcome; `[]` means none retained, not proof that CBMC emitted none.
 
 Harness `OUT_OF_MEMORY` is inferred from CBMC-child status 137 (including SIGKILL mapped to `128 + 9`)
 or from CBMC's own `Out of memory` report, even when a property array exists; it is not measured memory.
+The same rule applies to the tools that prepare the harness's model before CBMC runs (goto-cc,
+goto-instrument, goto-synthesizer): status 137, or an `Out of memory` line in their output (CBMC's tools
+print it and exit with status 6 when an allocation fails, e.g. under an address-space cap), gives
+`OUT_OF_MEMORY`; any other unsuccessful exit gives `CRASHED` with that tool's status as `code`.
 A property array counts only when CBMC printed its overall status (`cProverStatus`) after it and its
 exit status shows it finished reporting: 0, 10, or 6 with an `ERROR` property. Otherwise the harness is
 not `COMPLETED`: it is `OUT_OF_MEMORY` as above, else `CRASHED` with that status as `code`. So `code`
