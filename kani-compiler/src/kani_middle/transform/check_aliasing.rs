@@ -63,7 +63,7 @@ use rustc_public::mir::{
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
-    AdtKind, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
+    AdtKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
 };
 use rustc_public_bridge::IndexedVal;
 use rustc_span::Symbol;
@@ -129,6 +129,11 @@ const MSG_UNMODELED_CELLS: &str = "Kani's aliasing checks cannot check the creat
 /// `aliasing_new_borrow_bytes`).
 const MSG_UNMODELED_PROTECTOR: &str = "Kani's aliasing checks cannot check the protector of this \
     reference argument: more than 64 references are alive";
+/// A reference or `Box` in an argument that the function-entry retag cannot cover.
+const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this function: a \
+    reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
+    inside a slice or trait object passed by value, for them to track its tag, so they cannot \
+    protect it while the function runs";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
@@ -253,6 +258,10 @@ type PathKey = (Local, Vec<PathElem>);
 /// Bounds on the pointers tracked inside one aggregate local.
 const MAX_PATH_DEPTH: usize = 8;
 const MAX_PATHS_PER_LOCAL: usize = 16;
+/// How deep `may_hold_retag` looks into the parts of a value the bounds above leave out, and how
+/// many pointers function entry enumerates in each such part to fail in their own enum variants.
+const MAX_RETAG_SEARCH_DEPTH: usize = 32;
+const MAX_CUT_PATHS: usize = 64;
 
 /// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box`, which is
 /// retagged like a mutable reference but only weakly protected.
@@ -273,8 +282,24 @@ enum TagValue {
 
 /// The enum variants a pointer inside an aggregate is in: an action on it only happens if each
 /// place has the variant (its discriminant), as Miri retags only the references of the active
-/// variant.
+/// variant. The discriminant is the value of `Rvalue::Discriminant` cast to `u128` with `as`
+/// (see `discr_as_u128`).
 type Guard = Vec<(Place, u128)>;
+
+/// The value `discr` has once cast to `u128` with `as`, which is how `guard_operand` compares
+/// it: sign-extended from the width of its type if that type is signed. `Discr::val` holds the
+/// bits truncated to that width (`-1i8` is `0xFF`), while the cast of a signed discriminant
+/// sign-extends it, so comparing the two directly never matches a negative discriminant.
+fn discr_as_u128(discr: &Discr) -> u128 {
+    match discr.ty.kind() {
+        TyKind::RigidTy(RigidTy::Int(int_ty)) => {
+            let shift = 128 - 8 * int_ty.num_bytes() as u32;
+            (((discr.val << shift) as i128) >> shift) as u128
+        }
+        TyKind::RigidTy(RigidTy::Uint(_)) => discr.val,
+        kind => unreachable!("enum discriminant of a non-integer type {kind:?}"),
+    }
+}
 
 /// One piece of instrumentation for an instruction.
 #[derive(Debug, Clone)]
@@ -299,6 +324,9 @@ enum Action {
     /// A function contract replaces the call that runs this body: fail as unsupported, and stop
     /// the execution, unless a specification is being evaluated (see `aliasing_replaced_call`).
     ReplacedCall,
+    /// A construct the checks do not support, in the enum variants of `guard`: fail, and stop
+    /// the execution, if reached with every place of `guard` in its variant.
+    UnsupportedIf { guard: Guard, msg: String },
     /// Set a tag local.
     SetTag { tag_local: Local, value: TagValue },
     /// Set several tag locals at once: all values are read before any is written.
@@ -438,7 +466,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 continue;
             }
             let mut local_paths = vec![];
-            self.pointer_paths(decl.ty, vec![], MAX_PATH_DEPTH, &mut local_paths);
+            self.pointer_paths(
+                decl.ty,
+                vec![],
+                MAX_PATH_DEPTH,
+                MAX_PATHS_PER_LOCAL,
+                &mut local_paths,
+                &mut vec![],
+            );
             if local_paths.iter().flatten().any(|elem| matches!(elem, PathElem::Index(_))) {
                 self.in_memory.insert(local);
                 continue;
@@ -465,18 +500,53 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             tags.get(key).or_else(|| entry_tags.get(key)).copied()
         };
         // The pointers in the arguments that are retagged with a protector when the function
-        // starts: references and `Box`es, inside aggregates too.
+        // starts: references and `Box`es, inside aggregates too. Miri retags and protects every
+        // one of them, so a retag the checks cannot perform fails as unsupported (in the enum
+        // variants the pointer is in): one whose tag the caller does not pass (past
+        // `MAX_ARG_TAGS`), and one in a part of the argument the tracked paths leave out (past
+        // `MAX_PATH_DEPTH` or `MAX_PATHS_PER_LOCAL`). Without its protector, a write through
+        // another pointer while the function runs would go unchecked.
         let mut entry_retags = vec![];
+        let mut entry_unsupported: Vec<Guard> = vec![];
+        let mut slot = 0;
         for local in 1..=body.arg_count() {
             let ty = body.locals()[local].ty;
-            for path in self.flat_paths(ty) {
-                let Some(tag_local) = arg_tag_local(&self.tags, &(local, path.clone())) else {
-                    continue;
-                };
+            let mut paths = vec![];
+            let mut cut = vec![];
+            self.pointer_paths(
+                ty,
+                vec![],
+                MAX_PATH_DEPTH,
+                MAX_PATHS_PER_LOCAL,
+                &mut paths,
+                &mut cut,
+            );
+            let tracked: HashSet<Vec<PathElem>> = paths.iter().cloned().collect();
+            for path in paths {
+                let index = slot;
+                slot += 1;
                 let Some(kind) = self.retag_kind(ty, &path) else { continue };
-                let Some((place, guard)) = self.path_place(local, ty, &path) else { continue };
-                let protector = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
-                entry_retags.push((place, guard, kind, tag_local, protector));
+                let tag_local = arg_tag_local(&self.tags, &(local, path.clone()));
+                match (self.path_place(local, ty, &path), tag_local) {
+                    (Some((place, guard)), Some(tag_local)) if index < MAX_ARG_TAGS => {
+                        let protector =
+                            body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
+                        entry_retags.push((place, guard, kind, tag_local, protector));
+                    }
+                    (Some((_, guard)), _) => entry_unsupported.push(guard),
+                    (None, _) => entry_unsupported.push(vec![]),
+                }
+            }
+            let mut seen = HashSet::new();
+            for root in cut {
+                self.untracked_retags(
+                    local,
+                    ty,
+                    &root,
+                    &tracked,
+                    &mut seen,
+                    &mut entry_unsupported,
+                );
             }
         }
         self.protector_tags = entry_retags.iter().map(|(.., protector)| *protector).collect();
@@ -676,6 +746,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let index = slot;
                 slot += 1;
                 if index >= MAX_ARG_TAGS {
+                    // The caller passes no tag for it: the pointer has the unknown tag (its tag
+                    // local would otherwise hold any value).
+                    if let Some(tag_local) = arg_tag_local(&self.tags, &(local, path)) {
+                        self.insert(
+                            body,
+                            Action::SetTag { tag_local, value: TagValue::Const(UNKNOWN_TAG) },
+                            &mut source,
+                            InsertPosition::Before,
+                        );
+                    }
                     continue;
                 }
                 has_pointer_args = true;
@@ -699,6 +779,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let end_args = self.model(KaniModel::AliasingEndArgs, vec![]);
             let ret = unit_place(body, span);
             body.insert_call(&end_args, &mut source, InsertPosition::Before, vec![], ret);
+        }
+        for guard in entry_unsupported {
+            self.insert(
+                body,
+                Action::UnsupportedIf { guard, msg: MSG_UNTRACKED_RETAG.to_string() },
+                &mut source,
+                InsertPosition::Before,
+            );
         }
         // The references and `Box`es in the arguments are retagged when the function starts: a
         // read through the caller's tag, then a child that stays protected until the function
@@ -812,22 +900,27 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
-    /// The paths to the pointers inside a value of type `ty`, appended to `prefix`.
+    /// The paths to the pointers inside a value of type `ty`, appended to `prefix`, within
+    /// `depth` more levels and `max_paths` paths in `out` (array elements past `max_paths`
+    /// included). `cut` receives the paths to the parts of the value these bounds leave out that
+    /// may hold a pointer Miri retags.
     fn pointer_paths(
         &self,
         ty: Ty,
         prefix: Vec<PathElem>,
         depth: usize,
+        max_paths: usize,
         out: &mut Vec<Vec<PathElem>>,
+        cut: &mut Vec<Vec<PathElem>>,
     ) {
-        if out.len() >= MAX_PATHS_PER_LOCAL {
+        if out.len() >= max_paths || (depth == 0 && !is_pointer(ty)) {
+            if self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) {
+                cut.push(prefix);
+            }
             return;
         }
         if is_pointer(ty) {
             out.push(prefix);
-            return;
-        }
-        if depth == 0 {
             return;
         }
         let internal = rustc_internal::internal(self.tcx, ty);
@@ -838,7 +931,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut push = |elems: Vec<PathElem>, field_ty: Ty| {
             let mut path = prefix.clone();
             path.extend(elems);
-            self.pointer_paths(field_ty, path, depth - 1, out);
+            self.pointer_paths(field_ty, path, depth - 1, max_paths, out, cut);
         };
         match internal.kind() {
             rustc_middle::ty::TyKind::Tuple(tys) => {
@@ -869,12 +962,128 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             rustc_middle::ty::TyKind::Array(elem, len) => {
                 let elem = normalize(Unnormalized::new(*elem));
-                let len = len.try_to_target_usize(self.tcx).unwrap_or(0);
-                for index in 0..len.min(MAX_PATHS_PER_LOCAL as u64) {
+                let known_len = len.try_to_target_usize(self.tcx);
+                let len = known_len.unwrap_or(0);
+                for index in 0..len.min(max_paths as u64) {
                     push(vec![PathElem::Index(index as usize)], elem);
                 }
+                // The elements past the bound, or all of them if the length is unknown.
+                if (known_len.is_none() || len > max_paths as u64)
+                    && self.may_hold_retag(elem, MAX_RETAG_SEARCH_DEPTH)
+                {
+                    cut.push(prefix);
+                }
+            }
+            // An unsized argument passed by value (`unsized_fn_params`): a slice, whose length
+            // the paths cannot enumerate, or a trait object, whose type is only known at run
+            // time. Miri retags the pointers in either.
+            rustc_middle::ty::TyKind::Slice(_) | rustc_middle::ty::TyKind::Dynamic(..)
+                if self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) =>
+            {
+                cut.push(prefix);
             }
             _ => {}
+        }
+    }
+
+    /// Whether a value of type `ty` may hold a pointer that Miri retags when it is a function
+    /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box`, outside unions,
+    /// `MaybeDangling`, `ManuallyDrop` and coroutines (see `retag_kind`). `true` for a type
+    /// nested more than `depth` levels deep, which this does not inspect, and for a trait object,
+    /// whose value may have any type.
+    fn may_hold_retag(&self, ty: Ty, depth: usize) -> bool {
+        if let Some(pointee) = ty.kind().is_ref().then(|| ty.kind().builtin_deref(true)).flatten() {
+            return pointee.mutability == Mutability::Not || self.is_unpin(pointee.ty);
+        }
+        if ty.kind().is_box() {
+            return true;
+        }
+        let internal = rustc_internal::internal(self.tcx, ty);
+        if internal.is_like_maybe_dangling() {
+            return false;
+        }
+        if matches!(internal.kind(), rustc_middle::ty::TyKind::Dynamic(..)) {
+            return true;
+        }
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let fields: Vec<Ty> = match internal.kind() {
+            rustc_middle::ty::TyKind::Tuple(tys) => {
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
+            }
+            rustc_middle::ty::TyKind::Adt(def, args) if !def.is_union() => {
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+            }
+            rustc_middle::ty::TyKind::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                .collect(),
+            rustc_middle::ty::TyKind::Pat(inner, _)
+            | rustc_middle::ty::TyKind::Array(inner, _)
+            | rustc_middle::ty::TyKind::Slice(inner) => vec![normalize(Unnormalized::new(*inner))],
+            _ => vec![],
+        };
+        if fields.is_empty() {
+            return false;
+        }
+        depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_retag(field_ty, depth - 1))
+    }
+
+    /// The guards of the retags Miri performs, when the function starts, on the pointers inside
+    /// the part at `root` of the argument `local` (of type `ty`) that the tracked paths leave
+    /// out: each such pointer's own guard, enumerated within bounds of their own
+    /// (`MAX_CUT_PATHS`), and for a part these bounds cut again, the guard down to that part.
+    /// `seen` holds the paths already reported, and `tracked` the tracked ones.
+    fn untracked_retags(
+        &self,
+        local: Local,
+        ty: Ty,
+        root: &[PathElem],
+        tracked: &HashSet<Vec<PathElem>>,
+        seen: &mut HashSet<Vec<PathElem>>,
+        out: &mut Vec<Guard>,
+    ) {
+        // Miri retags nothing inside `MaybeDangling` or `ManuallyDrop`.
+        let dangling = |path: &[PathElem]| {
+            self.path_tys(ty, path).is_some_and(|tys| {
+                tys.iter()
+                    .any(|ty| rustc_internal::internal(self.tcx, *ty).is_like_maybe_dangling())
+            })
+        };
+        let guard = |path: &[PathElem]| self.path_place(local, ty, path).map_or(vec![], |(_, g)| g);
+        if dangling(root) {
+            return;
+        }
+        let Some(root_ty) = self.path_tys(ty, root).and_then(|tys| tys.last().copied()) else {
+            out.push(vec![]);
+            return;
+        };
+        let mut inner = vec![];
+        let mut cut = vec![];
+        self.pointer_paths(
+            root_ty,
+            root.to_vec(),
+            MAX_PATH_DEPTH,
+            MAX_CUT_PATHS,
+            &mut inner,
+            &mut cut,
+        );
+        for path in inner {
+            if !tracked.contains(&path)
+                && self.retag_kind(ty, &path).is_some()
+                && seen.insert(path.clone())
+            {
+                out.push(guard(&path));
+            }
+        }
+        for path in cut {
+            if !dangling(&path) && seen.insert(path.clone()) {
+                out.push(guard(&path));
+            }
         }
     }
 
@@ -927,7 +1136,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 PathElem::Downcast(index) => {
                     let RigidTy::Adt(def, _) = ty.kind().rigid()?.clone() else { return None };
                     let idx = rustc_public::ty::VariantIdx::to_val(*index);
-                    let discr = def.discriminant_for_variant(idx).val;
+                    let discr = discr_as_u128(&def.discriminant_for_variant(idx));
                     guard.push((Place { local, projection: projection.clone() }, discr));
                     projection.push(ProjectionElem::Downcast(idx));
                     variant = Some(*index);
@@ -951,11 +1160,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         Some((Place { local, projection }, guard))
     }
 
-    /// How the pointer at `path` inside a value of type `ty` is retagged, if it is: references,
-    /// and the pointer inside a `Box`, whose pointee type is not pinned (Miri does not retag
-    /// mutable references and `Box`es to types that are not `Unpin`).
-    fn retag_kind(&self, ty: Ty, path: &[PathElem]) -> Option<RetagKind> {
-        // The types along the path.
+    /// The types along `path` inside a value of type `ty`, from `ty` to the type at `path`.
+    fn path_tys(&self, ty: Ty, path: &[PathElem]) -> Option<Vec<Ty>> {
         let mut tys = vec![ty];
         let mut variant = None;
         for elem in path {
@@ -974,6 +1180,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
             }
         }
+        Some(tys)
+    }
+
+    /// How the pointer at `path` inside a value of type `ty` is retagged, if it is: references,
+    /// and the pointer inside a `Box`, whose pointee type is not pinned (Miri does not retag
+    /// mutable references and `Box`es to types that are not `Unpin`).
+    fn retag_kind(&self, ty: Ty, path: &[PathElem]) -> Option<RetagKind> {
+        let tys = self.path_tys(ty, path)?;
         // Miri does not retag inside `MaybeDangling`, `ManuallyDrop` or a coroutine.
         if tys[..tys.len() - 1]
             .iter()
@@ -1097,7 +1311,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// their tags. The caller and the callee compute it from the same type.
     fn flat_paths(&self, ty: Ty) -> Vec<Vec<PathElem>> {
         let mut paths = vec![];
-        self.pointer_paths(ty, vec![], MAX_PATH_DEPTH, &mut paths);
+        self.pointer_paths(
+            ty,
+            vec![],
+            MAX_PATH_DEPTH,
+            MAX_PATHS_PER_LOCAL,
+            &mut paths,
+            &mut vec![],
+        );
         paths
     }
 
@@ -2141,16 +2362,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // Tags go through the call buffer keyed by the callee, or by the trait method for a
                 // call through `dyn`. A call through a function pointer passes none, and clears the
                 // buffer so that its callee cannot read tags pushed for an earlier call.
-                let callee = direct_callee(body, func)
-                    .map(instance_id)
-                    .or_else(|| virtual_method_id(self.tcx, body, func));
-                let tags: Vec<_> = args
-                    .iter()
-                    .flat_map(|arg| {
+                let direct = direct_callee(body, func);
+                let callee =
+                    direct.map(instance_id).or_else(|| virtual_method_id(self.tcx, body, func));
+                // A call through `dyn` that passes the receiver by value (a trait object, which
+                // holds no tracked pointer) runs the method's vtable shim, whose first argument
+                // is a raw pointer to the receiver: Miri passes the receiver's address, with the
+                // provenance of the pointer it is reached through. Listing that tag first keeps
+                // the shim's slots aligned with the caller's: without it, the shim would give
+                // each pointer in the other arguments the tag of the one after it.
+                let receiver_tag = match args.first() {
+                    Some(Operand::Copy(place) | Operand::Move(place))
+                        if direct.is_none()
+                            && callee.is_some()
+                            && !self.is_sized(place.ty(body.locals()).unwrap()) =>
+                    {
+                        Some(self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG)))
+                    }
+                    _ => None,
+                };
+                let tags: Vec<_> = receiver_tag
+                    .into_iter()
+                    .chain(args.iter().flat_map(|arg| {
                         self.flat_paths(arg.ty(body.locals()).unwrap())
                             .into_iter()
                             .map(move |path| self.operand_subtag(arg, &path))
-                    })
+                    }))
                     .take(MAX_ARG_TAGS)
                     .collect();
                 if !tags.is_empty() {
@@ -2592,6 +2829,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     MSG_REPLACED_CALL,
                 );
             }
+            Action::UnsupportedIf { guard, msg } => {
+                let span = source.span(body.blocks());
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let supported = body.insert_binary_op(
+                    BinOp::Eq,
+                    enabled,
+                    bool_operand(false, span),
+                    source,
+                    position,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(supported),
+                    &msg,
+                );
+            }
             Action::SetTag { tag_local, value } => {
                 let operand = self.tag_operand(body, value, source, position);
                 body.assign_to(
@@ -2852,7 +3107,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         body.insert_check(check_type, source, position, Some(decided), msg);
     }
 
-    /// A `bool` operand that is true if every place of `guard` has its variant.
+    /// A `bool` operand that is true if every place of `guard` has its variant. The discriminant
+    /// is compared as `u128`, which holds every discriminant type exactly.
     fn guard_operand(
         &self,
         body: &mut MutableBody,
@@ -2869,12 +3125,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Rvalue::Cast(
                     CastKind::IntToInt,
                     Operand::Copy(Place::from(value)),
-                    Ty::unsigned_ty(UintTy::U64),
+                    Ty::unsigned_ty(UintTy::U128),
                 ),
                 source,
                 position,
             );
-            let expected = body.new_uint_operand(*discr as u64 as u128, UintTy::U64, span);
+            let expected = body.new_uint_operand(*discr, UintTy::U128, span);
             let is_variant = body.insert_binary_op(
                 BinOp::Eq,
                 Operand::Copy(Place::from(value)),
