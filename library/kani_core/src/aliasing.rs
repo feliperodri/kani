@@ -52,6 +52,12 @@ macro_rules! kani_aliasing {
             };
         }
 
+        /// What `aliasing_new_borrow_bytes` returns for a protected reference it cannot create
+        /// at the tracked byte (see there). The compiler fails at it as unsupported, so it never
+        /// becomes the value of a tag; like the unknown tag, it is no tag the monitor knows.
+        const UNMODELED_TAG: u8 = u8::MAX - 2;
+        const _: () = assert!(UNMODELED_TAG >= MAX_TAGS && UNMODELED_TAG < EXPOSED_TAG);
+
         // The functions below that are not generic are exported as `__VERIFIER_kani_aliasing_*`,
         // like the monitor's (see `kani_aliasing_monitor!`): CBMC's contract instrumentation does
         // not instrument them, so a function contract's `modifies` check is not threaded through
@@ -583,6 +589,14 @@ macro_rules! kani_aliasing {
             let s = state!();
             let covers = monitor_covers(s, obj, offset, size);
             let cell = in_cell(s, obj, offset, size, cell_mask);
+            // Out of tags, the monitor gives the new reference the unknown tag, which makes every
+            // access through it fail as unsupported. A protector also restricts the accesses
+            // through other pointers, though, and the monitor could not check those: when the
+            // protector applies at the tracked byte (the reference covers it, outside a shared
+            // reference's cells), creating the reference is unsupported.
+            if s.count == MAX_TAGS && is_protected && covers && !(is_shared && cell) {
+                return UNMODELED_TAG;
+            }
             monitor_new_borrow(s, parent, covers, cell, freeze, is_shared, is_protected, is_strong)
         }
 
