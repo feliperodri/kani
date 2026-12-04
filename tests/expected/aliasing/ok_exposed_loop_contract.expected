@@ -1,0 +1,5 @@
+ - Status: SUCCESS\
+ - Description: "Undefined Behavior: memory accessed through a pointer created from an integer, but no exposed pointer allows this access (aliasing checks)"\
+ok_exposed_loop_contract.rs:24:18 in function ok_exposed_loop_contract
+Failed Checks: Kani's aliasing checks cannot check an access through a pointer created from an integer once a pointer whose tag they do not know was exposed
+VERIFICATION:- FAILED

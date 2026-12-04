@@ -25,6 +25,13 @@
 //! Loop contracts and C functions write memory without instrumentation: where they may, every
 //! stored tag is forgotten.
 //!
+//! The library numbers the tags of all allocations in one tree, whose root, tag 0, is the root of
+//! every allocation, while Tree Borrows keeps a tree per allocation. Exposing a pointer
+//! (`expose_provenance`) therefore passes the pointer, and counts only if it belongs to the
+//! tracked object. A local declared in a loop is a new allocation in each iteration but one CBMC
+//! object: where its storage ends in a loop, an exposure of it with the unknown tag is recorded,
+//! so accesses to it through pointers created from integers stop being decided.
+//!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
 //! memory where no tag was stored, pointers returned by indirect calls, and integer to pointer
 //! casts.
@@ -315,8 +322,16 @@ enum Action {
     /// Check and record an access to the `size` bytes at offset `offset` of `place` through
     /// `tag`: the tag of an enum, which reading or setting its discriminant accesses.
     AccessBytes { place: Place, offset: u64, size: u64, tag: TagValue, is_write: bool },
-    /// Record that the pointer tagged `tag` was exposed.
-    Expose { tag: TagValue },
+    /// Record that the pointer `ptr`, tagged `tag`, was exposed (in its own allocation).
+    Expose { tag: TagValue, ptr: Operand },
+    /// The storage of `local`, which may be exposed, ends in a loop. Miri gives each start of
+    /// its storage a new allocation, with no exposed tags, but Kani keeps one object for the
+    /// local of every iteration (see the codegen of `StorageLive`), so the exposures of this
+    /// allocation, or of pointers to it that outlive it, would count for the next one. Record an
+    /// exposure of a pointer to it with the unknown tag: accesses to it through pointers created
+    /// from integers then fail as unsupported (`ACCESS_UNKNOWN_EXPOSED`) instead of being allowed
+    /// by the exposure of another allocation.
+    StorageEnd { local: Local },
     /// Deallocate `size` bytes at `ptr`, tagged `tag`.
     Dealloc { ptr: Operand, tag: TagValue, size: Operand },
     /// A construct the checks do not support: fail if reached.
@@ -594,9 +609,31 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut entries: Vec<usize> = vec![];
         let mut entry_snapshots: Vec<(usize, Local)> = vec![];
         let blocks = body.blocks().to_vec();
+        // The locals a pointer can point to: those whose address is taken, and those dropped
+        // in place, whose drop glue gets a pointer to them. If the storage of one ends in a
+        // loop, the next iteration's local is a new allocation for Miri but the same object
+        // for CBMC (see `Action::StorageEnd`).
+        let mut pointed_to = self.address_taken.clone();
+        for block in &blocks {
+            if let TerminatorKind::Drop { place, .. } = &block.terminator.kind
+                && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+            {
+                pointed_to.insert(place.local);
+            }
+        }
+        let mut in_cycle: HashMap<usize, bool> = HashMap::new();
         for (bb, block) in blocks.iter().enumerate() {
             for (idx, stmt) in block.statements.iter().enumerate() {
-                let (before, after) = self.statement_actions(body, &stmt.kind);
+                let (mut before, after) = self.statement_actions(body, &stmt.kind);
+                if let StatementKind::StorageDead(local) = &stmt.kind
+                    && pointed_to.contains(local)
+                    && !self.spec_locals.contains(local)
+                    && *in_cycle
+                        .entry(bb)
+                        .or_insert_with(|| strongly_connected(&blocks, bb).contains(&bb))
+                {
+                    before.push(Action::StorageEnd { local: *local });
+                }
                 if !before.is_empty() || !after.is_empty() {
                     work.push((SourceInstruction::Statement { idx, bb }, before, after));
                 }
@@ -2016,8 +2053,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                         | PointerCoercion::Unsize
                                 )
                         );
-                        if matches!(cast_kind, CastKind::PointerExposeAddress) {
-                            actions.push(Action::Expose { tag: self.operand_tag(operand) });
+                        // Exposure is per allocation: the library records it only if the
+                        // pointer belongs to the tracked object, so it needs the pointer. A
+                        // function pointer exposes no data allocation, and Miri records nothing
+                        // for it (`tb_expose_tag`).
+                        if matches!(cast_kind, CastKind::PointerExposeAddress)
+                            && operand.ty(body.locals()).unwrap().kind().is_raw_ptr()
+                        {
+                            let ptr = match operand {
+                                Operand::Move(place) => Operand::Copy(place.clone()),
+                                _ => operand.clone(),
+                            };
+                            actions.push(Action::Expose { tag: self.operand_tag(operand), ptr });
                         }
                         new_tag = Some(match cast_kind {
                             // The pointer inside a `Box`.
@@ -2646,11 +2693,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
             }
-            Action::Expose { tag } => {
+            Action::Expose { tag, ptr } => {
                 let expose = self.model(KaniModel::AliasingExpose, vec![]);
-                let args = vec![self.tag_operand(body, tag, source, position)];
+                let ptr =
+                    self.raw_ptr_operand(body, ptr, Ty::unsigned_ty(UintTy::U8), source, position);
+                let args = vec![self.tag_operand(body, tag, source, position), ptr];
                 let ret = unit_place(body, span);
                 body.insert_call(&expose, source, position, args, ret);
+            }
+            Action::StorageEnd { local } => {
+                let ptr = self.byte_address(body, Place::from(local), source, position);
+                let expose = self.model(KaniModel::AliasingExpose, vec![]);
+                let tag = self.tag_operand(body, TagValue::Const(UNKNOWN_TAG), source, position);
+                let ret = unit_place(body, span);
+                body.insert_call(&expose, source, position, vec![tag, ptr], ret);
             }
             Action::Dealloc { ptr, tag, size } => {
                 let ptr_ty = ptr.ty(body.locals()).unwrap();
