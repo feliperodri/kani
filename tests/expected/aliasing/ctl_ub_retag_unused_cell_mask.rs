@@ -3,7 +3,8 @@
 // kani-flags: -Z aliasing-checks
 //! Control: a shared reborrow of a struct with a known cell layout, through a reference that a
 //! write through its parent disabled, is undefined behavior at the retag (it reads the byte
-//! outside the cell) even though the new reference is never used.
+//! outside the cell) even though the new reference is never used. This retag was already checked
+//! before the unmodeled retags were, and must stay checked.
 use std::cell::Cell;
 
 struct S {
@@ -12,7 +13,7 @@ struct S {
 }
 
 #[kani::proof]
-fn ub_retag_unused_cell_mask() {
+fn ctl_ub_retag_unused_cell_mask() {
     let mut x = S { a: 0, c: Cell::new(0) };
     let p = &mut x as *mut S;
     let r1: &mut S = unsafe { &mut *p };
