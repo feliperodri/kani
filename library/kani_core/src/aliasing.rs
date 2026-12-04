@@ -966,6 +966,14 @@ macro_rules! kani_aliasing {
                 return;
             }
             let s = state!();
+            // Most returns keep no tag the function created: then every condition checked below
+            // holds (no tag lies in `frame_count..count`), and `monitor_return_frame` only writes
+            // `count` back (`lemma_return_nothing`). Done here at the cost of one comparison, and
+            // still assigning `count`, so that merged paths keep a constant count.
+            if s.count == frame_count && frame_count >= 1 {
+                s.count = frame_count;
+                return;
+            }
             // `monitor_return_frame` requires that no tag of the function's frame was dropped
             // before it returns, which the instrumentation maintains (tags are only dropped by
             // the functions that created them, and by the caller of a call for the reference it
