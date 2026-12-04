@@ -1180,6 +1180,29 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             && (derefs(place) || derefs(lhs) || place.local == lhs.local)
     }
 
+    /// Whether writing `lhs` may change which location `operand` reads: its place indexes with a
+    /// local, or dereferences a pointer, that the write may overwrite. Through a pointer, `lhs`
+    /// can only reach locals whose address is taken; without one, only `lhs.local`. A pointer
+    /// loaded from memory (a dereference after the first) may be overwritten.
+    fn address_may_change(&self, operand: &Operand, lhs: &Place) -> bool {
+        let (Operand::Copy(place) | Operand::Move(place)) = operand else { return false };
+        let derefs = |projection: &[ProjectionElem]| {
+            projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+        };
+        let written = |local: &Local| {
+            if derefs(&lhs.projection) {
+                self.address_taken.contains(local)
+            } else {
+                *local == lhs.local
+            }
+        };
+        place.projection.iter().enumerate().any(|(index, elem)| match elem {
+            ProjectionElem::Index(local) => written(local),
+            ProjectionElem::Deref => written(&place.local) || derefs(&place.projection[..index]),
+            _ => false,
+        })
+    }
+
     /// The accesses of `lhs = kind(operands)` (`lhs` accessed through `tag`) when an operand may
     /// be read from `lhs`'s memory, in the order Miri performs them (`write_aggregate` in
     /// rustc_const_eval's `interpret/step.rs`): a union is first written whole (`write_uninit`);
@@ -1188,7 +1211,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// for other rvalues, would miss a read through a tag that an earlier write of the same
     /// statement disabled. The bytes outside the fields (the tag, and the padding Miri does not
     /// write) are written after the fields, as before. If the layout of the fields is not known,
-    /// the statement is unsupported.
+    /// the statement is unsupported. It is also unsupported if an earlier write may change where
+    /// a later operand reads: the reads are checked before the statement, at the locations the
+    /// operands have then.
     #[allow(clippy::too_many_arguments)]
     fn aggregate_in_place(
         &self,
@@ -1225,6 +1250,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         };
         let is_union = matches!(lhs_ty.kind(), TyKind::RigidTy(RigidTy::Adt(def, _))
             if def.kind() == AdtKind::Union);
+        // Miri reads each operand after writing the fields before it (and the whole union).
+        if operands.iter().enumerate().any(|(index, operand)| {
+            (index > 0 || is_union) && self.address_may_change(operand, lhs)
+        }) {
+            actions.push(Action::Unsupported {
+                msg: "Kani's aliasing checks cannot check an aggregate assignment where writing a \
+                      field may change the place a later operand reads"
+                    .to_string(),
+            });
+        }
         if is_union {
             self.write(body, lhs, actions);
         }
