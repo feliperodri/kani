@@ -1743,5 +1743,29 @@ macro_rules! kani_aliasing_monitor {
             proof! { lemma_loop_latch_bits(*s, *e, common, local, keep); }
             local & !keep == 0
         }
+
+        /// Where an iteration of a loop with a contract ends, with `monitor_loop_latch`: whether
+        /// every tag of `writers` (those alive in `e`, the state where the loop started, that
+        /// the head kept valid because no write of the loop is foreign to them) that is valid
+        /// in `e` is still valid. The head assumes it (`lemma_loop_head_sound_writers`), so the
+        /// caller fails as undecided when it does not hold, instead of trusting the compiler's
+        /// account of what the loop writes.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && loop_valid_ok(abstraction(s), abstraction(e),
+                    mask_set(writers & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_valid"))]
+        pub fn monitor_loop_valid(s: &MonitorState, e: &MonitorState, writers: u64) -> bool {
+            if s.count < e.count {
+                return false;
+            }
+            let lost = writers & monitor_live(e) & e.valid & !s.valid;
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_valid_bits(*s, *e, writers, lost); }
+            lost == 0
+        }
     };
 }

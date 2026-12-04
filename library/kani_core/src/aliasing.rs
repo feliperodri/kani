@@ -68,6 +68,8 @@ macro_rules! kani_aliasing {
             /// The tags of the loop whose head is being entered that every access of the loop
             /// goes through a descendant of (see `aliasing_loop_roots`).
             loop_common: u64,
+            /// The tags of that loop that every write of the loop goes through a descendant of.
+            loop_writers: u64,
         }
 
         #[kanitool::fn_marker = "KaniAliasingCallState"]
@@ -80,6 +82,7 @@ macro_rules! kani_aliasing {
             generation: 0,
             spec: 0,
             loop_common: 0,
+            loop_writers: 0,
         };
 
         // Macros rather than functions: they are used in every entry point, and each call to a
@@ -147,41 +150,54 @@ macro_rules! kani_aliasing {
         /// Start computing, where an iteration of a loop starts, the tags that see only local
         /// accesses in the loop (`aliasing_loop_head`): the common ancestors of the tags that the
         /// loop accesses memory through (its roots, added by `aliasing_loop_root_tag` and
-        /// `aliasing_loop_root_object`). `all` if the compiler cannot tell the loop's roots.
+        /// `aliasing_loop_root_object`), and the tags that see only local writes: the common
+        /// ancestors of the roots it may write through. `all` if the compiler cannot tell the
+        /// loop's roots.
         #[kanitool::fn_marker = "AliasingLoopRootsModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_roots")]
         fn aliasing_loop_roots(all: bool) {
             calls!().loop_common = if all { 0 } else { u64::MAX };
+            calls!().loop_writers = if all { 0 } else { u64::MAX };
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it does
-        /// not change. An access through the unknown tag stops the execution, so it adds no
-        /// root; an access through a pointer created from an integer may be foreign to any tag.
+        /// not change, and may write through them if `is_write`. An access through the unknown
+        /// tag stops the execution, so it adds no root; an access through a pointer created
+        /// from an integer may be foreign to any tag.
         #[kanitool::fn_marker = "AliasingLoopRootTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_root_tag")]
-        fn aliasing_loop_root_tag(tag: u8) {
+        fn aliasing_loop_root_tag(tag: u8, is_write: bool) {
             let s = state!();
             if tag == UNKNOWN_TAG {
                 return;
             }
             if tag >= s.count {
                 calls!().loop_common = 0;
+                calls!().loop_writers = 0;
                 return;
             }
             // Accesses through `tag` act through `monitor_eff(tag)`, the tag itself unless it is a
             // shared reference to a cell's bytes, which no access changes.
-            calls!().loop_common &= s.ancestors[monitor_eff(s, tag) as usize];
+            let ancestors = s.ancestors[monitor_eff(s, tag) as usize];
+            calls!().loop_common &= ancestors;
+            if is_write {
+                calls!().loop_writers &= ancestors;
+            }
         }
 
         /// The loop accesses the `size` bytes at `ptr` directly (through the root tag of their
-        /// allocation): if they contain the tracked byte, only the root sees local accesses.
+        /// allocation), and may write them if `is_write`: if they contain the tracked byte, only
+        /// the root sees local accesses (and, for a write, local writes).
         #[kanitool::fn_marker = "AliasingLoopRootObjectModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_root_object")]
-        fn aliasing_loop_root_object(ptr: *const u8, size: usize) {
+        fn aliasing_loop_root_object(ptr: *const u8, size: usize, is_write: bool) {
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
             if monitor_covers(state!(), obj, offset, size) {
                 calls!().loop_common &= 1;
+                if is_write {
+                    calls!().loop_writers &= 1;
+                }
             }
         }
 
@@ -194,20 +210,24 @@ macro_rules! kani_aliasing {
         /// the loop writes, and the tags stored in memory are forgotten). So the state keeps the
         /// tags of `snapshot` with their tree, cells and protectors, and each tag's permission is
         /// any one at or below its permission in `snapshot`.
-        /// Returns the roots it used (`aliasing_loop_roots`), which `aliasing_loop_latch` checks
-        /// where the iteration ends.
+        /// The tags that only see local writes (`aliasing_loop_roots`) stay valid if they were:
+        /// only a foreign write disables a tag.
+        /// Returns the roots and the writers' ancestors it used, which `aliasing_loop_latch`
+        /// checks where the iteration ends.
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
-        fn aliasing_loop_head(snapshot: *const MonitorState) -> u64 {
+        fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64) {
             if calls!().spec != 0 {
-                return 0;
+                return (0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
             let e = unsafe { &*snapshot };
             // Any state in the relation with the one where the loop started (see
-            // `monitor_loop_head` and its proof in `verus/aliasing_monitor.rs`).
+            // `monitor_loop_head` and its proof in `verus/aliasing_monitor.rs`), in which the
+            // writers that were valid are (`lemma_loop_head_sound_writers`).
+            let writers = calls!().loop_writers;
             let v = LoopHavoc {
-                valid: super::any_raw(),
+                valid: super::any_raw::<u64>() | writers,
                 active: super::any_raw(),
                 frozen: super::any_raw(),
                 conflicted: super::any_raw(),
@@ -220,25 +240,27 @@ macro_rules! kani_aliasing {
             let common = calls!().loop_common;
             let ok = monitor_loop_head(state!(), e, common, v);
             super::assume(ok);
-            common
+            (common, writers)
         }
 
         /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
         /// whether the roots `common` that `aliasing_loop_head` returned kept their permissions
-        /// in `snapshot`, the state where the loop started. The head's state is complete only for
-        /// such iterations (`monitor_loop_latch` and `lemma_loop_latch` in
-        /// `verus/aliasing_monitor.rs`): the compiler's account of what the loop accesses,
-        /// directly or through the functions it calls, decides the roots, and this checks it.
-        /// The caller fails as undecided when it is false.
+        /// in `snapshot`, the state where the loop started, and the tags of `writers` that were
+        /// valid there still are. The head's state is complete only for such iterations
+        /// (`monitor_loop_latch`, `lemma_loop_latch`, `monitor_loop_valid` and
+        /// `lemma_loop_head_sound_writers` in `verus/aliasing_monitor.rs`): the compiler's
+        /// account of what the loop accesses and writes, directly or through the functions it
+        /// calls, decides the roots and the writers, and this checks it. The caller fails as
+        /// undecided when it is false.
         #[kanitool::fn_marker = "AliasingLoopLatchModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_latch")]
-        fn aliasing_loop_latch(snapshot: *const MonitorState, common: u64) -> bool {
+        fn aliasing_loop_latch(snapshot: *const MonitorState, common: u64, writers: u64) -> bool {
             if calls!().spec != 0 {
                 return true;
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
             let e = unsafe { &*snapshot };
-            monitor_loop_latch(state!(), e, common)
+            monitor_loop_latch(state!(), e, common) && monitor_loop_valid(state!(), e, writers)
         }
 
         /// Start (`true`) or end (`false`) the evaluation of a specification, such as a loop

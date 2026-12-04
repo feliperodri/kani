@@ -3557,5 +3557,140 @@ proof fn lemma_loop_latch_bits(s: MonitorState, e: MonitorState, common: u64, lo
     }
 }
 
+
+// --- The latch: the tags no write of the loop is foreign to stay valid ------------------------
+//
+// Only a foreign write disables a tag (`foreign_step`); a read, local or foreign, never does. A
+// tag that is an ancestor of every tag the loop writes through (the loop's writers) therefore
+// stays valid, though foreign reads may freeze or conflict it. The head keeps such tags valid:
+// `aliasing_loop_head` passes `valid | writers` as the havoc's valid bits. That is complete for
+// the states where they stayed valid (`lemma_loop_head_sound_writers`), and `monitor_loop_valid`,
+// which the checks run where each iteration ends with `monitor_loop_latch`, decides it. So, as
+// with the roots, the compiler's account of what the loop writes only affects precision: an
+// iteration that disabled one of the writers fails as undecided.
+
+/// The tags of `writers` that are valid in `e`, the state where the loop started, are valid in
+/// `a`.
+pub open spec fn loop_valid_ok(a: AbsState, e: AbsState, writers: ISet<nat>) -> bool {
+    forall|t: nat| t < e.count && #[trigger] writers.contains(t) && e.nodes[t].perm
+        != Perm::Disabled ==> a.nodes[t].perm != Perm::Disabled
+}
+
+/// `monitor_loop_valid` decides `loop_valid_ok`: a tag is set in `lost` exactly when it is one
+/// of the writers alive at entry, valid there and not valid in `s`.
+proof fn lemma_loop_valid_bits(s: MonitorState, e: MonitorState, writers: u64, lost: u64)
+    requires
+        monitor_wf(&s), monitor_wf(&e), e.count <= s.count,
+        lost == writers & live_mask(e.count as u64) & e.valid & !s.valid,
+    ensures
+        (lost == 0) == loop_valid_ok(abstraction(&s), abstraction(&e),
+            mask_set(writers & live_mask(e.count as u64))),
+{
+    let a = abstraction(&s);
+    let b = abstraction(&e);
+    let w = mask_set(writers & live_mask(e.count as u64));
+    assert forall|i: u64| i < 64 implies #[trigger] bit(lost, i) == (bit(writers, i)
+        && i < e.count && bit(e.valid, i) && !bit(s.valid, i)) by {
+        lemma_bits_and_and_not(writers & live_mask(e.count as u64), e.valid, s.valid, i);
+        lemma_bit_and(writers, live_mask(e.count as u64), i);
+        lemma_bit_live(e.count as u64, i);
+    }
+    lemma_zero_iff(lost);
+    if lost == 0 {
+        assert forall|t: nat| t < b.count && #[trigger] w.contains(t) && b.nodes[t].perm
+            != Perm::Disabled implies a.nodes[t].perm != Perm::Disabled by {
+            let i = t as u64;
+            lemma_bit_and(writers, live_mask(e.count as u64), i);
+            lemma_bit_live(e.count as u64, i);
+            assert(!bit(lost, i));
+            assert(a.nodes[t] == node_of(&s, i));
+            assert(b.nodes[t] == node_of(&e, i));
+        }
+    } else {
+        assert(!(forall|i: u64| i < 64 ==> !bit(lost, i)));
+        assert(exists|i: u64| i < 64 && #[trigger] bit(lost, i));
+        let i = choose|i: u64| i < 64 && #[trigger] bit(lost, i);
+        let t = i as nat;
+        lemma_bit_and(writers, live_mask(e.count as u64), i);
+        lemma_bit_live(e.count as u64, i);
+        assert(bit(lost, i));
+        assert(w.contains(t));
+        assert(a.nodes[t] == node_of(&s, i));
+        assert(b.nodes[t] == node_of(&e, i));
+        assert(b.nodes[t].perm != Perm::Disabled);
+        assert(a.nodes[t].perm == Perm::Disabled);
+    }
+}
+
+/// The theorem for the loop head with writers: given, besides the premises of
+/// `lemma_loop_head_sound`, that the writers valid at entry are valid in `s` (which
+/// `monitor_loop_valid` checks where each iteration ends), some choice of the nondeterministic
+/// values whose valid bits contain `writers`, as those `aliasing_loop_head` passes do, makes
+/// `monitor_loop_head` produce, up to the abstraction, `s` without the tags created by earlier
+/// iterations, and accept it.
+pub proof fn lemma_loop_head_sound_writers(e: MonitorState, s: MonitorState, common: u64,
+    writers: u64)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        s.tracked_object_id == e.tracked_object_id, s.tracked_offset == e.tracked_offset,
+        e.exposed_values ==> s.exposed_values,
+        loop_rel(abstraction(&e), abstraction(&s), mask_set(common & live_mask(e.count as u64))),
+        loop_valid_ok(abstraction(&s), abstraction(&e),
+            mask_set(writers & live_mask(e.count as u64))),
+    ensures exists|v: LoopHavoc| {
+        let h = #[trigger] loop_head_spec(e, common, v);
+        &&& (v.valid | writers) == v.valid
+        &&& loop_head_ok(&h, &e)
+        &&& monitor_wf(&h)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    },
+{
+    lemma_loop_head_sound(e, s, common);
+    let v = choose|v: LoopHavoc| {
+        let h = #[trigger] loop_head_spec(e, common, v);
+        &&& loop_head_ok(&h, &e)
+        &&& monitor_wf(&h)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    };
+    let h = loop_head_spec(e, common, v);
+    let (ae, as_, ah) = (abstraction(&e), abstraction(&s), abstraction(&h));
+    let ws = mask_set(writers & live_mask(e.count as u64));
+    // No writer valid at entry is invalid in `h`, which has the permissions of `s`.
+    assert forall|i: u64| i < 64 implies !#[trigger] bit(e.valid & writers & !h.valid, i) by {
+        lemma_bits_and_and_not(e.valid, writers, h.valid, i);
+        if i < e.count {
+            let t = i as nat;
+            if bit(e.valid, i) && bit(writers, i) {
+                lemma_bit_and(writers, live_mask(e.count as u64), i);
+                lemma_bit_live(e.count as u64, i);
+                assert(ws.contains(t));
+                assert(ae.nodes[t] == node_of(&e, i));
+                assert(ae.nodes[t].perm != Perm::Disabled);
+                assert(as_.nodes[t].perm != Perm::Disabled);
+                assert(node_eq(ah.nodes[t], as_.nodes[t]));
+                assert(ah.nodes[t] == node_of(&h, i));
+                assert(bit(h.valid, i));
+            }
+        } else {
+            assert(!bit(e.valid, i));
+        }
+    }
+    lemma_all_bits_clear(e.valid & writers & !h.valid);
+    let v1 = LoopHavoc { valid: v.valid | writers, ..v };
+    let h1 = loop_head_spec(e, common, v1);
+    let (ev, vv, w, l) = (e.valid, v.valid, writers, common & live_mask(e.count as u64));
+    assert(h.valid == ev & (vv | l));
+    assert((ev & w & !(ev & (vv | l))) == 0u64 ==> (ev & ((vv | w) | l)) == (ev & (vv | l)))
+        by (bit_vector);
+    assert(h1.valid == h.valid);
+    assert(h1 == h);
+    assert(((vv | w) | w) == (vv | w)) by (bit_vector);
+    assert((v1.valid | writers) == v1.valid);
+}
+
 } // verus!
 
