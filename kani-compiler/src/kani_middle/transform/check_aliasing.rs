@@ -1515,8 +1515,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// The reads that evaluating `place` performs before anything accesses it, in Miri's order
+    /// (rustc_const_eval's `eval_place` and `project`): each `Deref` loads the pointer it goes
+    /// through, and each `Index` reads its index local. When the value loaded is in memory (a
+    /// local whose address is taken, or a place behind a pointer), the load is a read through the
+    /// tag of that memory, which other tags of it see as a foreign read. Miri performs these
+    /// reads even if the place is then not accessed (`&raw`, `PlaceMention`) or is zero-sized.
+    /// `Derefer` makes a pointer loaded from memory a separate `copy (*p)` (`**pp`), whose own
+    /// evaluation loads `p` here: nested dereferences are not exempt.
+    fn eval_place(&self, body: &MutableBody, place: &Place, actions: &mut Vec<Action>) {
+        for (index, elem) in place.projection.iter().enumerate() {
+            let loaded = match elem {
+                ProjectionElem::Deref => {
+                    Place { local: place.local, projection: place.projection[..index].to_vec() }
+                }
+                ProjectionElem::Index(local) => Place::from(*local),
+                _ => continue,
+            };
+            self.read(body, &loaded, actions);
+        }
+    }
+
+    /// The reads of evaluating `operand`: its place's evaluation (`eval_place`), then the read of
+    /// the place.
     fn read_operand(&self, body: &MutableBody, operand: &Operand, actions: &mut Vec<Action>) {
         if let Operand::Copy(place) | Operand::Move(place) = operand {
+            self.eval_place(body, place, actions);
             self.read(body, place, actions);
         }
     }
@@ -2004,8 +2028,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let mut new_tag = None;
                 // Whether the rvalue's instrumentation already wrote `lhs`.
                 let mut lhs_written = false;
+                // Miri evaluates the destination before the rvalue (`eval_rvalue_into_place`).
+                self.eval_place(body, lhs, &mut actions);
                 match rvalue {
                     Rvalue::Ref(_, borrow_kind, place) => {
+                        self.eval_place(body, place, &mut actions);
                         let parent =
                             self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG));
                         let is_shared = matches!(borrow_kind, BorrowKind::Shared);
@@ -2027,6 +2054,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         }
                     }
                     Rvalue::AddressOf(_, place) => {
+                        self.eval_place(body, place, &mut actions);
                         new_tag = Some(
                             self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG)),
                         );
@@ -2105,15 +2133,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     }
                     Rvalue::Reborrow(_, _, place) => {
                         // A bitwise copy of `place`, like a `Use` of it.
+                        self.eval_place(body, place, &mut actions);
                         self.read(body, place, &mut actions);
                         new_tag = Some(self.operand_tag(&Operand::Copy(place.clone())));
                     }
                     Rvalue::CopyForDeref(place) => {
+                        self.eval_place(body, place, &mut actions);
                         self.read(body, place, &mut actions);
                         new_tag = Some(self.operand_tag(&Operand::Copy(place.clone())));
                     }
                     Rvalue::Discriminant(place) => {
                         // Reading the discriminant reads the tag, not the whole value.
+                        self.eval_place(body, place, &mut actions);
                         let ty = place.ty(body.locals()).unwrap();
                         if let Some(tag) = self.place_tag(body, place)
                             && let Some((offset, size, _)) = enum_tag_bytes(ty)
@@ -2164,7 +2195,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             new_tag = Some(self.operand_tag(&operands[0]));
                         }
                     }
-                    Rvalue::Len(_) | Rvalue::ThreadLocalRef(_) => {}
+                    // The length of a slice is in the pointer to it.
+                    Rvalue::Len(place) => self.eval_place(body, place, &mut actions),
+                    Rvalue::ThreadLocalRef(_) => {}
                 }
                 if !lhs_written {
                     self.write(body, lhs, &mut actions);
@@ -2216,6 +2249,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             StatementKind::SetDiscriminant { place, variant_index } => {
                 // Setting the discriminant writes the tag, unless the variant is the one a niche
                 // does not encode.
+                self.eval_place(body, place, &mut actions);
                 let ty = place.ty(body.locals()).unwrap();
                 if let Some(tag) = self.place_tag(body, place)
                     && let Some((offset, size, untagged)) = enum_tag_bytes(ty)
@@ -2231,6 +2265,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
             }
             StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) => {
+                // Miri evaluates the operands (`eval_nondiverging_intrinsic`) before copying.
+                for operand in [&copy.src, &copy.dst, &copy.count] {
+                    self.read_operand(body, operand, &mut actions);
+                }
                 self.access_count(body, &copy.src, Some(&copy.count), false, &mut actions);
                 self.access_count(body, &copy.dst, Some(&copy.count), true, &mut actions);
                 self.transfer_tags(
@@ -2249,13 +2287,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     after.push(Action::DropTag { tag_local });
                 }
             }
+            StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(operand)) => {
+                self.read_operand(body, operand, &mut actions);
+            }
+            // Miri evaluates the place without reading it. rustc removes `PlaceMention` unless
+            // `-Zmir-preserve-ub`, which Kani does not pass: `let _ = *p;` is not seen yet.
+            StatementKind::PlaceMention(place) => self.eval_place(body, place, &mut actions),
+            // `FakeRead` has no semantics in Miri.
             StatementKind::FakeRead(..)
             | StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_)
-            | StatementKind::PlaceMention(_)
             | StatementKind::AscribeUserType { .. }
             | StatementKind::Coverage(_)
-            | StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
             | StatementKind::ConstEvalCounter
             | StatementKind::Nop => {}
         }
@@ -2272,6 +2315,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut after = vec![];
         match kind {
             TerminatorKind::Call { func, args, destination, target, .. } => {
+                // Miri evaluates the destination, then the callee, then the arguments
+                // (`eval_terminator`, `eval_callee_and_args`).
+                self.eval_place(body, destination, &mut before);
+                self.read_operand(body, func, &mut before);
                 for arg in args {
                     self.read_operand(body, arg, &mut before);
                 }
@@ -2585,6 +2632,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             TerminatorKind::Drop { place, .. } => {
                 // Dropping passes `&mut place` to the drop glue: a reborrow, which reads the
                 // place, then a call. The glue's own accesses are checked through the new tag.
+                self.eval_place(body, place, &mut before);
                 self.read(body, place, &mut before);
                 let ty = place.ty(body.locals()).unwrap();
                 let drop_glue = Instance::resolve_drop_in_place(ty);
