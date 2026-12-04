@@ -1,2 +1,2 @@
-Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
+Failed Checks: Undefined Behavior: memory accessed through a pointer created from an integer, but no exposed pointer allows this access (aliasing checks)
 VERIFICATION:- FAILED

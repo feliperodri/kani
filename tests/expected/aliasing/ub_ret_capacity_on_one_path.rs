@@ -5,7 +5,9 @@
 //! reborrow; on the other it returns its caller's raw pointer. The paths meet at the return with
 //! 64 tags and with a few.
 //! The read through the returned pointer after its parent's write is UB on the path that
-//! returns the last tag: that tag must be kept although it is the 64th.
+//! returns the last tag. With 60 reborrows the chain itself runs out of tags: a reborrow gets the
+//! unknown tag and the access through it fails as unsupported (as in TB0), never passes.
+//! `ub_ret_capacity_exact_on_one_path` uses exactly the last tag.
 
 macro_rules! chain {
     ($p:ident;) => {};
