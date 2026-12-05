@@ -223,6 +223,21 @@ const MAX_CUT_PATHS: usize = 64;
 /// the pointer of a `Box`).
 const BOX_POINTER_DEPTH: usize = 4;
 
+/// How the callers of a function list the tags of the pointers in its arguments (`arg_slots`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgLayout {
+    /// As the function's arguments: each argument local is a root of `flat_paths`.
+    Locals,
+    /// A closure body. Its arguments are separate locals, but every caller passes the environment
+    /// and then the other arguments as one tuple (the rust-call ABI of `Fn::call`,
+    /// `FnMut::call_mut` and `FnOnce::call_once`, whether called directly, through `dyn` or
+    /// through a shim), and lists the tags of that tuple's `flat_paths`.
+    Tupled,
+    /// An async closure body, whose callers' layout the checks do not model: only the
+    /// environment's slots are known, and the pointers of the other arguments have none.
+    EnvOnly,
+}
+
 /// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box`, which is
 /// retagged like a mutable reference but only weakly protected.
 #[derive(Debug, Clone, Copy)]
@@ -357,6 +372,8 @@ struct Instrumenter<'a, 'tcx> {
     /// Identifier of the trait method the instrumented function implements, if any, for calls
     /// through `dyn` (0 otherwise).
     own_method: u64,
+    /// How the callers of the instrumented function list its argument tags.
+    arg_layout: ArgLayout,
     /// Ghost local holding the number of tags in use when the function started, if the
     /// function may create tags (it creates references or calls functions).
     frame_count: Option<Local>,
@@ -401,6 +418,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             address_taken,
             own_id: instance_id(instance),
             own_method: implemented_method_id(tcx, instance).unwrap_or(0),
+            arg_layout: arg_layout(tcx, instance),
             frame_count: None,
             protector_tags: vec![],
             dead_after_call: HashSet::new(),
@@ -453,16 +471,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let arg_tag_local = |tags: &HashMap<PathKey, Local>, key: &PathKey| {
             tags.get(key).or_else(|| entry_tags.get(key)).copied()
         };
+        // The slot of each pointer in the arguments, which tag loading and entry retagging both
+        // use: the caller passes the tag of slot `index` if `index < MAX_ARG_TAGS`.
+        let arg_slots = self.arg_slots(body);
+        let caller_tag_slot =
+            |key: &PathKey| arg_slots.get(key).copied().filter(|index| *index < MAX_ARG_TAGS);
         // The pointers in the arguments that are retagged with a protector when the function
         // starts: references and `Box`es, inside aggregates too. Miri retags and protects every
         // one of them, so a retag the checks cannot perform fails as unsupported (in the enum
         // variants the pointer is in): one whose tag the caller does not pass (past
-        // `MAX_ARG_TAGS`), and one in a part of the argument the tracked paths leave out (past
-        // `MAX_PATH_DEPTH` or `MAX_PATHS_PER_LOCAL`). Without its protector, a write through
-        // another pointer while the function runs would go unchecked.
+        // `MAX_ARG_TAGS`, or with no slot in a closure body), and one in a part of the argument
+        // the tracked paths leave out (past `MAX_PATH_DEPTH` or `MAX_PATHS_PER_LOCAL`). Without
+        // its protector, a write through another pointer while the function runs would go
+        // unchecked.
         let mut entry_retags = vec![];
         let mut entry_unsupported: Vec<Guard> = vec![];
-        let mut slot = 0;
         for local in 1..=body.arg_count() {
             let ty = body.locals()[local].ty;
             let mut paths = vec![];
@@ -477,12 +500,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             );
             let tracked: HashSet<Vec<PathElem>> = paths.iter().cloned().collect();
             for path in paths {
-                let index = slot;
-                slot += 1;
                 let Some(kind) = self.retag_kind(ty, &path) else { continue };
-                let tag_local = arg_tag_local(&self.tags, &(local, path.clone()));
-                match (self.path_place(local, ty, &path), tag_local) {
-                    (Some((place, guard)), Some(tag_local)) if index < MAX_ARG_TAGS => {
+                let key = (local, path);
+                let tag_local = arg_tag_local(&self.tags, &key);
+                match (self.path_place(local, ty, &key.1), tag_local) {
+                    (Some((place, guard)), Some(tag_local)) if caller_tag_slot(&key).is_some() => {
                         let protector =
                             body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
                         entry_retags.push((place, guard, kind, tag_local, protector));
@@ -692,17 +714,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Place::from(frame_count),
             );
         }
-        // The pointers inside the arguments, in the order the caller lists them.
-        let mut has_pointer_args = false;
-        let mut slot = 0;
+        // The pointers inside the arguments get the tags of their slots.
+        let has_pointer_args = arg_slots.values().any(|index| *index < MAX_ARG_TAGS);
         for local in 1..=body.arg_count() {
             for path in self.flat_paths(body.locals()[local].ty) {
-                let index = slot;
-                slot += 1;
-                if index >= MAX_ARG_TAGS {
+                let key = (local, path);
+                let Some(index) = caller_tag_slot(&key) else {
                     // The caller passes no tag for it: the pointer has the unknown tag (its tag
                     // local would otherwise hold any value).
-                    if let Some(tag_local) = arg_tag_local(&self.tags, &(local, path)) {
+                    if let Some(tag_local) = arg_tag_local(&self.tags, &key) {
                         self.insert(
                             body,
                             Action::SetTag { tag_local, value: TagValue::Const(UNKNOWN_TAG) },
@@ -711,9 +731,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         );
                     }
                     continue;
-                }
-                has_pointer_args = true;
-                let Some(tag_local) = arg_tag_local(&self.tags, &(local, path)) else { continue };
+                };
+                let Some(tag_local) = arg_tag_local(&self.tags, &key) else { continue };
                 let arg_tag = self.model(KaniModel::AliasingArgTag, vec![]);
                 let args = vec![
                     body.new_uint_operand(self.own_id as u128, UintTy::U64, span),
@@ -1266,6 +1285,37 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             &mut vec![],
         );
         paths
+    }
+
+    /// The slot of each pointer in the arguments of the instrumented function: its index in the
+    /// list of tags its callers pass, which concatenates the `flat_paths` of each argument they
+    /// pass. For a closure body (`ArgLayout::Tupled`) that list holds the environment's paths, then
+    /// those of the tuple of the other arguments. The walk of the tuple spends one level of
+    /// `MAX_PATH_DEPTH` on the tuple, so it can leave out a pointer that the walk of its argument
+    /// local tracks: such a pointer has no slot, and every other pointer has the slot its callers
+    /// fill. A pointer with no slot, or one at `MAX_ARG_TAGS` or past it, gets no tag from the
+    /// caller.
+    fn arg_slots(&self, body: &MutableBody) -> HashMap<PathKey, usize> {
+        let ty = |local: Local| body.locals()[local].ty;
+        let mut slots: Vec<PathKey> = vec![];
+        let own_roots = match self.arg_layout {
+            ArgLayout::Locals => body.arg_count(),
+            ArgLayout::Tupled | ArgLayout::EnvOnly => body.arg_count().min(1),
+        };
+        for local in 1..=own_roots {
+            slots.extend(self.flat_paths(ty(local)).into_iter().map(|path| (local, path)));
+        }
+        if self.arg_layout == ArgLayout::Tupled {
+            let fields: Vec<Ty> = (2..=body.arg_count()).map(ty).collect();
+            for path in self.flat_paths(Ty::new_tuple(&fields)) {
+                // A tuple is not a pointer: every path into it starts with a field.
+                let Some((PathElem::Field(field), rest)) = path.split_first() else {
+                    unreachable!("path {path:?} into the tuple of a closure's arguments")
+                };
+                slots.push((2 + field, rest.to_vec()));
+            }
+        }
+        slots.into_iter().enumerate().map(|(index, key)| (key, index)).collect()
     }
 
     /// The tag of the pointer at `path` inside the value of `operand`.
@@ -3586,6 +3636,22 @@ fn implemented_method_id(tcx: TyCtxt, instance: Instance) -> Option<u64> {
     let method =
         tcx.trait_item_of(def_id).or_else(|| tcx.trait_of_assoc(def_id).map(|_| def_id))?;
     Some(method_id(tcx, method))
+}
+
+/// How the callers of `instance` pass its arguments. rustc builds a closure body with one local
+/// per argument and no `spread_arg` (Kani's codegen asserts the latter), while its callers pass a
+/// tuple. Any other body with the rust-call ABI (a user `extern "rust-call"` function, or the
+/// `ClosureOnceShim`, `FnPtrShim` and vtable shims of the `Fn*` methods) has the tuple as its last
+/// local (`spread_arg`), as its callers pass it.
+fn arg_layout(tcx: TyCtxt, instance: Instance) -> ArgLayout {
+    if !matches!(instance.kind, InstanceKind::Item) {
+        return ArgLayout::Locals;
+    }
+    match rustc_internal::internal(tcx, instance.ty()).kind() {
+        rustc_middle::ty::TyKind::Closure(..) => ArgLayout::Tupled,
+        rustc_middle::ty::TyKind::CoroutineClosure(..) => ArgLayout::EnvOnly,
+        _ => ArgLayout::Locals,
+    }
 }
 
 /// The identifier of the trait method a call through `dyn` calls, if `func` is one.
