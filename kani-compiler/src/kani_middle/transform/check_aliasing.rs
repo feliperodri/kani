@@ -4550,28 +4550,46 @@ pub fn is_instrumented(instance: Instance) -> bool {
 ///
 /// Fails closed: if the closure lies in a function with a contract whose body cannot be read, it
 /// counts as a replacement.
+///
+/// Only the attributes of the enclosing function are read. Contracts attach only to functions, and
+/// rustc stores no attributes in crate metadata for anonymous constants (inline `const` blocks
+/// included), so asking for them panics (`thread_local!` in `std` puts a closure in one).
 fn is_contract_replacement(tcx: TyCtxt, instance: Instance) -> bool {
+    use rustc_hir::def::DefKind;
     use rustc_middle::mir::VarDebugInfoContents as Contents;
     use rustc_middle::ty::TyKind as InternalTyKind;
     let InstanceKind::Item = instance.kind else { return false };
     let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else { return false };
     let closure = rustc_internal::internal(tcx, closure.def_id());
-    // The closures of a function's contract are in its body or in the closures there.
-    let Some(parent) = tcx.opt_parent(closure) else { return false };
-    let mut item = parent;
-    while tcx.is_closure_like(item) {
+    // The contract macros bind the closures of a function's contract to names in its body or in
+    // the closures there. `binder` is the body that binds this closure: its closest ancestor that
+    // is not an anonymous constant (a closure built in an inline `const` block is bound outside it).
+    let Some(mut binder) = tcx.opt_parent(closure) else { return false };
+    while tcx.def_kind(binder) == DefKind::AnonConst {
+        let Some(next) = tcx.opt_parent(binder) else { return false };
+        binder = next;
+    }
+    // The item that could own the contract: the closest ancestor of `binder` that is neither a
+    // closure nor an anonymous constant.
+    let mut item = binder;
+    while matches!(tcx.def_kind(item), DefKind::Closure | DefKind::AnonConst) {
         let Some(next) = tcx.opt_parent(item) else { return false };
         item = next;
+    }
+    // Every other item kind (constants, statics, types, impls, ...) cannot carry a contract. From
+    // here on `binder` is a function or a closure, so its MIR, if available, is `optimized_mir`'s.
+    if !matches!(tcx.def_kind(item), DefKind::Fn | DefKind::AssocFn) {
+        return false;
     }
     let attributes = KaniAttributes::for_item(tcx, item);
     if !attributes.has_contract() {
         return false;
     }
     let Some(contract) = attributes.contract_attributes() else { return true };
-    if !tcx.is_mir_available(parent) {
+    if !tcx.is_mir_available(binder) {
         return true;
     }
-    let mir = tcx.optimized_mir(parent);
+    let mir = tcx.optimized_mir(binder);
     let is_this_closure = |ty: rustc_middle::ty::Ty| match ty.kind() {
         InternalTyKind::Closure(def, _) => *def == closure,
         _ => false,
