@@ -279,6 +279,10 @@ const MAX_PATHS_PER_LOCAL: usize = 16;
 /// many pointers function entry enumerates in each such part to fail in their own enum variants.
 const MAX_RETAG_SEARCH_DEPTH: usize = 32;
 const MAX_CUT_PATHS: usize = 64;
+/// How many levels below a `Box` its pointer is: `Box.0: Unique`, `Unique.0: NonNull`,
+/// `NonNull.0: pattern type`, field 0 of which is the pointer (the path that `retag_kind` takes for
+/// the pointer of a `Box`).
+const BOX_POINTER_DEPTH: usize = 4;
 
 /// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box`, which is
 /// retagged like a mutable reference but only weakly protected.
@@ -1044,6 +1048,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         if is_pointer(ty) {
             out.push(prefix);
             return;
+        }
+        // Only the type of a `Box` says that Miri retags the pointer inside it (`retag_kind`): the
+        // types in between hold a raw pointer, for which `may_hold_retag` is false. A depth bound
+        // that falls inside a `Box` would therefore drop its retag silently, so such a `Box` is cut
+        // as a whole. The walk below still visits its fields, which keeps `out` unchanged.
+        if ty.kind().is_box() && depth < BOX_POINTER_DEPTH {
+            cut.push(prefix.clone());
         }
         let internal = rustc_internal::internal(self.tcx, ty);
         let typing_env = TypingEnv::fully_monomorphized();
