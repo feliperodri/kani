@@ -4,6 +4,10 @@
 //! Two functions with contracts, a contract harness for each and a plain harness. The test's fake
 //! goto-instrument fails on the contract instrumentation (`--dfcc`) of `check_dfcc_fails` only;
 //! with the real tools every harness verifies.
+//!
+//! Kani runs the harnesses of one file from the last one in the file to the first, so
+//! `check_dfcc_fails`, the last one here, runs first and the two other harnesses start after its
+//! failure. Keep it last.
 
 #[kani::requires(x < 200)]
 #[kani::ensures(|r| *r == x + 1)]
@@ -17,12 +21,6 @@ pub fn halve(x: u8) -> u8 {
     x / 2
 }
 
-#[kani::proof_for_contract(dfcc_fails)]
-fn check_dfcc_fails() {
-    let x: u8 = kani::any();
-    dfcc_fails(x);
-}
-
 #[kani::proof_for_contract(halve)]
 fn check_halve() {
     let x: u8 = kani::any();
@@ -33,4 +31,10 @@ fn check_halve() {
 fn check_plain() {
     let x: u8 = kani::any();
     assert!(x / 5 <= 51);
+}
+
+#[kani::proof_for_contract(dfcc_fails)]
+fn check_dfcc_fails() {
+    let x: u8 = kani::any();
+    dfcc_fails(x);
 }

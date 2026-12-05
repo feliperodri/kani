@@ -13,6 +13,10 @@
 # The fake tools in fake-bin/ run the real ones, except for the models that contain the function
 # `fails_in_goto_instrument` (goto-instrument), for the harness `check_marker` (goto-cc), or for
 # the contract instrumentation of the contract harness `check_dfcc_fails` (goto-instrument --dfcc).
+#
+# Kani runs the harnesses of one file from the last one in the file to the first. In both fixtures a
+# verified harness comes before the failing one in the file, so in every sequential run below it
+# starts after the failure; `check_order.py` checks that from the output.
 
 set -eu
 set -o pipefail
@@ -21,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 VALIDATOR="${REPO_DIR}/scripts/validate_json_export.py"
 CHECK_EXPORT="${SCRIPT_DIR}/check_export.py"
+CHECK_ORDER="${SCRIPT_DIR}/check_order.py"
 
 FAKE_REAL_GOTO_INSTRUMENT="$(command -v goto-instrument)"
 FAKE_REAL_GOTO_CC="$(command -v goto-cc)"
@@ -82,6 +87,15 @@ check_export() {
         fail "unexpected harness outcomes in ${export_file}" check.log
 }
 
+# check_order <log> <failed harness> <peer>...: in a sequential run, every peer started after the
+# failed harness and was verified.
+check_order() {
+    local log="$1"
+    shift
+    python3 "${CHECK_ORDER}" "${log}" "$@" > order.log 2>&1 ||
+        fail "no verified harness started after the failed one in ${log}" order.log
+}
+
 MANUAL_PASS=(check_before=SUCCESS check_after=SUCCESS)
 
 # Control: with the real tools, every harness verifies, so the failures below are the fakes'.
@@ -100,6 +114,7 @@ expect_line status.log "Complete - 2 successfully verified harnesses, 1 failures
 expect_count status.log 2 "VERIFICATION:- SUCCESSFUL"
 expect_count status.log 1 "VERIFICATION:- FAILED"
 check_export status.json "${MANUAL_PASS[@]}" "check_marker=CRASHED:6:goto-instrument"
+check_order status.log check_marker check_before
 echo "PASS: a goto-instrument crash is its harness's outcome (CRASHED, status 6) and the run goes on"
 
 # goto-instrument reports that an allocation failed (CBMC's "Out of memory", exit status 6).
@@ -108,6 +123,7 @@ run oom.log nonzero env PATH="${FAKE_PATH}" FAKE_MODE=oom \
 expect_line oom.log "goto-instrument ran out of memory"
 expect_line oom.log "Complete - 2 successfully verified harnesses, 1 failures, 3 total."
 check_export oom.json "${MANUAL_PASS[@]}" check_marker=OUT_OF_MEMORY
+check_order oom.log check_marker check_before
 echo "PASS: a goto-instrument out-of-memory report is its harness's outcome (OUT_OF_MEMORY)"
 
 # The same under --verbose, where the tool's output is shown as it runs.
@@ -116,6 +132,7 @@ run oom-verbose.log nonzero env PATH="${FAKE_PATH}" FAKE_MODE=oom \
 expect_line oom-verbose.log "Out of memory"
 expect_line oom-verbose.log "goto-instrument ran out of memory"
 check_export oom-verbose.json "${MANUAL_PASS[@]}" check_marker=OUT_OF_MEMORY
+check_order oom-verbose.log check_marker check_before
 echo "PASS: the out-of-memory report is seen under --verbose"
 
 # goto-instrument is killed by SIGKILL (like by the kernel's OOM killer), under --quiet.
@@ -157,13 +174,15 @@ expect_line goto-cc.log "fake goto-cc: failing on purpose"
 expect_line goto-cc.log "goto-cc failed with status 1"
 expect_line goto-cc.log "Complete - 2 successfully verified harnesses, 1 failures, 3 total."
 check_export goto-cc.json "${MANUAL_PASS[@]}" "check_marker=CRASHED:1:goto-cc"
+check_order goto-cc.log check_marker check_before
 echo "PASS: a goto-cc failure is its harness's outcome (CRASHED, status 1)"
 
 # The contract instrumentation (goto-instrument --dfcc) of the contract harness check_dfcc_fails
 # fails, with and without the aliasing checks (with them, DFCC runs out of memory on contract
 # harnesses of core), in each of the three ways: a crash (exit status 6), an out-of-memory report,
 # and SIGKILL. The failure is that harness's outcome, CBMC never runs on its model, and the other
-# contract harness and the plain harness are verified and exported.
+# contract harness and the plain harness, which both start after the failure, are verified and
+# exported.
 CONTRACT_PASS=(check_halve=SUCCESS check_plain=SUCCESS)
 for arm in default aliasing; do
     flags=(-Z function-contracts)
@@ -187,6 +206,7 @@ for arm in default aliasing; do
         expect_line "${log}" "Verification failed for - check_dfcc_fails"
         expect_line "${log}" "Complete - 2 successfully verified harnesses, 1 failures, 3 total."
         check_export "dfcc-${arm}-${mode}.json" "${CONTRACT_PASS[@]}" "check_dfcc_fails=${outcome}"
+        check_order "${log}" check_dfcc_fails check_halve check_plain
         [[ -f induced.log ]] && [[ "$(wc -l < induced.log)" -eq 1 ]] ||
             fail "expected exactly one induced --dfcc failure" "${log}"
         [[ -f cbmc-calls.log ]] && [[ "$(wc -l < cbmc-calls.log)" -eq 2 ]] ||
