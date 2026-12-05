@@ -58,20 +58,22 @@ use crate::kani_middle::transform::rustc_intrinsics::is_panic_function;
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
-use rustc_public::CrateDef;
 use rustc_public::abi::{FieldsShape, Scalar, TagEncoding, VariantsShape};
+use rustc_public::mir::alloc::{AllocId, GlobalAlloc};
 use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
 use rustc_public::mir::{
     AggregateKind, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
     NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
-    StatementKind, TerminatorKind, VarDebugInfoContents,
+    Statement, StatementKind, TerminatorKind, VarDebugInfoContents,
 };
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
-    AdtKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
+    AdtKind, Allocation, ConstantKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst,
+    RigidTy, Span, Ty, TyKind, UintTy,
 };
+use rustc_public::{CrateDef, CrateDefType};
 use rustc_public_bridge::IndexedVal;
 use rustc_span::Symbol;
 use std::collections::hash_map::DefaultHasher;
@@ -141,13 +143,21 @@ const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this func
     reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
     inside a slice or trait object passed by value, for them to track its tag, so they cannot \
     protect it while the function runs";
+/// The result of the check where an iteration of a loop with a contract ends (`LoopLatch`).
+const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
+    iteration changed the permission of a reference or pointer that the state at the loop head \
+    assumed only the loop's own accesses reach";
+/// An edge back to the head of a loop with a contract that skips the check where iterations end.
+const MSG_LOOP_BACK_EDGE: &str = "Kani's aliasing checks cannot check this loop with a contract: \
+    an iteration can return to the loop head without the check where iterations end";
 const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a pointer with only \
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
 
 /// A loop with a contract: its head block, the local holding the entry snapshot of the monitor,
-/// the tag locals to reset at the head, and the blocks of the loop.
-type LoopInfo = (usize, Local, Vec<(Local, TagValue)>, HashSet<usize>);
+/// the local holding the roots and the writers' ancestors the head used, the tag locals to reset
+/// at the head, and the blocks of the loop.
+type LoopInfo = (usize, Local, Local, Vec<(Local, TagValue)>, HashSet<usize>);
 
 /// Top-level pass for the aliasing checks.
 #[derive(Debug, Clone)]
@@ -383,11 +393,26 @@ enum Action {
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
     LoopEntry { snapshot: Local },
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
-    /// reach from `snapshot` (see `aliasing_loop_head`).
-    LoopHead { snapshot: Local },
+    /// reach from `snapshot` (see `aliasing_loop_head`). The roots, the writers' ancestors and
+    /// the tags writes may be local to that it used go to `common`, a triple.
+    LoopHead { snapshot: Local, common: Local },
+    /// An iteration of a loop with a contract ends: check that the roots in `common` kept their
+    /// permissions in `snapshot`, that the writers' ancestors valid there still are, and that
+    /// the tags no write is local to that were Reserved there are Reserved or Disabled, which
+    /// the state at the head assumes (`aliasing_loop_latch`).
+    LoopLatch { snapshot: Local, common: Local },
     /// The roots of a loop, for `LoopHead`: the tags it accesses memory through descendants of,
-    /// which it does not change, and the locals it accesses directly. `all` if they are unknown.
-    LoopRoots { all: bool, tags: Vec<TagValue>, objects: Vec<Place> },
+    /// which it does not change, the locals it accesses directly, and the global allocations
+    /// (statics, constants) that the functions it runs access directly, given by constant
+    /// pointers to them; each with whether the loop may write through it (`globals_write` for
+    /// all globals). `all` if they are unknown.
+    LoopRoots {
+        all: bool,
+        tags: Vec<(TagValue, bool)>,
+        objects: Vec<(Place, bool)>,
+        globals: Vec<MirConst>,
+        globals_write: bool,
+    },
     /// A pointer tagged with the exposed tag is created.
     NoteExposed,
     /// Record the argument tags of a direct call.
@@ -686,7 +711,30 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // pointers that the loop writes unknown: CBMC havocs them with the loop's write
                 // set, and a havocked tag could be the tag of any other reference.
                 let snapshot = self.new_snapshot(body);
+                let u64_ty = Ty::unsigned_ty(UintTy::U64);
+                let common =
+                    body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
                 let in_loop = strongly_connected(&blocks, *head);
+                // The head assumes what the check at this latch establishes, so every iteration
+                // must end here. The loop contract transformation redirects the loop's jumps and
+                // switches to the head here; any other back edge to the head (from a block that
+                // only the head leads to, such as a call or a drop that returns to it) fails as
+                // unsupported. The edges from blocks the entry reaches without the head enter
+                // the loop (an outer loop's blocks, which `in_loop` also has, enter an inner one).
+                let outside = reachable_avoiding(&blocks, *head);
+                for (pred, block) in blocks.iter().enumerate() {
+                    if pred != bb
+                        && in_loop.contains(&pred)
+                        && !outside.contains(&pred)
+                        && block.terminator.successors().contains(head)
+                    {
+                        work.push((
+                            SourceInstruction::Terminator { bb: pred },
+                            vec![Action::Unsupported { msg: MSG_LOOP_BACK_EDGE.to_string() }],
+                            vec![],
+                        ));
+                    }
+                }
                 let written: HashSet<Local> = in_loop
                     .iter()
                     .flat_map(|b| {
@@ -724,25 +772,33 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 entry_snapshots.extend(entries.drain(..).map(|pred| (pred, snapshot)));
                 before.clear();
                 after.clear();
-                loops.push((*head, snapshot, resets, in_loop));
+                // Where the iteration ends, before the invariant is evaluated: the roots that the
+                // head assumed only see the loop's own accesses must have kept their permissions.
+                before.push(Action::LoopLatch { snapshot, common });
+                loops.push((*head, snapshot, common, resets, in_loop));
             }
             if !before.is_empty() || !after.is_empty() {
                 work.push((SourceInstruction::Terminator { bb }, before, after));
             }
         }
         // The roots of each loop are known once the instrumentation of all its blocks is.
-        for (head, snapshot, resets, in_loop) in loops {
+        for (head, snapshot, common, resets, in_loop) in loops {
+            let mut callees = Reach::default();
+            for bb in &in_loop {
+                callees.merge(self.callee_reach(body, &blocks[*bb]));
+            }
             let roots = loop_roots(
                 work.iter()
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
                     .map(|(source, before, after)| (source, before, after)),
+                callees,
             );
             heads.push((
                 head,
                 vec![
                     Action::ForgetAll,
                     roots,
-                    Action::LoopHead { snapshot },
+                    Action::LoopHead { snapshot, common },
                     Action::SetTags { assignments: resets },
                 ],
             ));
@@ -1847,6 +1903,35 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// What the terminator of `block` may access, beyond what the instrumentation of this body
+    /// lists among its accesses, before it returns: for a call or a drop (whose glue may run a
+    /// `Drop` impl), whether or not it is passed pointers, the memory its callee may reach
+    /// without its arguments (`callee_reach`). Calls of intrinsics, whose accesses are
+    /// instrumented at the call, and of the function that registers a loop contract (it
+    /// evaluates the invariant, a specification) reach nothing.
+    fn callee_reach(&self, body: &MutableBody, block: &rustc_public::mir::BasicBlock) -> Reach {
+        match &block.terminator.kind {
+            TerminatorKind::Drop { place, .. } => {
+                let ty = place.ty(body.locals()).unwrap();
+                callee_reach(Instance::resolve_drop_in_place(ty))
+            }
+            TerminatorKind::Call { func, .. } => {
+                if self.is_loop_contract_register(body, func) {
+                    return Reach::default();
+                }
+                let Some((def, args)) = fn_def(body, func) else { return Reach::everything() };
+                if def.as_intrinsic().is_some() {
+                    return Reach::default();
+                }
+                let Ok(instance) = Instance::resolve(def, &args) else {
+                    return Reach::everything();
+                };
+                callee_reach(instance)
+            }
+            _ => Reach::default(),
+        }
+    }
+
     /// Whether `func` is the function that a loop head calls to register the loop's contract.
     fn is_loop_contract_register(&self, body: &MutableBody, func: &Operand) -> bool {
         fn_def(body, func).is_some_and(|(def, _)| {
@@ -2867,7 +2952,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
             }
-            Action::LoopRoots { all, tags, objects } => {
+            Action::LoopRoots { all, tags, mut objects, globals, globals_write } => {
                 let roots = self.model(KaniModel::AliasingLoopRoots, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(
@@ -2882,13 +2967,40 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
                 let root_tag = self.model(KaniModel::AliasingLoopRootTag, vec![]);
-                for tag in tags {
-                    let args = vec![self.tag_operand(body, tag, source, position)];
+                for (tag, is_write) in tags {
+                    let args = vec![
+                        self.tag_operand(body, tag, source, position),
+                        Operand::Constant(ConstOperand {
+                            span,
+                            user_ty: None,
+                            const_: MirConst::from_bool(is_write),
+                        }),
+                    ];
                     let ret = unit_place(body, span);
                     body.insert_call(&root_tag, source, position, args, ret);
                 }
+                // A global allocation that a callee accesses directly is an object accessed through
+                // its root tag: the place that a constant pointer to it points to.
+                for constant in globals {
+                    let ptr = body.insert_assignment(
+                        Rvalue::Use(
+                            Operand::Constant(ConstOperand {
+                                span,
+                                user_ty: None,
+                                const_: constant,
+                            }),
+                            rustc_public::mir::WithRetag::No,
+                        ),
+                        source,
+                        position,
+                    );
+                    objects.push((
+                        Place { local: ptr, projection: vec![ProjectionElem::Deref] },
+                        globals_write,
+                    ));
+                }
                 let root_object = self.model(KaniModel::AliasingLoopRootObject, vec![]);
-                for place in objects {
+                for (place, is_write) in objects {
                     let ty = place.ty(body.locals()).unwrap();
                     let size = ty.layout().map_or(0, |layout| layout.shape().size.bytes());
                     let raw = body.insert_assignment(
@@ -2910,20 +3022,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             user_ty: None,
                             const_: MirConst::try_from_uint(size as u128, UintTy::Usize).unwrap(),
                         }),
+                        Operand::Constant(ConstOperand {
+                            span,
+                            user_ty: None,
+                            const_: MirConst::from_bool(is_write),
+                        }),
                     ];
                     let ret = unit_place(body, span);
                     body.insert_call(&root_object, source, position, args, ret);
                 }
             }
-            Action::LoopEntry { snapshot } | Action::LoopHead { snapshot } => {
-                let (model, kind) = if matches!(action, Action::LoopEntry { .. }) {
-                    (KaniModel::AliasingLoopEntry, RawPtrKind::Mut)
-                } else {
-                    (KaniModel::AliasingLoopHead, RawPtrKind::Const)
-                };
-                let model = self.model(model, vec![]);
+            Action::LoopEntry { snapshot } => {
+                let model = self.model(KaniModel::AliasingLoopEntry, vec![]);
                 let ptr = body.insert_assignment(
-                    Rvalue::AddressOf(kind, Place::from(snapshot)),
+                    Rvalue::AddressOf(RawPtrKind::Mut, Place::from(snapshot)),
                     source,
                     position,
                 );
@@ -2934,6 +3046,54 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     position,
                     vec![Operand::Move(Place::from(ptr))],
                     ret,
+                );
+            }
+            Action::LoopHead { snapshot, common } => {
+                let model = self.model(KaniModel::AliasingLoopHead, vec![]);
+                let ptr = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
+                    source,
+                    position,
+                );
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(ptr))],
+                    Place::from(common),
+                );
+            }
+            Action::LoopLatch { snapshot, common } => {
+                let model = self.model(KaniModel::AliasingLoopLatch, vec![]);
+                let ptr = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
+                    source,
+                    position,
+                );
+                let ok = body.new_local(Ty::bool_ty(), span, Mutability::Mut);
+                let u64_ty = Ty::unsigned_ty(UintTy::U64);
+                let field = |index| Place {
+                    local: common,
+                    projection: vec![ProjectionElem::Field(index, u64_ty)],
+                };
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![
+                        Operand::Move(Place::from(ptr)),
+                        Operand::Copy(field(0)),
+                        Operand::Copy(field(1)),
+                        Operand::Copy(field(2)),
+                    ],
+                    Place::from(ok),
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(ok),
+                    MSG_LOOP_ROOTS,
                 );
             }
             Action::EndProtector { tag_local } => {
@@ -3549,9 +3709,18 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// tag that an access, a reborrow or a call of the loop uses is resolved through the tags that the
 /// loop defines (by reborrows, copies and calls) to tags that the loop does not change, or to the
 /// locals it accesses directly. A tag loaded from memory or created from an integer has no known
-/// root; a call may also access statics directly, through their root tag.
+/// root. A function that the loop runs (`callees`, see `Instrumenter::callee_reach`) may also
+/// access global allocations directly, through their root tags, whether or not it is passed
+/// pointers: each one it names is then a root object, and the root tag is a root if it may reach
+/// mutable memory it does not name. Each root is a write root if the loop may write through it:
+/// a write, a deallocation, a call or a drop (whose callee may write through what it is passed)
+/// through one of its descendants, or, for the root objects of globals and the root tag of
+/// callees, a callee that may write memory (`Reach::writes`). Reborrows and the other accesses
+/// only read. The write roots also give the tags that a write of the loop may be local to (see
+/// `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where each iteration ends.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
+    callees: Reach,
 ) -> Action {
     enum Def {
         Tag(TagValue, Option<Place>),
@@ -3559,8 +3728,12 @@ fn loop_roots<'w>(
     }
     let instructions: Vec<_> = instructions.collect();
     let mut defs: HashMap<Local, Vec<Def>> = HashMap::new();
-    let mut uses: Vec<(TagValue, Option<Place>)> = vec![];
-    let mut calls = false;
+    // Each use: the tag, the place accessed through it (if any), and whether it may write.
+    let mut uses: Vec<(TagValue, Option<Place>, bool)> = vec![];
+    let mut calls = callees.all;
+    // Whether the loop may write through a pointer that a call returned, which may come from a
+    // global the callee accessed through the root tag.
+    let mut calls_write = false;
     for (_, before, after) in &instructions {
         let actions: Vec<&Action> = before.iter().chain(after.iter()).collect();
         let call_tags: Vec<TagValue> = actions
@@ -3573,26 +3746,30 @@ fn loop_roots<'w>(
             .collect();
         for action in actions {
             match action {
-                Action::Access { place, tag, .. }
-                | Action::AccessBytes { place, tag, .. }
-                | Action::ReadOutsideCells { place, tag, .. } => {
-                    uses.push((tag.clone(), Some(place.clone())));
+                Action::Access { place, tag, is_write, .. }
+                | Action::AccessBytes { place, tag, is_write, .. } => {
+                    uses.push((tag.clone(), Some(place.clone()), *is_write));
                 }
-                Action::AccessCount { tag, .. }
-                | Action::AccessStrlen { tag, .. }
-                | Action::Dealloc { tag, .. } => uses.push((tag.clone(), None)),
+                Action::ReadOutsideCells { place, tag, .. } => {
+                    uses.push((tag.clone(), Some(place.clone()), false));
+                }
+                Action::AccessCount { tag, is_write, .. } => {
+                    uses.push((tag.clone(), None, *is_write));
+                }
+                Action::AccessStrlen { tag, .. } => uses.push((tag.clone(), None, false)),
+                Action::Dealloc { tag, .. } => uses.push((tag.clone(), None, true)),
                 Action::NewBorrow { tag_local, place, parent, .. } => {
-                    uses.push((parent.clone(), Some(place.clone())));
+                    uses.push((parent.clone(), Some(place.clone()), false));
                     defs.entry(*tag_local)
                         .or_default()
                         .push(Def::Tag(parent.clone(), Some(place.clone())));
                 }
                 Action::DropRetag { place, parent, .. } => {
-                    uses.push((parent.clone(), Some(place.clone())));
+                    uses.push((parent.clone(), Some(place.clone()), true));
                 }
                 Action::PushCall { tags, .. } => {
                     calls = true;
-                    uses.extend(tags.iter().map(|tag| (tag.clone(), None)));
+                    uses.extend(tags.iter().map(|tag| (tag.clone(), None, true)));
                 }
                 Action::SetTag { tag_local, value } => {
                     defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), None));
@@ -3611,12 +3788,14 @@ fn loop_roots<'w>(
             }
         }
     }
-    let mut tags: Vec<TagValue> = vec![];
-    let mut objects: Vec<Place> = vec![];
+    let mut tags: Vec<(TagValue, bool)> = vec![];
+    let mut objects: Vec<(Place, bool)> = vec![];
     let mut all = false;
-    let mut seen: HashSet<Local> = HashSet::new();
+    // The tag locals resolved, by whether the use was a write: a tag first reached by a read is
+    // resolved again when reached by a write.
+    let mut seen: HashSet<(Local, bool)> = HashSet::new();
     let mut work = uses;
-    while let Some((tag, place)) = work.pop() {
+    while let Some((tag, place, is_write)) = work.pop() {
         match tag {
             TagValue::Const(UNKNOWN_TAG) => {}
             TagValue::Const(ROOT_TAG) => match place {
@@ -3625,27 +3804,32 @@ fn loop_roots<'w>(
                     if !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref)) =>
                 {
                     let object = Place::from(place.local);
-                    if !objects.contains(&object) {
-                        objects.push(object);
+                    match objects.iter_mut().find(|(known, _)| *known == object) {
+                        Some((_, write)) => *write |= is_write,
+                        None => objects.push((object, is_write)),
                     }
                 }
                 _ => all = true,
             },
             TagValue::Const(_) | TagValue::Load(_) => all = true,
             TagValue::Local(local) => match defs.get(&local) {
-                None => {
-                    if !tags.contains(&TagValue::Local(local)) {
-                        tags.push(TagValue::Local(local));
-                    }
-                }
+                None => match tags.iter_mut().find(|(known, _)| *known == TagValue::Local(local)) {
+                    Some((_, write)) => *write |= is_write,
+                    None => tags.push((TagValue::Local(local), is_write)),
+                },
                 Some(local_defs) => {
-                    if seen.insert(local) {
+                    if seen.insert((local, is_write)) {
                         for def in local_defs {
                             match def {
-                                Def::Tag(value, place) => work.push((value.clone(), place.clone())),
+                                Def::Tag(value, place) => {
+                                    work.push((value.clone(), place.clone(), is_write))
+                                }
                                 Def::Call(call_tags) => {
                                     calls = true;
-                                    work.extend(call_tags.iter().map(|tag| (tag.clone(), None)));
+                                    calls_write |= is_write;
+                                    work.extend(
+                                        call_tags.iter().map(|tag| (tag.clone(), None, is_write)),
+                                    );
                                 }
                             }
                         }
@@ -3654,11 +3838,345 @@ fn loop_roots<'w>(
             },
         }
     }
+    let globals_write = callees.all || callees.writes;
     if calls {
         // A callee may access a static directly.
-        tags.push(TagValue::Const(ROOT_TAG));
+        tags.push((TagValue::Const(ROOT_TAG), globals_write || calls_write));
     }
-    Action::LoopRoots { all, tags, objects }
+    let globals = callees.globals.into_iter().map(|(_, constant)| constant).collect();
+    Action::LoopRoots { all, tags, objects, globals, globals_write }
+}
+
+/// The intrinsics that are passed pointers but write no memory: they compute with pointers or
+/// read through them (`Reach::writes`).
+const NON_WRITING_INTRINSICS: &[&str] = &[
+    "aggregate_raw_ptr",
+    "align_of_val",
+    "arith_offset",
+    "assume",
+    "atomic_load",
+    "black_box",
+    "compare_bytes",
+    "discriminant_value",
+    "offset",
+    "ptr_guaranteed_cmp",
+    "ptr_mask",
+    "ptr_metadata",
+    "ptr_offset_from",
+    "ptr_offset_from_unsigned",
+    "raw_eq",
+    "read_via_copy",
+    "size_of_val",
+    "transmute",
+    "transmute_unchecked",
+    "unaligned_volatile_load",
+    "volatile_load",
+];
+
+/// The most bodies `callee_reach` reads before it gives up (and answers `Reach::everything`).
+const MAX_SCANNED_BODIES: usize = 256;
+
+/// What the functions that a loop runs may access beyond their arguments, before they return
+/// (`callee_reach`).
+#[derive(Default)]
+struct Reach {
+    /// Mutable memory that the checks cannot name: through a static that may hold pointers, a
+    /// thread-local, a pointer created from an integer, or a function they cannot resolve. The
+    /// root tag is then a root of the loop.
+    all: bool,
+    /// The global allocations (statics, constants) that they access directly, each with a
+    /// constant pointer to its start (from a callee's body). Each is then a root object of the
+    /// loop.
+    globals: Vec<(AllocId, MirConst)>,
+    /// Whether they may write memory other than their own locals: they write through a
+    /// pointer, call an intrinsic that is passed pointers, or run what the scan cannot read
+    /// (`all`). Otherwise their accesses through the root tag only read, which disables no
+    /// tag, so the global allocations and the root tag are not write roots of the loop.
+    writes: bool,
+}
+
+impl Reach {
+    fn everything() -> Reach {
+        Reach { all: true, globals: vec![], writes: true }
+    }
+
+    fn merge(&mut self, other: Reach) {
+        self.all |= other.all;
+        self.writes |= other.writes;
+        for (id, constant) in other.globals {
+            if !self.globals.iter().any(|(known, _)| *known == id) {
+                self.globals.push((id, constant));
+            }
+        }
+    }
+}
+
+/// What running `start` may access that its arguments do not reach, before it returns: the
+/// global allocations it names, and whether it may reach mutable memory it does not name
+/// (`Reach`). It reads the blocks of `start`'s body from which the body can return, and the
+/// bodies of the functions those blocks call or drop, as rustc gives them, up to
+/// `MAX_SCANNED_BODIES`, and answers `everything` beyond. A path that never returns (a panic)
+/// ends the execution before the loop runs again, so what it accesses does not matter for the
+/// loop's roots. Constants that only point to immutable memory (string literals, promoted
+/// constants, functions, vtables) and that it does not name lead to nothing a later access
+/// depends on. It chooses the roots of loops with contracts (`loop_roots`), which
+/// `aliasing_loop_latch` checks where each iteration ends: a wrong answer (a stub, say) makes a
+/// loop inconclusive, never verified.
+fn callee_reach(start: Instance) -> Reach {
+    struct Scan {
+        reach: Reach,
+    }
+    impl MirVisitor for Scan {
+        fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
+            match constant.kind() {
+                ConstantKind::Allocated(alloc) => {
+                    if alloc.provenance.ptrs.is_empty() {
+                        return;
+                    }
+                    match global_object(constant, alloc) {
+                        Some((id, leads_to_mutable)) => {
+                            self.reach.merge(Reach {
+                                all: leads_to_mutable,
+                                globals: vec![(id, constant.clone())],
+                                writes: leads_to_mutable,
+                            });
+                        }
+                        None => self.reach.all |= !points_to_immutable(alloc),
+                    }
+                }
+                ConstantKind::ZeroSized | ConstantKind::Ty(_) => {}
+                ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => self.reach.all = true,
+            }
+        }
+        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+            if matches!(
+                rvalue,
+                Rvalue::ThreadLocalRef(_)
+                    | Rvalue::Cast(CastKind::PointerWithExposedProvenance, _, _)
+            ) {
+                self.reach.all = true;
+            }
+            self.super_rvalue(rvalue, location);
+        }
+        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+            // A write through a pointer, which may point to a global allocation. Writes to the
+            // callee's own locals (no dereference) cannot.
+            let written = match &stmt.kind {
+                StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => {
+                    Some(place)
+                }
+                _ => None,
+            };
+            if written.is_some_and(|place| {
+                place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref))
+            }) || matches!(
+                stmt.kind,
+                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_))
+            ) {
+                self.reach.writes = true;
+            }
+            self.super_statement(stmt, location);
+        }
+    }
+    let mut scan = Scan { reach: Reach::default() };
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let mut work = vec![start];
+    while let Some(instance) = work.pop() {
+        if !seen.insert(instance) {
+            continue;
+        }
+        if seen.len() > MAX_SCANNED_BODIES {
+            return Reach::everything();
+        }
+        // Kani's hooks and intrinsics are implemented by Kani (their accesses, if any, are
+        // instrumented at the call); its models are ordinary code, and `kani::any` runs
+        // `Arbitrary` impls.
+        match KaniFunction::try_from(instance) {
+            Ok(KaniFunction::Hook(_)) => continue,
+            Ok(KaniFunction::Intrinsic(intrinsic))
+                if intrinsic != KaniIntrinsic::AutomaticHarness =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        if instance.is_foreign_item() {
+            // The allocator, which the checks model (`__rust_alloc` and friends).
+            if instance.name().starts_with("alloc::alloc::__rust_") {
+                continue;
+            }
+            return Reach::everything();
+        }
+        if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) {
+            return Reach::everything();
+        }
+        let Some(body) = instance.body() else { return Reach::everything() };
+        let returns = returning_blocks(&body);
+        for (bb, block) in body.blocks.iter().enumerate() {
+            if !returns[bb] {
+                continue;
+            }
+            scan.visit_basic_block(block);
+            match &block.terminator.kind {
+                TerminatorKind::Call { func, args: call_args, destination, .. } => {
+                    // A call that returns its value through a pointer writes it.
+                    if destination.projection.iter().any(|e| matches!(e, ProjectionElem::Deref)) {
+                        scan.reach.writes = true;
+                    }
+                    let passes_pointers = call_args.iter().any(|arg| {
+                        arg.ty(body.locals()).map_or(true, |ty| !holds_no_pointers(ty, 0))
+                    });
+                    let Some(RigidTy::FnDef(def, args)) =
+                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                    else {
+                        return Reach::everything();
+                    };
+                    // Intrinsics are generated by the backend, and their accesses instrumented at
+                    // the call. One that is passed a pointer may write through it, unless it
+                    // only reads or computes with pointers.
+                    if let Some(intrinsic) = def.as_intrinsic() {
+                        if passes_pointers
+                            && !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                        {
+                            scan.reach.writes = true;
+                        }
+                        continue;
+                    }
+                    let Ok(callee) = Instance::resolve(def, &args) else {
+                        return Reach::everything();
+                    };
+                    // Kani's intrinsics are not scanned (see above): those that write through
+                    // their pointer arguments (`kani::internal::write_any` and friends) write.
+                    if passes_pointers
+                        && matches!(
+                            KaniFunction::try_from(callee),
+                            Ok(KaniFunction::Intrinsic(intrinsic)) if !matches!(
+                                intrinsic,
+                                KaniIntrinsic::CheckedAlignOf
+                                    | KaniIntrinsic::CheckedSizeOf
+                                    | KaniIntrinsic::IsInitialized
+                                    | KaniIntrinsic::ValidValue
+                            )
+                        )
+                    {
+                        scan.reach.writes = true;
+                    }
+                    work.push(callee);
+                }
+                TerminatorKind::Drop { place, .. } => {
+                    let Ok(ty) = place.ty(body.locals()) else { return Reach::everything() };
+                    work.push(Instance::resolve_drop_in_place(ty));
+                }
+                TerminatorKind::InlineAsm { .. } => return Reach::everything(),
+                _ => {}
+            }
+        }
+        if scan.reach.all {
+            return Reach::everything();
+        }
+    }
+    scan.reach
+}
+
+/// The blocks of `body` from which it can return.
+fn returning_blocks(body: &Body) -> Vec<bool> {
+    let mut predecessors = vec![Vec::new(); body.blocks.len()];
+    let mut returns = vec![false; body.blocks.len()];
+    let mut stack = vec![];
+    for (bb, block) in body.blocks.iter().enumerate() {
+        for succ in block.terminator.successors() {
+            predecessors[succ].push(bb);
+        }
+        if matches!(block.terminator.kind, TerminatorKind::Return) {
+            returns[bb] = true;
+            stack.push(bb);
+        }
+    }
+    while let Some(bb) = stack.pop() {
+        for pred in &predecessors[bb] {
+            if !returns[*pred] {
+                returns[*pred] = true;
+                stack.push(*pred);
+            }
+        }
+    }
+    returns
+}
+
+/// The global allocation that `constant`, a thin pointer of value `alloc`, points to the start
+/// of, if its pointee is the whole allocation: a static, or immutable memory. With it, whether
+/// what the allocation holds may lead to mutable memory (a static that holds pointers, memory
+/// that points to mutable memory).
+fn global_object(constant: &MirConst, alloc: &Allocation) -> Option<(AllocId, bool)> {
+    let pointee = match constant.ty().kind().rigid()? {
+        RigidTy::Ref(_, pointee, _) | RigidTy::RawPtr(pointee, _) => *pointee,
+        _ => return None,
+    };
+    let [(0, prov)] = alloc.provenance.ptrs.as_slice() else { return None };
+    if alloc.read_uint().ok()? != 0 {
+        return None;
+    }
+    match GlobalAlloc::from(prov.0) {
+        GlobalAlloc::Static(def) => {
+            (def.ty() == pointee).then(|| (prov.0, !holds_no_pointers(pointee, 0)))
+        }
+        GlobalAlloc::Memory(inner) => {
+            let size = pointee.layout().ok()?.shape().size.bytes();
+            (inner.mutability == Mutability::Not && size == inner.bytes.len())
+                .then(|| (prov.0, !points_to_immutable(&inner)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether values of `ty` hold no pointers: scalars other than pointers, and arrays, tuples and
+/// ADTs of them (`UnsafeCell` included).
+fn holds_no_pointers(ty: Ty, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match ty.kind().rigid() {
+        Some(
+            RigidTy::Bool
+            | RigidTy::Char
+            | RigidTy::Int(_)
+            | RigidTy::Uint(_)
+            | RigidTy::Float(_)
+            | RigidTy::Never,
+        ) => true,
+        Some(RigidTy::Array(elem, _)) => holds_no_pointers(*elem, depth + 1),
+        Some(RigidTy::Tuple(elems)) => elems.iter().all(|elem| holds_no_pointers(*elem, depth + 1)),
+        Some(RigidTy::Adt(def, args)) => def.variants_iter().all(|variant| {
+            variant
+                .fields()
+                .iter()
+                .all(|field| holds_no_pointers(field.ty_with_args(args), depth + 1))
+        }),
+        _ => false,
+    }
+}
+
+/// Whether every allocation that `alloc` points to, directly or through the allocations it
+/// points to, is immutable: functions, vtables, type ids and immutable memory.
+fn points_to_immutable(alloc: &Allocation) -> bool {
+    let mut work: Vec<AllocId> = alloc.provenance.ptrs.iter().map(|(_, prov)| prov.0).collect();
+    let mut seen: HashSet<AllocId> = HashSet::new();
+    while let Some(id) = work.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if seen.len() > MAX_SCANNED_BODIES {
+            return false;
+        }
+        match GlobalAlloc::from(id) {
+            GlobalAlloc::Function(_) | GlobalAlloc::VTable(..) | GlobalAlloc::TypeId { .. } => {}
+            GlobalAlloc::Memory(inner) if inner.mutability == Mutability::Not => {
+                work.extend(inner.provenance.ptrs.iter().map(|(_, prov)| prov.0));
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The blocks of the loop through `head`: the blocks reachable from it that reach it back.
@@ -3682,6 +4200,19 @@ fn strongly_connected(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> 
     let forward = reach(&|bb| blocks[bb].terminator.successors());
     let backward = reach(&|bb| predecessors[bb].clone());
     forward.intersection(&backward).copied().collect()
+}
+
+/// The blocks that the entry block reaches without going through `head`: a block outside this
+/// set that `head` reaches is dominated by it.
+fn reachable_avoiding(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![0];
+    while let Some(bb) = stack.pop() {
+        if bb != head && seen.insert(bb) {
+            stack.extend(blocks[bb].terminator.successors());
+        }
+    }
+    seen
 }
 
 /// For each loop with a contract in `body`, by the instance of the function its latch calls to
