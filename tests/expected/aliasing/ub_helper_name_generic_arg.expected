@@ -1,0 +1,5 @@
+ - Status: FAILURE\
+ - Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ in function read_after_parent_write::<ordinary::kani::aliasing::Marker>
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
+VERIFICATION:- FAILED

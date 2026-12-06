@@ -1,0 +1,5 @@
+ - Status: FAILURE\
+ - Description: "Check that *p is assignable"\
+ in function ordinary::kani::aliasing::write
+Failed Checks: Check that *p is assignable
+VERIFICATION:- FAILED
