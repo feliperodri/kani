@@ -4748,11 +4748,73 @@ pub fn goto_function_name(instance: Instance, aliasing_checks: bool) -> String {
     }
 }
 
-/// Whether `instance` belongs to the module that `kani_core::kani_aliasing!` generates in the Kani
-/// library (`kani::aliasing`), or in `core` when verifying the standard library.
+/// Whether `instance` is a function of the aliasing model (its helpers and the monitor), which the
+/// checks do not instrument. The model is identified by its definition, never by a name an
+/// ordinary crate can also use: `instance` must be a function item defined directly in the module
+/// that `kani_core::kani_aliasing!` generates (`is_aliasing_model_module`). Everything else is
+/// instrumented: a user module that is also named `kani::aliasing` (it used to be skipped, a false
+/// VERIFIED), a shim, or another function whose generic arguments name the model's types.
 pub fn is_aliasing_model(instance: Instance) -> bool {
-    let name = instance.name();
-    name.starts_with("kani::aliasing::") || name.contains("::kani::aliasing::")
+    use rustc_hir::def::DefKind;
+    if !matches!(instance.kind, InstanceKind::Item) {
+        return false;
+    }
+    // Some callers (the naming of goto functions in codegen) have no `TyCtxt` at hand; Kani's
+    // passes and codegen run inside rustc's global context, so `tls::with` has one.
+    rustc_middle::ty::tls::with(|tcx| {
+        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+        tcx.def_kind(def_id) == DefKind::Fn
+            && tcx.opt_parent(def_id).is_some_and(|module| is_aliasing_model_module(tcx, module))
+    })
+}
+
+thread_local! {
+    /// `is_aliasing_model_module`'s answers, by the module's `DefPathHash` (a definition's identity
+    /// across sessions): codegen asks at every call of a model function.
+    static MODEL_MODULES: std::cell::RefCell<HashMap<rustc_span::def_id::DefPathHash, bool>> =
+        Default::default();
+}
+
+/// Whether `module` is the module that `kani_core::kani_aliasing!` generates: `aliasing` at the
+/// root of the Kani library (crate `kani`, `kani_lib!(kani)`), or `kani::aliasing` at the root of
+/// `core` (`kani_lib!(core)`, when verifying the standard library), and it defines the monitor's
+/// state, the static marked `KaniAliasingState`. A module of the same name in another crate, or one
+/// that does not define that state, is not.
+fn is_aliasing_model_module(tcx: TyCtxt, module: rustc_span::def_id::DefId) -> bool {
+    use rustc_hir::def::{DefKind, Res};
+    let key = tcx.def_path_hash(module);
+    if let Some(known) = MODEL_MODULES.with(|cache| cache.borrow().get(&key).copied()) {
+        return known;
+    }
+    let path: &[&str] = match tcx.crate_name(module.krate).as_str() {
+        "kani" => &["aliasing"],
+        "core" => &["kani", "aliasing"],
+        _ => &[],
+    };
+    let def_path = tcx.def_path(module).data;
+    let is_model = tcx.def_kind(module) == DefKind::Mod
+        && !path.is_empty()
+        && def_path.len() == path.len()
+        && def_path.iter().zip(path).all(|(segment, name)| {
+            segment.data.get_opt_name().is_some_and(|segment| segment.as_str() == *name)
+        })
+        && {
+            let children = match module.as_local() {
+                Some(local) => tcx.module_children_local(local),
+                None => tcx.module_children(module),
+            };
+            // The static itself, not a re-export of it.
+            children.iter().any(|child| match child.res {
+                Res::Def(DefKind::Static { .. }, id) if child.reexport_chain.is_empty() => {
+                    let item = rustc_public::CrateItem(rustc_internal::stable(id));
+                    crate::kani_middle::attributes::fn_marker(item).as_deref()
+                        == Some("KaniAliasingState")
+                }
+                _ => false,
+            })
+        };
+    MODEL_MODULES.with(|cache| cache.borrow_mut().insert(key, is_model));
+    is_model
 }
 
 /// Whether values of `ty` carry a tag: references and raw pointers.
