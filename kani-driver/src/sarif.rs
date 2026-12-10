@@ -259,6 +259,14 @@ fn exit_status_rule(exit_status: &ExitStatus) -> (&'static str, &'static str) {
             ("kani.cbmc.incomplete", "CBMC did not finish reporting its results")
         }
         ExitStatus::Other(_) => ("kani.cbmc.failed", "CBMC failed"),
+        ExitStatus::PreparationFailed(failure) if failure.out_of_memory => (
+            "kani.preparation.oom",
+            "A tool that prepares the harness for CBMC ran out of memory, so CBMC did not verify it",
+        ),
+        ExitStatus::PreparationFailed(_) => (
+            "kani.preparation.failed",
+            "Kani failed to prepare the harness for CBMC, so CBMC did not verify it",
+        ),
     }
 }
 
@@ -295,6 +303,22 @@ pub(crate) fn relativize_path(file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed preparation has a rule of its own, which says whether it ran out of memory.
+    #[test]
+    fn preparation_failure_rules() {
+        use crate::call_cbmc::PreparationFailure;
+        let failure = |out_of_memory| {
+            ExitStatus::PreparationFailed(PreparationFailure {
+                tool: Some("goto-instrument".to_string()),
+                code: Some(6),
+                out_of_memory,
+                reason: String::new(),
+            })
+        };
+        assert_eq!(exit_status_rule(&failure(true)).0, "kani.preparation.oom");
+        assert_eq!(exit_status_rule(&failure(false)).0, "kani.preparation.failed");
+    }
     use crate::call_cbmc::{FailedProperties, VerificationResult, VerificationStatus};
     use kani_metadata::{HarnessAttributes, HarnessKind, HarnessMetadata};
     use std::time::Duration;
@@ -316,6 +340,7 @@ mod tests {
             is_bounded: false,
             is_ctor_based: false,
             has_refcount_caveat: false,
+            checks_state: Vec::new(),
         }
     }
 

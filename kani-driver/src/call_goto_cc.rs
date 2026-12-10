@@ -42,7 +42,7 @@ impl KaniSession {
         let mut cmd = Command::new("goto-cc");
         cmd.arg(input).args(["--function", function, "-o"]).arg(output);
 
-        self.run_suppress(cmd)?;
+        self.run_model_tool(cmd)?;
 
         Ok(())
     }

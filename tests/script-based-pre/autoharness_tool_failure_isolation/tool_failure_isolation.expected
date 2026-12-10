@@ -1,0 +1,16 @@
+PASS: with the real tools every harness verifies
+PASS: a goto-instrument crash is its harness's outcome (CRASHED, status 6) and the run goes on
+PASS: a goto-instrument out-of-memory report is its harness's outcome (OUT_OF_MEMORY)
+PASS: the out-of-memory report is seen under --verbose
+PASS: a goto-instrument killed by SIGKILL is its harness's outcome (OUT_OF_MEMORY, --quiet)
+PASS: kani autoharness --jobs 2 verifies the other harnesses and finalizes the export
+PASS: with -Z aliasing-checks, an out-of-memory goto-instrument is its harness's outcome
+PASS: a goto-cc failure is its harness's outcome (CRASHED, status 1)
+PASS: (default) with the real tools every contract harness verifies
+PASS: (default) goto-instrument --dfcc status on a contract harness is its outcome (CRASHED); CBMC never runs on its model
+PASS: (default) goto-instrument --dfcc oom on a contract harness is its outcome (OUT_OF_MEMORY); CBMC never runs on its model
+PASS: (default) goto-instrument --dfcc sigkill on a contract harness is its outcome (OUT_OF_MEMORY); CBMC never runs on its model
+PASS: (aliasing) with the real tools every contract harness verifies
+PASS: (aliasing) goto-instrument --dfcc status on a contract harness is its outcome (CRASHED); CBMC never runs on its model
+PASS: (aliasing) goto-instrument --dfcc oom on a contract harness is its outcome (OUT_OF_MEMORY); CBMC never runs on its model
+PASS: (aliasing) goto-instrument --dfcc sigkill on a contract harness is its outcome (OUT_OF_MEMORY); CBMC never runs on its model

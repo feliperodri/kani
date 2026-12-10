@@ -9,9 +9,10 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::args::OutputFormat;
-use crate::call_cbmc::{VerificationResult, VerificationStatus};
+use crate::call_cbmc::{ExitStatus, PreparationFailure, VerificationResult, VerificationStatus};
 use crate::progress_indicator::ProgressIndicator;
 use crate::project::Project;
 use crate::session::{BUG_REPORT_URL, KaniSession};
@@ -156,19 +157,12 @@ impl<'pr> HarnessRunner<'_, 'pr> {
                 let goto_file =
                     self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
 
-                self.sess.instrument_model(goto_file, goto_file, self.project, harness)?;
-
-                if self.sess.args.synthesize_loop_contracts {
-                    self.sess.synthesize_loop_contracts(goto_file, goto_file, harness)?;
-                }
-
                 let result = self.sess.check_harness(goto_file, self.project, harness)?;
 
                 // Update progress indicator if active
                 if progress_indicator.is_active() {
                     let succeeded = result.status == VerificationStatus::Success;
-                    let timed_out =
-                        matches!(&result.results, Err(crate::call_cbmc::ExitStatus::Timeout));
+                    let timed_out = matches!(&result.results, Err(ExitStatus::Timeout));
                     progress_indicator.update_with_result(succeeded, timed_out);
                 }
 
@@ -254,7 +248,13 @@ impl KaniSession {
         Ok(target_dir.join("result_output_dir")) //Hardcode output to result_output_dir, may want to make it adjustable?
     }
 
-    /// Run the verification process for a single harness
+    /// Run the verification process for a single harness: prepare its model `binary` for CBMC
+    /// (in place), then run CBMC on it.
+    ///
+    /// A failure of the preparation is the harness's outcome ([`ExitStatus::PreparationFailed`]),
+    /// not an error: one harness whose goto-instrument runs out of memory must not end the
+    /// verification of the others, nor leave `--export-json` unfinished. Such a harness's status is
+    /// [`VerificationStatus::Failure`].
     pub(crate) fn check_harness(
         &self,
         binary: &Path,
@@ -262,6 +262,38 @@ impl KaniSession {
         harness: &HarnessMetadata,
     ) -> Result<VerificationResult> {
         let thread_index = rayon::current_thread_index().unwrap_or_default();
+        self.print_harness_header(harness, thread_index);
+
+        let preparation_start = Instant::now();
+        let mut result = match self.prepare_model(binary, project, harness) {
+            Ok(()) => self.with_timer(|| self.run_cbmc(binary, harness), "run_cbmc")?,
+            Err(error) => VerificationResult::preparation_failure(
+                PreparationFailure::from_error(&error),
+                preparation_start.elapsed(),
+            ),
+        };
+
+        self.process_output(&result, harness, thread_index);
+        self.gen_and_add_concrete_playback(project, harness, &mut result)?;
+        Ok(result)
+    }
+
+    /// Instrument the model `binary` of `harness` for CBMC, in place.
+    fn prepare_model(
+        &self,
+        binary: &Path,
+        project: &Project,
+        harness: &HarnessMetadata,
+    ) -> Result<()> {
+        self.instrument_model(binary, binary, project, harness)?;
+        if self.args.synthesize_loop_contracts {
+            self.synthesize_loop_contracts(binary, binary, harness)?;
+        }
+        Ok(())
+    }
+
+    /// Announce the verification of `harness`, with the stubs it applies.
+    fn print_harness_header(&self, harness: &HarnessMetadata, thread_index: usize) {
         if !self.args.common_args.quiet {
             // If the harness is automatically generated, pretty_name refers to the function under verification.
             let mut msg = if harness.is_automatically_generated {
@@ -304,12 +336,6 @@ impl KaniSession {
                 print_line(format!("  - Verified stub: {verified}"));
             }
         }
-
-        let mut result = self.with_timer(|| self.run_cbmc(binary, harness), "run_cbmc")?;
-
-        self.process_output(&result, harness, thread_index);
-        self.gen_and_add_concrete_playback(project, harness, &mut result)?;
-        Ok(result)
     }
 
     /// Prints a summary report of the verification results.

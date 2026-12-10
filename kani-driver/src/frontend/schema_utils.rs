@@ -448,6 +448,10 @@ impl From<&ExitStatus> for Outcome {
                 code: Some(*code),
                 message: Some(format!("CBMC failed with status {code}")),
             },
+            ExitStatus::PreparationFailed(failure) if failure.out_of_memory => Outcome::OutOfMemory,
+            ExitStatus::PreparationFailed(failure) => {
+                Outcome::Crashed { code: failure.code, message: Some(failure.message()) }
+            }
         }
     }
 }
@@ -1378,6 +1382,61 @@ mod tests {
         assert_eq!(crashed_v["harnesses"][0]["resources"]["verification_time_s"], 1.0);
         assert_harness_shape_fields_present(&crashed_v["harnesses"][0]);
         assert_not_completed_matrix_fields(&crashed_v["harnesses"][0]);
+    }
+
+    /// A failed preparation of the harness's model for CBMC (e.g. by goto-instrument) is
+    /// exported as the harness's outcome: OUT_OF_MEMORY when the tool ran out of memory, CRASHED
+    /// with the tool's exit status and the reason otherwise. Never as a success.
+    #[test]
+    fn export_preparation_failure_outcomes() {
+        use crate::call_cbmc::PreparationFailure;
+        let h = harness("preparation_failed_harness");
+        let failure =
+            |tool: Option<&str>, code: Option<i32>, out_of_memory: bool| PreparationFailure {
+                tool: tool.map(str::to_string),
+                code,
+                out_of_memory,
+                reason: "goto-instrument exited with status 6: invariant violated".to_string(),
+            };
+        let export = |failure: PreparationFailure| {
+            serde_json::to_value(export_one(HarnessResult {
+                harness: &h,
+                result: VerificationResult::preparation_failure(failure, Duration::from_secs(2)),
+            }))
+            .unwrap()
+        };
+
+        let crashed_v = export(failure(Some("goto-instrument"), Some(6), false));
+        let crashed = &crashed_v["harnesses"][0];
+        assert_eq!(crashed["outcome"]["kind"], "CRASHED");
+        assert_eq!(crashed["outcome"]["code"], 6);
+        assert_eq!(
+            crashed["outcome"]["message"],
+            "Kani failed to prepare the harness's model for CBMC: goto-instrument exited with \
+             status 6: invariant violated"
+        );
+        assert!(crashed["outcome"].get("verdict").is_none());
+        assert_eq!(crashed["resources"]["verification_time_s"], 2.0);
+        assert_harness_shape_fields_present(crashed);
+        assert_not_completed_matrix_fields(crashed);
+        assert_eq!(crashed_v["summary"]["successful"], 0);
+        assert_eq!(crashed_v["summary"]["total"], 1);
+
+        let oom_v = export(failure(Some("goto-instrument"), Some(6), true));
+        let oom = &oom_v["harnesses"][0];
+        assert_eq!(oom["outcome"]["kind"], "OUT_OF_MEMORY");
+        assert!(oom["outcome"].get("code").is_none());
+        assert!(oom["outcome"].get("message").is_none());
+        assert_harness_shape_fields_present(oom);
+        assert_not_completed_matrix_fields(oom);
+        assert_eq!(oom_v["summary"]["successful"], 0);
+
+        // An error that is not a tool's exit (e.g. a tool that cannot be started) has no code.
+        let unknown_v = export(failure(None, None, false));
+        let unknown = &unknown_v["harnesses"][0];
+        assert_eq!(unknown["outcome"]["kind"], "CRASHED");
+        assert!(unknown["outcome"]["code"].is_null());
+        assert_not_completed_matrix_fields(unknown);
     }
 
     /// The exported outcome for a CBMC run with one reported property, by exit status, by

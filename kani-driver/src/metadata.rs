@@ -197,6 +197,7 @@ pub mod tests {
             is_bounded: false,
             is_ctor_based: false,
             has_refcount_caveat: false,
+            checks_state: Vec::new(),
         }
     }
 

@@ -30,7 +30,6 @@ use rustc_demangle::demangle;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use std::env;
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -592,17 +591,10 @@ pub async fn process_cbmc_output(
     // This will get us the process's exit code
     let status = process.wait().await?;
 
-    let process_status = match (status.code(), status.signal()) {
-        // normal unix exit codes (cbmc uses currently 0-10)
-        // https://github.com/diffblue/cbmc/blob/develop/src/util/exit_codes.h
-        (Some(x), _) => x,
-        // process exited with signal (e.g. OOM-killed)
-        // bash/zsh have a convention for translating signal number to exit code:
-        // https://tldp.org/LDP/abs/html/exitcodes.html
-        (_, Some(x)) => 128 + x,
-        // I think this shouldn't happen? either exit or signal, right?
-        (None, None) => unreachable!("Process exited with neither status code nor signal?"),
-    };
+    // Normal unix exit codes (cbmc uses currently 0-10, c.f.
+    // https://github.com/diffblue/cbmc/blob/develop/src/util/exit_codes.h), or 128 + the signal
+    // number if the process was ended by a signal (e.g. OOM-killed).
+    let process_status = crate::session::shell_exit_status(&status);
 
     Ok(VerificationOutput { process_status, processed_items })
 }

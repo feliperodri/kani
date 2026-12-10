@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A goto-cc that fails when Kani specializes a model to a harness (`--function <harness>`) whose
+# mangled name contains FAKE_GOTO_CC_MARKER. Every other call runs the real goto-cc.
+
+set -u
+
+real="${FAKE_REAL_GOTO_CC:?}"
+args=("$@")
+for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+    if [[ "${args[i]}" == "--function" ]] && [[ -n "${FAKE_GOTO_CC_MARKER:-}" ]] &&
+        [[ "${args[i + 1]}" == *"${FAKE_GOTO_CC_MARKER}"* ]]; then
+        echo "fake goto-cc: failing on purpose for ${args[i + 1]}" >&2
+        exit 1
+    fi
+done
+
+exec "${real}" "$@"

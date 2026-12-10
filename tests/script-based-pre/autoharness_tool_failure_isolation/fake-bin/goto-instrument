@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A goto-instrument that fails, the way FAKE_MODE says, on one step of the preparation of one
+# harness's model. FAKE_STEP selects the step:
+#   backedge (default) the last step Kani runs (`--ensure-one-backedge-per-target`), when the model
+#                      contains a function whose name contains FAKE_MARKER (unused functions are
+#                      dropped before that step, so only the models of the harnesses that reach the
+#                      function fail);
+#   dfcc               the contract instrumentation (`--dfcc <harness> ... --enforce-contract <f>`)
+#                      of the contract harness whose arguments (the harness or the function under
+#                      contract) contain FAKE_DFCC_MARKER.
+# When FAKE_LOG is set, the model of every induced failure is appended to it. Every other call
+# runs the real goto-instrument.
+
+set -u
+
+real="${FAKE_REAL_GOTO_INSTRUMENT:?}"
+mode="${FAKE_MODE:-pass}"
+step="${FAKE_STEP:-backedge}"
+# Kani passes the input and the output model as the last two arguments.
+input="${@: -2:1}"
+
+induce=false
+if [[ "${mode}" != "pass" ]]; then
+    case "${step}" in
+        backedge)
+            if [[ " $* " == *" --ensure-one-backedge-per-target "* ]] &&
+                "${real}" --list-goto-functions "${input}" 2>/dev/null | grep -q -- "${FAKE_MARKER:?}"; then
+                induce=true
+            fi
+            ;;
+        dfcc)
+            if [[ " $* " == *" --dfcc "* ]] && [[ " $* " == *" --enforce-contract "* ]] &&
+                [[ " $* " == *"${FAKE_DFCC_MARKER:?}"* ]]; then
+                induce=true
+            fi
+            ;;
+        *)
+            echo "fake goto-instrument: unknown FAKE_STEP ${step}" >&2
+            exit 99
+            ;;
+    esac
+fi
+
+if ${induce}; then
+    if [[ -n "${FAKE_LOG:-}" ]]; then
+        echo "${input}" >> "${FAKE_LOG}"
+    fi
+    case "${mode}" in
+        status)
+            # A crash with CBMC's exit status for exceptions and internal errors.
+            echo "fake goto-instrument: failing on purpose" >&2
+            exit 6
+            ;;
+        oom)
+            # What goto-instrument prints, and its exit status, when an allocation fails
+            # (e.g. under an address-space cap): CBMC's `parse_options_baset::main` catches
+            # `std::bad_alloc` and reports it this way.
+            echo "Reading GOTO program from '${input}'"
+            echo "Out of memory" >&2
+            exit 6
+            ;;
+        sigkill)
+            # Killed like by the kernel's OOM killer or a memory cap.
+            kill -KILL $$
+            ;;
+        *)
+            echo "fake goto-instrument: unknown FAKE_MODE ${mode}" >&2
+            exit 99
+            ;;
+    esac
+fi
+
+exec "${real}" "$@"
