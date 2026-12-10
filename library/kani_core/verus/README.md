@@ -104,8 +104,38 @@ unsupported.
 
 ## Mutation check
 
-`exp/alias/verus/mutants.py` (outside the repository) applies one-line bugs to the monitor; the
-proof must reject each of them.
+A mutation check measures what the theorems protect. It applies one-line changes (mutants) to
+the executable code of `kani_aliasing_monitor!` (never to a `verus_spec` clause, a proof block
+or this crate): flipped bit operations, dropped mask terms, swapped `is_write`, skipped
+protector and initialized checks, changed comparisons, early or different results. Then it runs
+Verus on each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/verus_mutants.py`,
+outside the repository. Of 210 mutants covering every function of the monitor, Verus
+0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
+the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
+for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads, and for I09
+also Verus's default) ended with only a resource-limit error, so their full-crate outcome is
+unknown. These verdicts hold for the configurations run. The gate's thread count (Verus's
+default) was used for the unmutated proof and for some planted survivors, not for the whole
+catalogue. Seven survivors are equivalent to the original. The other 15 show what
+the theorems leave to the instrumentation and to tests:
+
+- `monitor_covers` and `monitor_new` have no contract, and `monitor_initialize`'s contract does
+  not state the tracked byte or `exposed_values`. A monitor whose `monitor_covers` is always
+  false passed Verus. The access and deallocation wrappers in `aliasing.rs` then return
+  `ACCESS_OK` before they reach the monitor, so those Tree Borrows checks are bypassed. Kani's
+  other checks are not affected.
+- The theorems do not fix which code an undefined behavior returns. `apply_refines` accepts
+  `ACCESS_WRITE_FROZEN` for a read, and the compiler checks that code only after writes
+  (`insert_access_checks` in `check_aliasing.rs`). A monitor that reported a read through a
+  Disabled tag with that code passed Verus, and by the check insertion code Kani would
+  not report the read. No Kani build with such a monitor was run.
+- No theorem uses `monitor_wildcard_settle`, and its contract restates its code. When an
+  otherwise successful wildcard access changes the candidate masks outside the source tree, the
+  monitor returns `ACCESS_UNKNOWN_WILDCARD`, which fails as unsupported. A monitor without that
+  guard passed Verus and returns the decided result instead. Whether Miri disagrees with
+  such a result on some program is not established.
+- `ACCESS_UNKNOWN_WILDCARD` may follow any successful access from a wildcard tree. This is
+  sound, because the result fails as unsupported, but the theorems do not prove completeness.
 
 ## What is not proved (trusted)
 
@@ -116,6 +146,20 @@ proof must reject each of them.
 - The wrappers in `aliasing.rs` (pointer to object/offset, coverage of the tracked byte,
   `UnsafeCell` byte masks, passing tags across calls) and the compiler instrumentation in
   `kani-compiler/src/kani_middle/transform/check_aliasing.rs`.
+- The tracked byte: `monitor_covers` and `monitor_new` have no contract, and nothing proves that
+  `monitor_initialize` tracks the byte it is given. `monitor_new`'s state is meant never to be
+  used: `aliasing_initialize` must run first, at harness entry. `EXPOSED_TAG` must reach the
+  monitor only after `monitor_note_exposed`.
+- That the instrumentation checks every code an undefined behavior can return after the access
+  that returns it. The theorems allow any of `ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and
+  `ACCESS_PROTECTOR` for any access. The compiler checks `ACCESS_WRITE_FROZEN` only after writes;
+  the monitor returns it only for writes.
+- That a wildcard access the monitor decides has Miri's result. The theorems compare it with
+  `wild_access`, which computes every tag's relatedness from the candidates before the access,
+  while Miri updates the candidates as it traverses a tree. The monitor returns
+  `ACCESS_UNKNOWN_WILDCARD` when an otherwise successful access changes the candidates outside
+  the source tree. No theorem states that guard, and nothing proves that the accesses it lets
+  through agree with Miri.
 - That dropping the tags created by earlier iterations of a loop is sound: it relies on the
   instrumentation giving the pointers the loop assigns the unknown tag at the head, and on
   forgetting the shadow tags the loop may overwrite, so that no later access acts through them.
