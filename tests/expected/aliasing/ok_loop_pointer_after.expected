@@ -1,0 +1,6 @@
+Failed Checks: null pointer dereference occurred\
+ok_loop_pointer_after.rs", line 24, in ok_loop_pointer_after\
+Failed Checks: Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access\
+ok_loop_pointer_after.rs", line 24, in ok_loop_pointer_after\
+Failed Checks: dereference failure: pointer invalid
+VERIFICATION:- FAILED
