@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the memory accesses of the foreign function `memcpy` called through a function pointer
+VERIFICATION:- FAILED

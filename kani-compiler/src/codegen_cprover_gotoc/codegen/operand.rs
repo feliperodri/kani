@@ -451,7 +451,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         let base_addr = match GlobalAlloc::from(alloc_id) {
             GlobalAlloc::Function(instance) => {
                 // We want to return the function pointer (not to be confused with function item)
-                self.codegen_func_expr(instance, loc).address_of()
+                self.codegen_fn_ptr(instance, loc)
             }
             GlobalAlloc::Static(def) => {
                 if is_anon_static(self.tcx, def.def_id()) {
@@ -759,6 +759,16 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     pub fn codegen_func_expr(&mut self, instance: Instance, loc: Location) -> Expr {
         let func_symbol = self.codegen_func_symbol(instance);
         Expr::symbol_expression(func_symbol.name, func_symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The address of the function `instance`: the value of a function pointer to it, which the
+    /// aliasing checks may replace for a foreign function (see `codegen_foreign_fn_ptr`).
+    pub fn codegen_fn_ptr(&mut self, instance: Instance, loc: Location) -> Expr {
+        if instance.is_foreign_item() && !instance.has_body() {
+            self.codegen_foreign_fn_ptr(instance, loc)
+        } else {
+            self.codegen_func_expr(instance, loc).address_of()
+        }
     }
 
     /// Generate a goto expression referencing the singleton value for a MIR "function item".

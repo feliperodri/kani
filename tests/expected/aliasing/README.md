@@ -7,6 +7,12 @@ name says what Miri reports:
 - `ub_*`: undefined behavior under both models.
 - `sb_only_*`: undefined behavior under Stacked Borrows only; Kani follows Tree Borrows and
   verifies them.
+- `control_ok_*`, `control_ub_*`: regression controls, named by what Miri reports as above.
+  The checks already decided them correctly before the fix that added them; they pin down what
+  that fix must keep.
+- `unsupported_*`: no undefined behavior under either model, but beyond what the checks can
+  model (for example more live tags than they have). They fail as unsupported and must never
+  verify.
 
 Where Kani cannot follow a pointer's provenance, the `.expected` file records the inconclusive
 "Kani's aliasing checks do not know which reference this pointer was derived from" failure.

@@ -9,18 +9,19 @@
 //! linking and usability unless unstable C-FFI support is enabled.
 use std::collections::HashSet;
 
+use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::kani_middle::nonnull_pointee;
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
-use cbmc::goto_program::{Expr, Location, Stmt, Symbol, Type};
+use cbmc::goto_program::{Expr, Location, Parameter, Stmt, Symbol, SymbolValues, Type};
 use cbmc::{InternString, InternedString};
 use lazy_static::lazy_static;
 use rustc_public::CrateDef;
 use rustc_public::abi::{CallConvention, PassMode};
 use rustc_public::mir::Place;
 use rustc_public::mir::mono::Instance;
-use rustc_public::ty::{RigidTy, TyKind};
+use rustc_public::ty::{RigidTy, Ty, TyKind};
 use tracing::{debug, trace};
 
 lazy_static! {
@@ -95,6 +96,73 @@ impl GotocCtx<'_, '_> {
                 )
             })
         }
+    }
+
+    /// The address of the foreign function `instance`, the value of a function pointer to it.
+    ///
+    /// The aliasing checks see the memory accesses of a foreign function, and forget the tags
+    /// stored in the memory it may write, only at a direct call (`foreign_accesses` and
+    /// `ForgetAll` in `check_aliasing::terminator_actions`): a call through a function pointer
+    /// has no known callee. With the checks on, a pointer to a foreign function that runs code (a
+    /// CBMC built-in such as `memcpy`, a Rust allocation function, or a C function with C-FFI)
+    /// is therefore the address of a shim that fails as unsupported when it is called. This
+    /// covers every way to obtain the pointer: a cast in a body, and a constant or static that
+    /// holds it. Creating, copying or comparing the pointer stays allowed. A foreign function
+    /// that is already a shim failing as unsupported keeps its address.
+    pub fn codegen_foreign_fn_ptr(&mut self, instance: Instance, loc: Location) -> Expr {
+        let foreign = self.codegen_foreign_fn(instance).clone();
+        let runs_code = matches!(foreign.value, SymbolValues::None);
+        if !runs_code || !self.queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+            return Expr::symbol_expression(foreign.name, foreign.typ)
+                .with_location(loc)
+                .address_of();
+        }
+        let shim_name = format!("{}_aliasing_fn_ptr_shim", foreign.name);
+        let decl_loc = self.codegen_span_stable(instance.def.span());
+        let shim = self.ensure(&shim_name, |gcx, name| {
+            // CBMC requires the parameters of a function with a body to be named symbols; those
+            // of a built-in's declaration are unnamed.
+            let named = |gcx: &mut GotocCtx, parameters: &[Parameter]| -> Vec<Parameter> {
+                parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, param)| {
+                        let ident = format!("{name}::param_{idx}");
+                        let base = format!("param_{idx}");
+                        let typ = param.typ().clone();
+                        let sym = Symbol::variable(&ident, &base, typ.clone(), decl_loc)
+                            .with_is_parameter(true);
+                        gcx.symbol_table.insert(sym);
+                        typ.as_parameter(Some(ident.into()), Some(base.into()))
+                    })
+                    .collect()
+            };
+            let typ = match &foreign.typ {
+                Type::Code { parameters, return_type } => {
+                    Type::code(named(gcx, parameters), (**return_type).clone())
+                }
+                Type::VariadicCode { parameters, return_type } => {
+                    Type::variadic_code(named(gcx, parameters), (**return_type).clone())
+                }
+                typ => unreachable!("foreign function `{}` has type {typ:?}", foreign.name),
+            };
+            let fn_name = instance.name();
+            let fn_name = fn_name.rsplit("::").next().unwrap_or(&fn_name);
+            let msg = format!(
+                "Kani's aliasing checks cannot check the memory accesses of the foreign \
+                 function `{fn_name}` called through a function pointer"
+            );
+            let body = Stmt::block(
+                vec![gcx.codegen_assert_assume_false(
+                    PropertyClass::UnsupportedConstruct,
+                    &msg,
+                    decl_loc,
+                )],
+                decl_loc,
+            );
+            Symbol::function(name, typ, Some(body), name, decl_loc)
+        });
+        Expr::symbol_expression(shim.name, shim.typ.clone()).with_location(loc).address_of()
     }
 
     /// Generate a function call to a foreign function by potentially casting arguments and return value, since
@@ -182,7 +250,7 @@ impl GotocCtx<'_, '_> {
                     arg_type.as_parameter(Some(arg_name.into()), Some(base_name.into()))
                 })
                 .collect();
-            let ret_type = self.codegen_ty_stable(sig.output());
+            let ret_type = self.codegen_ffi_ret_type(sig.output());
             return Type::variadic_code(params, ret_type);
         }
         let fn_abi = instance.fn_abi().unwrap();
@@ -215,12 +283,27 @@ impl GotocCtx<'_, '_> {
                 arg_type.as_parameter(Some(arg_name.into()), Some(base_name.into()))
             })
             .collect();
-        let ret_type = self.codegen_ty_stable(fn_abi.ret.ty);
+        let ret_type = self.codegen_ffi_ret_type(fn_abi.ret.ty);
 
         if fn_abi.c_variadic {
             Type::variadic_code(params, ret_type)
         } else {
             Type::code(params, ret_type)
+        }
+    }
+
+    /// Generate the return type of a foreign function.
+    ///
+    /// A C function returning `void` is declared in Rust as returning `()`, or `!` if it does
+    /// not return. Declare it as returning `void`, not `struct Unit` (or `struct Never`), so that
+    /// it links with its C definition. [`Self::codegen_foreign_call`] does not assign the result
+    /// of such a call.
+    fn codegen_ffi_ret_type(&mut self, ret_ty: Ty) -> Type {
+        let ret_kind = ret_ty.kind();
+        if ret_kind.is_unit() || matches!(ret_kind, TyKind::RigidTy(RigidTy::Never)) {
+            Type::empty()
+        } else {
+            self.codegen_ty_stable(ret_ty)
         }
     }
 

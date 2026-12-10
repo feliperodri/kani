@@ -99,6 +99,8 @@ pub enum KaniModel {
     AliasingLoopEntry,
     #[strum(serialize = "AliasingLoopHeadModel")]
     AliasingLoopHead,
+    #[strum(serialize = "AliasingLoopLatchModel")]
+    AliasingLoopLatch,
     #[strum(serialize = "AliasingLoopRootObjectModel")]
     AliasingLoopRootObject,
     #[strum(serialize = "AliasingLoopRootTagModel")]
@@ -117,6 +119,8 @@ pub enum KaniModel {
     AliasingPushCall,
     #[strum(serialize = "AliasingReadOutsideCellsModel")]
     AliasingReadOutsideCells,
+    #[strum(serialize = "AliasingReplacedCallModel")]
+    AliasingReplacedCall,
     #[strum(serialize = "AliasingRetTagModel")]
     AliasingRetTag,
     #[strum(serialize = "AliasingReturnModel")]
@@ -235,6 +239,12 @@ pub enum KaniModel {
     PtrOffsetFromUnsigned,
     #[strum(serialize = "ResetContractClauseDepthModel")]
     ResetContractClauseDepth,
+    #[strum(serialize = "SetPanicsOnlyIfModel")]
+    SetPanicsOnlyIf,
+    #[strum(serialize = "SetPanicsIfModel")]
+    SetPanicsIf,
+    #[strum(serialize = "RestorePanicPermissionModel")]
+    RestorePanicPermission,
     #[strum(serialize = "RunContractModel")]
     RunContract,
     #[strum(serialize = "RunLoopContractModel")]
@@ -296,6 +306,8 @@ pub enum KaniHook {
     IsAllocated,
     #[strum(serialize = "PanicHook")]
     Panic,
+    #[strum(serialize = "PanicAssertHook")]
+    PanicAssert,
     #[strum(serialize = "AliasingShadowDeclHook")]
     AliasingShadowDecl,
     #[strum(serialize = "AliasingShadowGetHook")]

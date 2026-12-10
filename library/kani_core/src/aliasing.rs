@@ -37,6 +37,27 @@ macro_rules! kani_aliasing {
         // (tests/script-based-pre/kani_lib_dep).
         const _: () = assert!(MAX_ARG_TAGS == 8 && MAX_RET_TAGS == 4);
 
+        // The failure of an access to, or a reference to, an unsized place whose size the checks
+        // cannot compute: its metadata is invalid (the size exceeds `isize::MAX`, which Miri
+        // reports as undefined behavior) or its type ends in an `extern type` (Miri then uses the
+        // size of the known prefix). Taking the size as 0 would skip the event. A literal at each
+        // use: the `unsupported` hook needs a constant message.
+        macro_rules! unknown_size {
+            () => {
+                super::unsupported(
+                    "Kani's aliasing checks do not support an access to, or a reference to, an \
+                     unsized place whose size they cannot compute (invalid metadata or an \
+                     `extern type`)",
+                )
+            };
+        }
+
+        /// What `aliasing_new_borrow_bytes` returns for a protected reference it cannot create
+        /// at the tracked byte (see there). The compiler fails at it as unsupported, so it never
+        /// becomes the value of a tag; like the unknown tag, it is no tag the monitor knows.
+        const UNMODELED_TAG: u8 = u8::MAX - 2;
+        const _: () = assert!(UNMODELED_TAG >= MAX_TAGS && UNMODELED_TAG < EXPOSED_TAG);
+
         // The functions below that are not generic are exported as `__VERIFIER_kani_aliasing_*`,
         // like the monitor's (see `kani_aliasing_monitor!`): CBMC's contract instrumentation does
         // not instrument them, so a function contract's `modifies` check is not threaded through
@@ -68,6 +89,15 @@ macro_rules! kani_aliasing {
             /// The tags of the loop whose head is being entered that every access of the loop
             /// goes through a descendant of (see `aliasing_loop_roots`).
             loop_common: u64,
+            /// The tags exposed through a pointer into the tracked object since they were created:
+            /// the only exposed tags that the rules for the tracked byte see (see
+            /// `aliasing_expose`).
+            tracked_exposed: u64,
+            /// The tags of that loop that every write of the loop goes through a descendant of.
+            loop_writers: u64,
+            /// The tags of that loop that a write of the loop may be local to: the ancestors and
+            /// the descendants of the roots it may write through.
+            loop_actives: u64,
         }
 
         #[kanitool::fn_marker = "KaniAliasingCallState"]
@@ -80,6 +110,9 @@ macro_rules! kani_aliasing {
             generation: 0,
             spec: 0,
             loop_common: 0,
+            tracked_exposed: 0,
+            loop_writers: 0,
+            loop_actives: 0,
         };
 
         // Macros rather than functions: they are used in every entry point, and each call to a
@@ -109,6 +142,7 @@ macro_rules! kani_aliasing {
             calls!().ret_callee = 0;
             calls!().generation = 0;
             calls!().spec = 0;
+            calls!().tracked_exposed = 0;
         }
 
         /// Record in `snapshot` the state where a loop with a contract starts, for
@@ -137,9 +171,12 @@ macro_rules! kani_aliasing {
             e.initialized = s.initialized;
             e.cell = s.cell;
             e.alias = s.alias;
-            e.exposed = s.exposed;
+            // The state the rules for the tracked byte see (see `aliasing_expose`), so that
+            // `aliasing_loop_head` starts from it.
+            let tracked = calls!().tracked_exposed;
+            e.exposed = s.exposed & tracked;
             e.unknown_exposed = s.unknown_exposed;
-            e.stored = s.stored;
+            e.stored = s.stored | (s.exposed & !tracked & !1);
             e.wildcard = s.wildcard;
             e.exposed_values = s.exposed_values;
         }
@@ -147,41 +184,62 @@ macro_rules! kani_aliasing {
         /// Start computing, where an iteration of a loop starts, the tags that see only local
         /// accesses in the loop (`aliasing_loop_head`): the common ancestors of the tags that the
         /// loop accesses memory through (its roots, added by `aliasing_loop_root_tag` and
-        /// `aliasing_loop_root_object`). `all` if the compiler cannot tell the loop's roots.
+        /// `aliasing_loop_root_object`), the tags that see only local writes: the common
+        /// ancestors of the roots it may write through, and the tags a write may be local to:
+        /// their ancestors and descendants. `all` if the compiler cannot tell the loop's roots.
         #[kanitool::fn_marker = "AliasingLoopRootsModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_roots")]
         fn aliasing_loop_roots(all: bool) {
             calls!().loop_common = if all { 0 } else { u64::MAX };
+            calls!().loop_writers = if all { 0 } else { u64::MAX };
+            calls!().loop_actives = if all { u64::MAX } else { 0 };
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it does
-        /// not change. An access through the unknown tag stops the execution, so it adds no
-        /// root; an access through a pointer created from an integer may be foreign to any tag.
+        /// not change, and may write through them if `is_write`. An access through the unknown
+        /// tag stops the execution, so it adds no root; an access through a pointer created
+        /// from an integer may be foreign to any tag.
         #[kanitool::fn_marker = "AliasingLoopRootTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_root_tag")]
-        fn aliasing_loop_root_tag(tag: u8) {
+        fn aliasing_loop_root_tag(tag: u8, is_write: bool) {
             let s = state!();
             if tag == UNKNOWN_TAG {
                 return;
             }
             if tag >= s.count {
                 calls!().loop_common = 0;
+                calls!().loop_writers = 0;
+                calls!().loop_actives = u64::MAX;
                 return;
             }
             // Accesses through `tag` act through `monitor_eff(tag)`, the tag itself unless it is a
             // shared reference to a cell's bytes, which no access changes.
-            calls!().loop_common &= s.ancestors[monitor_eff(s, tag) as usize];
+            let eff = monitor_eff(s, tag);
+            let ancestors = s.ancestors[eff as usize];
+            calls!().loop_common &= ancestors;
+            if is_write {
+                calls!().loop_writers &= ancestors;
+                // A write through a descendant of `eff` is local to the tags on its path from the
+                // root: ancestors of `eff`, or descendants, which are created after it.
+                calls!().loop_actives |= ancestors | (u64::MAX << eff);
+            }
         }
 
         /// The loop accesses the `size` bytes at `ptr` directly (through the root tag of their
-        /// allocation): if they contain the tracked byte, only the root sees local accesses.
+        /// allocation), and may write them if `is_write`: if they contain the tracked byte, only
+        /// the root sees local accesses (and, for a write, local writes, which may be local to
+        /// any tag: every tag descends from the root).
         #[kanitool::fn_marker = "AliasingLoopRootObjectModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_root_object")]
-        fn aliasing_loop_root_object(ptr: *const u8, size: usize) {
+        fn aliasing_loop_root_object(ptr: *const u8, size: usize, is_write: bool) {
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
             if monitor_covers(state!(), obj, offset, size) {
                 calls!().loop_common &= 1;
+                if is_write {
+                    calls!().loop_writers &= 1;
+                    calls!().loop_actives = u64::MAX;
+                }
             }
         }
 
@@ -194,19 +252,29 @@ macro_rules! kani_aliasing {
         /// the loop writes, and the tags stored in memory are forgotten). So the state keeps the
         /// tags of `snapshot` with their tree, cells and protectors, and each tag's permission is
         /// any one at or below its permission in `snapshot`.
+        /// The tags that only see local writes (`aliasing_loop_roots`) stay valid if they were:
+        /// only a foreign write disables a tag. The tags that no write is local to stay Reserved
+        /// if they were, or become Disabled: only a local write makes a Reserved tag Active, and
+        /// only an Active one becomes Frozen.
+        /// Returns the roots, the writers' ancestors and the tags writes may be local to that it
+        /// used, which `aliasing_loop_latch` checks where the iteration ends.
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
-        fn aliasing_loop_head(snapshot: *const MonitorState) {
+        fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64, u64) {
             if calls!().spec != 0 {
-                return;
+                return (0, 0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
             let e = unsafe { &*snapshot };
             // Any state in the relation with the one where the loop started (see
-            // `monitor_loop_head` and its proof in `verus/aliasing_monitor.rs`).
+            // `monitor_loop_head` and its proof in `verus/aliasing_monitor.rs`), in which the
+            // writers that were valid are, and only tags writes may be local to became Active
+            // (`lemma_loop_head_sound_reserved`).
+            let writers = calls!().loop_writers;
+            let actives = calls!().loop_actives;
             let v = LoopHavoc {
-                valid: super::any_raw(),
-                active: super::any_raw(),
+                valid: super::any_raw::<u64>() | writers,
+                active: super::any_raw::<u64>() & actives,
                 frozen: super::any_raw(),
                 conflicted: super::any_raw(),
                 initialized: super::any_raw(),
@@ -215,8 +283,41 @@ macro_rules! kani_aliasing {
                 unknown_exposed: super::any_raw::<u8>() & 1 == 1,
                 exposed_values: super::any_raw::<u8>() & 1 == 1,
             };
-            let ok = monitor_loop_head(state!(), e, calls!().loop_common, v);
+            let common = calls!().loop_common;
+            let ok = monitor_loop_head(state!(), e, common, v);
+            // `e` holds the state the rules for the tracked byte see: every exposed tag in it
+            // was exposed through the tracked object (see `aliasing_loop_entry`).
+            calls!().tracked_exposed = state!().exposed;
             super::assume(ok);
+            (common, writers, actives)
+        }
+
+        /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
+        /// whether the roots `common` that `aliasing_loop_head` returned kept their permissions
+        /// in `snapshot`, the state where the loop started, the tags of `writers` that were
+        /// valid there still are, and the tags outside `actives` that were Reserved there are
+        /// Reserved or Disabled. The head's state is complete only for such iterations
+        /// (`monitor_loop_latch`, `lemma_loop_latch`, `monitor_loop_valid`,
+        /// `monitor_loop_reserved` and `lemma_loop_head_sound_reserved` in
+        /// `verus/aliasing_monitor.rs`): the compiler's account of what the loop accesses and
+        /// writes, directly or through the functions it calls, decides the roots, the writers and
+        /// `actives`, and this checks it. The caller fails as undecided when it is false.
+        #[kanitool::fn_marker = "AliasingLoopLatchModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_latch")]
+        fn aliasing_loop_latch(
+            snapshot: *const MonitorState,
+            common: u64,
+            writers: u64,
+            actives: u64,
+        ) -> bool {
+            if calls!().spec != 0 {
+                return true;
+            }
+            // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
+            let e = unsafe { &*snapshot };
+            monitor_loop_latch(state!(), e, common)
+                && monitor_loop_valid(state!(), e, writers)
+                && monitor_loop_reserved(state!(), e, actives)
         }
 
         /// Start (`true`) or end (`false`) the evaluation of a specification, such as a loop
@@ -229,6 +330,19 @@ macro_rules! kani_aliasing {
         pub(crate) fn aliasing_spec(enter: bool) {
             let c = calls!();
             c.spec = if enter { c.spec.saturating_add(1) } else { c.spec.saturating_sub(1) };
+        }
+
+        /// A function contract replaces a call: whether the checks may skip what the function's
+        /// body would have done. A contract describes the values the function reads and writes,
+        /// not its Tree Borrows events (its reads, retags, protectors and the accesses through
+        /// pointers it does not receive), so the state after the replacement can miss
+        /// invalidations that the body performs. That is harmless only while a specification
+        /// is evaluated, where every event is ignored anyway (see `aliasing_spec`); elsewhere
+        /// the compiler reports the call as unsupported.
+        #[kanitool::fn_marker = "AliasingReplacedCallModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_replaced_call")]
+        fn aliasing_replaced_call() -> bool {
+            calls!().spec != 0
         }
 
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`. Return
@@ -251,13 +365,26 @@ macro_rules! kani_aliasing {
             if !monitor_covers(s, obj, offset, size) {
                 return ACCESS_OK;
             }
-            let code = if s.exposed_values && tag == EXPOSED_TAG {
+            if !s.exposed_values {
+                return if tag < s.count {
+                    monitor_access(s, tag, is_write)
+                } else {
+                    ACCESS_UNKNOWN_TAG
+                };
+            }
+            // Pointers created from integers may exist: the access may choose among, or be
+            // foreign to, the exposed tags, which must be those of the tracked object only
+            // (see `aliasing_expose`).
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
+            let code = if tag == EXPOSED_TAG {
                 monitor_wildcard_access(s, is_write)
             } else if tag < s.count {
                 monitor_access(s, tag, is_write)
             } else {
                 ACCESS_UNKNOWN_TAG
             };
+            s.exposed = all;
             code
         }
 
@@ -489,7 +616,9 @@ macro_rules! kani_aliasing {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None => 0,
+                // Specifications (loop invariants) do not access memory: see `aliasing_spec`.
+                None if calls!().spec != 0 => return ACCESS_OK,
+                None => unknown_size!(),
             };
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);
@@ -553,7 +682,29 @@ macro_rules! kani_aliasing {
             let s = state!();
             let covers = monitor_covers(s, obj, offset, size);
             let cell = in_cell(s, obj, offset, size, cell_mask);
-            monitor_new_borrow(s, parent, covers, cell, freeze, is_shared, is_protected, is_strong)
+            // Out of tags, the monitor gives the new reference the unknown tag, which makes every
+            // access through it fail as unsupported. A protector also restricts the accesses
+            // through other pointers, though, and the monitor could not check those: when the
+            // protector applies at the tracked byte (the reference covers it, outside a shared
+            // reference's cells), creating the reference is unsupported.
+            if s.count == MAX_TAGS && is_protected && covers && !(is_shared && cell) {
+                return UNMODELED_TAG;
+            }
+            let tag = monitor_new_borrow(
+                s,
+                parent,
+                covers,
+                cell,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+            );
+            // The tag's number may be that of a dropped tag: it was not exposed yet.
+            if tag < MAX_TAGS {
+                calls!().tracked_exposed &= !(1u64 << tag);
+            }
+            tag
         }
 
         /// `aliasing_new_borrow_bytes` for a reference to the `size_of::<T>()` bytes at `ptr`.
@@ -609,7 +760,8 @@ macro_rules! kani_aliasing {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None => 0,
+                None if calls!().spec != 0 => return UNKNOWN_TAG,
+                None => unknown_size!(),
             };
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);
@@ -642,20 +794,59 @@ macro_rules! kani_aliasing {
             if !monitor_covers(s, obj, offset, size) {
                 return ACCESS_OK;
             }
+            if !s.exposed_values {
+                return monitor_dealloc(s, tag);
+            }
+            // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
             let code = monitor_dealloc(s, tag);
+            s.exposed = all;
             code
         }
 
-        /// Record that the pointer tagged `tag` was exposed.
+        /// Record that the pointer `ptr`, tagged `tag`, was exposed.
+        ///
+        /// Miri exposes a tag in the tree of the pointer's allocation only (`tb_expose_tag`),
+        /// and a pointer created from an integer may only act through the exposed tags of the
+        /// allocation it points to. The tags of all allocations share one numbering here, and
+        /// tag 0 is the root of every allocation, so the exposure only counts for the tracked
+        /// byte (`tracked_exposed`) if `ptr` belongs to the tracked object: CBMC's object of a
+        /// pointer is the allocation it was derived from, whatever its offset. A tag other than
+        /// the root belongs to one object, since every pointer with it derives from the
+        /// reference that created it.
+        ///
+        /// The monitor still records every exposure of a known tag, so that which tags a
+        /// returning function drops (`monitor_return`) does not depend on which object is
+        /// tracked, and the number of tags stays concrete for symbolic execution. The rules for
+        /// the tracked byte see the monitor's state with `exposed` restricted to
+        /// `tracked_exposed`, and the other exposed tags but the root counted as stored: the
+        /// accesses, deallocations and protector ends run on that state (the stored tags do not
+        /// change them), returns make the same decision on it, and the exposure of a tag of
+        /// another object is a store of that tag there, which only keeps it alive. An exposed
+        /// pointer with an unknown tag only matters for its own object. The instrumentation also
+        /// passes the unknown tag where the storage of a local ends in a loop (see
+        /// `Action::StorageEnd` in `check_aliasing.rs`).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_expose")]
-        fn aliasing_expose(tag: u8) {
+        fn aliasing_expose(tag: u8, ptr: *const u8) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
                 return;
             }
-            monitor_expose(state!(), tag);
+            let s = state!();
+            let tracked = super::mem::pointer_object(ptr) == s.tracked_object_id;
+            if tag < s.count {
+                // The tag `monitor_expose` marks.
+                let e = monitor_eff(s, tag);
+                monitor_expose(s, tag);
+                if tracked {
+                    calls!().tracked_exposed |= 1u64 << e;
+                }
+            } else if tracked {
+                monitor_expose(s, tag);
+            }
         }
 
         /// Record the tags of the pointers in the arguments of a direct call to `callee`, in
@@ -798,7 +989,16 @@ macro_rules! kani_aliasing {
             if calls!().spec != 0 {
                 return ACCESS_OK;
             }
-            let code = monitor_end_protector(state!(), tag);
+            let s = state!();
+            if !s.exposed_values {
+                // No wildcard tree: the exposed tags do not change the access.
+                return monitor_end_protector(s, tag);
+            }
+            // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
+            let all = s.exposed;
+            s.exposed = all & calls!().tracked_exposed;
+            let code = monitor_end_protector(s, tag);
+            s.exposed = all;
             code
         }
 

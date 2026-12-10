@@ -32,7 +32,6 @@ use automatic::{AutomaticArbitraryPass, AutomaticHarnessPass};
 use dump_mir_pass::DumpMirPass;
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{EarlyBinder, TyCtxt, TypingEnv};
-use rustc_public::CrateDef;
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
@@ -85,7 +84,7 @@ mod stubs;
 ///
 /// The order however is always the same, we run optimizations first, and instrument the code
 /// after.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BodyTransformation {
     /// The passes that may change the function body according to harness configuration.
     /// The stubbing passes should be applied before so user stubs take precedence.
@@ -156,17 +155,13 @@ impl BodyTransformation {
                 unknown_check_type: CheckType::new_safety_check_assert_assume(queries),
                 kani_functions: queries.kani_functions().clone(),
                 loop_ghost_locals: vec![],
-                skip_panic_only: !unit.harnesses.iter().any(|harness| {
-                    !harness
-                        .def
-                        .tool_attrs(&["kanitool".to_string(), "should_panic".to_string()])
-                        .is_empty()
-                }),
+                skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
+                panic_only_cache: HashMap::new(),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
         transformer.add_pass(queries, LoopContractPass::new(tcx, queries, unit));
-        transformer.add_pass(queries, RustcIntrinsicsPass::new(queries, &unit.stubs));
+        transformer.add_pass(queries, RustcIntrinsicsPass::new(queries, tcx, &unit.stubs));
         transformer
     }
 

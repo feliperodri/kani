@@ -107,6 +107,9 @@ macro_rules! kani_aliasing_monitor {
 
         /// The state before the harness chooses the tracked byte.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            ensures initial_fields(&r),
+        ))]
         pub const fn monitor_new() -> MonitorState {
             MonitorState {
                 tracked_object_id: 0,
@@ -162,10 +165,15 @@ macro_rules! kani_aliasing_monitor {
             s.stored = 0;
             #[cfg(verus_keep_ghost)]
             proof! { lemma_initialize(*s); }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(initial_tracking(&*s, obj, offset)); }
         }
 
         /// Whether the `size` bytes at `offset` of object `obj` contain the tracked byte.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            ensures r == covers_spec(s, obj, offset, size),
+        ))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_covers"))]
         pub fn monitor_covers(s: &MonitorState, obj: usize, offset: usize, size: usize) -> bool {
             s.tracked_object_id == obj
@@ -1266,7 +1274,20 @@ macro_rules! kani_aliasing_monitor {
                     wild_foreign, code);
             }
             if code == ACCESS_OK && !monitor_wildcard_settle(before_read, before_write, s, own) {
+                // Give up only when the candidates outside the source tree changed.
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_settle(s0, *s, own);
+                    assert(!wild_settled(abstraction(&s0), abstraction(&*s), mask_set(own)));
+                }
                 return ACCESS_UNKNOWN_WILDCARD;
+            }
+            // A decided result: the candidates outside the source tree did not change.
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_settle(s0, *s, own);
+                assert(code != ACCESS_OK
+                    || wild_settled(abstraction(&s0), abstraction(&*s), mask_set(own)));
             }
             code
         }
@@ -1300,7 +1321,20 @@ macro_rules! kani_aliasing_monitor {
             #[cfg(verus_keep_ghost)]
             proof! { lemma_wildcard_spec(s0, *s, is_write, local, foreign, code); }
             if code == ACCESS_OK && !monitor_wildcard_settle(before_read, before_write, s, 0) {
+                // Give up only when the candidates changed.
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_settle(s0, *s, 0);
+                    assert(!wild_settled(abstraction(&s0), abstraction(&*s), mask_set(0)));
+                }
                 return ACCESS_UNKNOWN_WILDCARD;
+            }
+            // A decided result: the candidates did not change.
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_settle(s0, *s, 0);
+                assert(code != ACCESS_OK
+                    || wild_settled(abstraction(&s0), abstraction(&*s), mask_set(0)));
             }
             code
         }
@@ -1701,6 +1735,97 @@ macro_rules! kani_aliasing_monitor {
             #[cfg(verus_keep_ghost)]
             proof! { if ok { lemma_loop_head_wf(*e, *s, common, v); } }
             ok
+        }
+
+        /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
+        /// whether every tag of `common` (those alive in `e`, the state where the loop started,
+        /// that `monitor_loop_head` kept valid) still has its permission in `e`, or is a
+        /// Reserved that became Active. `monitor_loop_head` is complete only for states where
+        /// they do (`loop_head_complete`), so the caller fails as undecided when they do not,
+        /// instead of trusting the compiler's account of what the loop accesses.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && s.tracked_object_id == e.tracked_object_id
+                    && s.tracked_offset == e.tracked_offset
+                    && loop_latch_ok(abstraction(s), abstraction(e),
+                        mask_set(common & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_latch"))]
+        pub fn monitor_loop_latch(s: &MonitorState, e: &MonitorState, common: u64) -> bool {
+            if s.count < e.count
+                || s.tracked_object_id != e.tracked_object_id
+                || s.tracked_offset != e.tracked_offset
+            {
+                return false;
+            }
+            let local = common & monitor_live(e);
+            // The tags whose permission in `s` is the one in `e`, or Active from a Reserved
+            // that was not conflicted (`root_keep`).
+            let s_active = s.valid & !s.frozen & s.active;
+            let s_same_reserved = s.valid
+                & !s.frozen
+                & !s.active
+                & !(s.conflicted ^ e.conflicted)
+                & !(s.interior ^ e.interior);
+            let keep = (!e.valid & !s.valid)
+                | (e.valid & e.frozen & s.valid & s.frozen)
+                | (e.valid & !e.frozen & e.active & s_active)
+                | (e.valid & !e.frozen & !e.active & (s_same_reserved | (!e.conflicted & s_active)));
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_latch_bits(*s, *e, common, local, keep); }
+            local & !keep == 0
+        }
+
+        /// Where an iteration of a loop with a contract ends, with `monitor_loop_latch`: whether
+        /// every tag of `writers` (those alive in `e`, the state where the loop started, that
+        /// the head kept valid because no write of the loop is foreign to them) that is valid
+        /// in `e` is still valid. The head assumes it (`lemma_loop_head_sound_writers`), so the
+        /// caller fails as undecided when it does not hold, instead of trusting the compiler's
+        /// account of what the loop writes.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && loop_valid_ok(abstraction(s), abstraction(e),
+                    mask_set(writers & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_valid"))]
+        pub fn monitor_loop_valid(s: &MonitorState, e: &MonitorState, writers: u64) -> bool {
+            if s.count < e.count {
+                return false;
+            }
+            let lost = writers & monitor_live(e) & e.valid & !s.valid;
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_valid_bits(*s, *e, writers, lost); }
+            lost == 0
+        }
+
+        /// Where an iteration of a loop with a contract ends, with `monitor_loop_latch` and
+        /// `monitor_loop_valid`: whether every tag outside `actives` (the tags a write of the
+        /// loop may be local to) that is alive and Reserved in `e`, the state where the loop
+        /// started, is still Reserved or Disabled. Only a local write makes a Reserved tag
+        /// Active, and only an Active one becomes Frozen. The head assumes it
+        /// (`lemma_loop_head_sound_reserved`), so the caller fails as undecided when it does not
+        /// hold, instead of trusting the compiler's account of what the loop writes.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires monitor_wf(s), monitor_wf(e),
+            ensures
+                r == (e.count <= s.count && loop_reserved_ok(abstraction(s), abstraction(e),
+                    mask_set(!actives & live_mask(e.count as u64)))),
+        ))]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_loop_reserved"))]
+        pub fn monitor_loop_reserved(s: &MonitorState, e: &MonitorState, actives: u64) -> bool {
+            if s.count < e.count {
+                return false;
+            }
+            let reserved = !actives & monitor_live(e) & e.valid & !e.frozen & !e.active;
+            let changed = reserved & s.valid & (s.frozen | s.active);
+            #[cfg(verus_keep_ghost)]
+            proof! { lemma_loop_reserved_bits(*s, *e, actives, changed); }
+            changed == 0
         }
     };
 }
