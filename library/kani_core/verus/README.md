@@ -108,7 +108,7 @@ A mutation check measures what the theorems protect. It applies one-line changes
 the executable code of `kani_aliasing_monitor!` (never to a `verus_spec` clause, a proof block
 or this crate): flipped bit operations, dropped mask terms, swapped `is_write`, skipped
 protector and initialized checks, changed comparisons, early or different results. Then it runs
-Verus on each mutant. The runner is the Tree Borrows campaign's `tbcore/scripts/verus_mutants.py`,
+Verus on each mutant. The runner is a separate script,
 outside the repository. Of 210 mutants covering every function of the monitor, Verus
 0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
 the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
