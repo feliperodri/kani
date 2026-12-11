@@ -70,14 +70,18 @@ macro_rules! kani_aliasing {
         static mut ALIASING_STATE: MonitorState = monitor_new();
 
         /// Tags passed across calls. A caller records the tags of the pointers in the arguments
-        /// of a direct call, keyed by the callee; the callee records the tags in the value it
-        /// returns, keyed by itself.
+        /// of a call, keyed by the callee (for a direct call), the trait method (for a call
+        /// through `dyn`) or the address of the function called (for a call through a function
+        /// pointer); the callee records the tags in the value it returns, keyed by itself.
         struct CallState {
             call_callee: u64,
             call_tags: [u8; 8],
             ret_callee: u64,
             /// The trait method the function that returned implements, for calls through `dyn`.
             ret_method: u64,
+            /// The address of the function that returned, for calls through function pointers
+            /// (0 if the checks cannot name it).
+            ret_addr: u64,
             ret_tags: [u8; 4],
             /// Incremented when memory may have been written without instrumentation: it is
             /// part of every object's epoch.
@@ -106,6 +110,7 @@ macro_rules! kani_aliasing {
             call_tags: [UNKNOWN_TAG; MAX_ARG_TAGS],
             ret_callee: 0,
             ret_method: 0,
+            ret_addr: 0,
             ret_tags: [UNKNOWN_TAG; MAX_RET_TAGS],
             generation: 0,
             spec: 0,
@@ -140,6 +145,7 @@ macro_rules! kani_aliasing {
             monitor_initialize(state!(), super::any_raw(), super::any_raw());
             calls!().call_callee = 0;
             calls!().ret_callee = 0;
+            calls!().ret_addr = 0;
             calls!().generation = 0;
             calls!().spec = 0;
             calls!().tracked_exposed = 0;
@@ -853,8 +859,8 @@ macro_rules! kani_aliasing {
             }
         }
 
-        /// Record the tags of the pointers in the arguments of a direct call to `callee`, in
-        /// the order the compiler lists them.
+        /// Record the tags of the pointers in the arguments of a call to `callee` (see
+        /// `CallState`), in the order the compiler lists them.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingPushCallModel"]
         #[allow(clippy::too_many_arguments)]
@@ -880,19 +886,23 @@ macro_rules! kani_aliasing {
         }
 
         /// The tag of the `index`-th pointer in the arguments of `callee`, if the pending call is
-        /// a direct call to `callee`, or a call through `dyn` to the trait method `method` that
-        /// `callee` implements (0 if none); the unknown tag otherwise.
+        /// a direct call to `callee`, a call through `dyn` to the trait method `method` that
+        /// `callee` implements (0 if none), or a call through a function pointer to `addr`, the
+        /// address of `callee` (0 if the checks cannot name it); the unknown tag otherwise.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingArgTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_arg_tag")]
-        fn aliasing_arg_tag(callee: u64, method: u64, index: usize) -> u8 {
+        fn aliasing_arg_tag(callee: u64, method: u64, addr: u64, index: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
                 return UNKNOWN_TAG;
             }
             let c = calls!();
             let pending = c.call_callee;
-            if pending != 0 && (pending == callee || pending == method) && index < MAX_ARG_TAGS {
+            if pending != 0
+                && (pending == callee || pending == method || pending == addr)
+                && index < MAX_ARG_TAGS
+            {
                 c.call_tags[index]
             } else {
                 UNKNOWN_TAG
@@ -942,6 +952,7 @@ macro_rules! kani_aliasing {
         fn aliasing_return(
             callee: u64,
             method: u64,
+            addr: u64,
             frame_count: u8,
             tag0: u8,
             tag1: u8,
@@ -959,6 +970,7 @@ macro_rules! kani_aliasing {
             let c = calls!();
             c.ret_callee = callee;
             c.ret_method = method;
+            c.ret_addr = addr;
             c.ret_tags = [tag0, tag1, tag2, tag3];
             // A function that creates no tags passes `UNKNOWN_TAG` as its frame count: it drops
             // nothing (`monitor_return` keeps every tag then).
@@ -1056,9 +1068,10 @@ macro_rules! kani_aliasing {
             code
         }
 
-        /// The tag of the `index`-th pointer in the value the call to `callee` (a function, or a
-        /// trait method called through `dyn`) that just returned produced, if the function that
-        /// returned recorded it; the unknown tag otherwise.
+        /// The tag of the `index`-th pointer in the value the call to `callee` (a function, a
+        /// trait method called through `dyn`, or the address of a function called through a
+        /// function pointer) that just returned produced, if the function that returned recorded
+        /// it; the unknown tag otherwise.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingRetTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_ret_tag")]
@@ -1069,7 +1082,7 @@ macro_rules! kani_aliasing {
             }
             let c = calls!();
             if callee != 0
-                && (c.ret_callee == callee || c.ret_method == callee)
+                && (c.ret_callee == callee || c.ret_method == callee || c.ret_addr == callee)
                 && index < MAX_RET_TAGS
             {
                 c.ret_tags[index]
@@ -1089,6 +1102,7 @@ macro_rules! kani_aliasing {
             }
             calls!().ret_callee = 0;
             calls!().ret_method = 0;
+            calls!().ret_addr = 0;
         }
     };
 }

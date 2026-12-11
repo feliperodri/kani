@@ -14,8 +14,10 @@
 //! - Every read or write of a place that goes through a single dereference of a tagged local (or
 //!   of a `Box`), and every access to a local whose address is taken, calls the library to check
 //!   the access and update the state, and asserts that the access breaks no rule.
-//! - Direct calls pass the tags of up to four pointer arguments, and of a returned pointer,
-//!   through a small buffer in the library, keyed by an identifier of the callee.
+//! - Calls pass the tags of up to four pointer arguments, and of a returned pointer, through a
+//!   small buffer in the library, keyed by an identifier of the callee (for a direct call), of the
+//!   trait method (for a call through `dyn`), or by the address of the function (for a call
+//!   through a function pointer). `black_box` returns its argument's tag.
 //! - A pointer written to memory (through a dereference, or to a local whose address is taken or
 //!   that holds pointers in an array) has its tag stored in CBMC's shadow memory, and a pointer
 //!   read from memory gets the tag stored there. Every other write to memory forgets the tags in
@@ -33,8 +35,8 @@
 //! so accesses to it through pointers created from integers stop being decided.
 //!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
-//! memory where no tag was stored, pointers returned by indirect calls, and integer to pointer
-//! casts.
+//! memory where no tag was stored, pointers returned by calls that the buffer cannot name (such as
+//! a call through a function pointer to a shim), and integer to pointer casts.
 //! An access through an unknown tag to the tracked byte fails as an unsupported construct, so
 //! that a harness never verifies because of what the checks could not see.
 //!
@@ -70,7 +72,7 @@ use rustc_public::mir::{
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
-    AdtKind, Allocation, ConstantKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst,
+    Abi, AdtKind, Allocation, ConstantKind, Discr, FnDef, GenericArgKind, GenericArgs, MirConst,
     RigidTy, Span, Ty, TyKind, UintTy,
 };
 use rustc_public::{CrateDef, CrateDefType};
@@ -343,6 +345,17 @@ fn discr_as_u128(discr: &Discr) -> u128 {
     }
 }
 
+/// How a call names its callee in the library's call buffer (`aliasing_push_call`).
+#[derive(Debug, Clone)]
+enum CallKey {
+    /// The identifier of a function (`instance_id`), or of a trait method called through `dyn`
+    /// (`method_id`).
+    Id(u64),
+    /// A ghost local holding the address of the function that a function pointer points to
+    /// (`Action::FnAddr`). The callee names itself by the same address (`own_addr`).
+    Addr(Local),
+}
+
 /// One piece of instrumentation for an instruction.
 #[derive(Debug, Clone)]
 enum Action {
@@ -440,8 +453,11 @@ enum Action {
     },
     /// A pointer tagged with the exposed tag is created.
     NoteExposed,
-    /// Record the argument tags of a direct call.
-    PushCall { callee: u64, tags: Vec<TagValue> },
+    /// Record the argument tags of a call.
+    PushCall { callee: CallKey, tags: Vec<TagValue> },
+    /// Store in `local` the address of the function that the function pointer `func` points
+    /// to, as an integer, to name the callee of a call through it.
+    FnAddr { local: Local, func: Operand },
     /// Record the tag of the returned pointer, and drop the tags of this call. `fresh` holds,
     /// for each returned pointer, whether its tag may be one the function created (see
     /// `RetFresh`); empty if not computed.
@@ -454,9 +470,9 @@ enum Action {
     /// The reference tagged `tag_local`, which a call just consumed, is unreachable unless the
     /// callee kept it: drop it if it is the last tag.
     DropTag { tag_local: Local },
-    /// Retrieve the tag of the pointer returned by a direct call.
+    /// Retrieve the tag of the pointer returned by a call.
     /// `targets` lists, for each tag local, which pointer of the returned value it receives.
-    TakeRets { callee: u64, targets: Vec<(usize, Local)> },
+    TakeRets { callee: CallKey, targets: Vec<(usize, Local)> },
 }
 
 struct Instrumenter<'a, 'tcx> {
@@ -475,6 +491,9 @@ struct Instrumenter<'a, 'tcx> {
     /// Identifier of the trait method the instrumented function implements, if any, for calls
     /// through `dyn` (0 otherwise).
     own_method: u64,
+    /// The instrumented function, if a function pointer can point to it: its address then names
+    /// it for calls through function pointers (`own_addr`).
+    own_fn_ptr_target: Option<Instance>,
     /// How the callers of the instrumented function list its argument tags.
     arg_layout: ArgLayout,
     /// Ghost local holding the number of tags in use when the function started, if the
@@ -524,6 +543,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             address_taken,
             own_id: instance_id(instance),
             own_method: implemented_method_id(tcx, instance).unwrap_or(0),
+            own_fn_ptr_target: fn_ptr_target(tcx, body, instance),
             arg_layout: arg_layout(tcx, instance),
             frame_count: None,
             protector_tags: vec![],
@@ -963,9 +983,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 };
                 let Some(tag_local) = arg_tag_local(&self.tags, &key) else { continue };
                 let arg_tag = self.model(KaniModel::AliasingArgTag, vec![]);
+                let own_addr = self.own_addr(body, &mut source, InsertPosition::Before, span);
                 let args = vec![
                     body.new_uint_operand(self.own_id as u128, UintTy::U64, span),
                     body.new_uint_operand(self.own_method as u128, UintTy::U64, span),
+                    own_addr,
                     body.new_uint_operand(index as u128, UintTy::Usize, span),
                 ];
                 body.insert_call(
@@ -2742,12 +2764,28 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         size: args[1].clone(),
                     });
                 }
-                // Tags go through the call buffer keyed by the callee, or by the trait method for a
-                // call through `dyn`. A call through a function pointer passes none, and clears the
-                // buffer so that its callee cannot read tags pushed for an earlier call.
+                // Tags go through the call buffer keyed by the callee, by the trait method for a
+                // call through `dyn`, or by the address of the function for a call through a
+                // function pointer.
                 let direct = direct_callee(body, func);
-                let callee =
-                    direct.map(instance_id).or_else(|| virtual_method_id(self.tcx, body, func));
+                let dyn_method =
+                    if direct.is_none() { virtual_method_id(self.tcx, body, func) } else { None };
+                let callee = match (direct, dyn_method) {
+                    (Some(instance), _) => Some(CallKey::Id(instance_id(instance))),
+                    (None, Some(method)) => Some(CallKey::Id(method)),
+                    (None, None) if is_fn_ptr(func.ty(body.locals()).unwrap()) => {
+                        let span = body.blocks()[0].terminator.source_info.span;
+                        let local =
+                            body.new_local(Ty::unsigned_ty(UintTy::U64), span, Mutability::Mut);
+                        let func = match func {
+                            Operand::Move(place) => Operand::Copy(place.clone()),
+                            other => other.clone(),
+                        };
+                        before.push(Action::FnAddr { local, func });
+                        Some(CallKey::Addr(local))
+                    }
+                    (None, None) => None,
+                };
                 // A call through `dyn` that passes the receiver by value (a trait object, which
                 // holds no tracked pointer) runs the method's vtable shim, whose first argument
                 // is a raw pointer to the receiver: Miri passes the receiver's address, with the
@@ -2756,8 +2794,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // each pointer in the other arguments the tag of the one after it.
                 let receiver_tag = match args.first() {
                     Some(Operand::Copy(place) | Operand::Move(place))
-                        if direct.is_none()
-                            && callee.is_some()
+                        if dyn_method.is_some()
                             && !self.is_sized(place.ty(body.locals()).unwrap()) =>
                     {
                         Some(self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG)))
@@ -2774,10 +2811,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .take(MAX_ARG_TAGS)
                     .collect();
                 if !tags.is_empty() {
-                    match callee {
-                        Some(callee) => before.push(Action::PushCall { callee, tags }),
+                    match &callee {
+                        Some(callee) => {
+                            before.push(Action::PushCall { callee: callee.clone(), tags })
+                        }
                         None if fn_def(body, func).is_none() => {
-                            before.push(Action::PushCall { callee: 0, tags: vec![] })
+                            before.push(Action::PushCall { callee: CallKey::Id(0), tags: vec![] })
                         }
                         None => {}
                     }
@@ -2817,11 +2856,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             self.operand_tag(&args[0])
                         };
                         after.push(Action::SetTag { tag_local, value });
-                    } else if let Some(callee) = callee {
+                    } else if let Some(callee) = &callee {
                         let (taken, unknown): (Vec<_>, Vec<_>) =
                             targets.into_iter().partition(|(index, _)| *index < MAX_RET_TAGS);
                         if !taken.is_empty() {
-                            after.push(Action::TakeRets { callee, targets: taken });
+                            after.push(Action::TakeRets { callee: callee.clone(), targets: taken });
                         }
                         let assignments: Vec<_> = unknown
                             .into_iter()
@@ -2850,7 +2889,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         } else if is_pointer(dest_ty) && provenance_intrinsic(body, func) {
                             let tag = self.operand_tag(&args[0]);
                             ret_tags.push((vec![], self.read_tag_before(body, tag, &mut before)));
-                        } else if let Some(callee) = callee {
+                        } else if let Some(callee) = &callee {
                             let mut targets = vec![];
                             for (index, path) in paths.into_iter().enumerate().take(MAX_RET_TAGS) {
                                 let tag_local = body.new_local(
@@ -2862,7 +2901,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 ret_tags.push((path, TagValue::Local(tag_local)));
                             }
                             if !targets.is_empty() {
-                                after.push(Action::TakeRets { callee, targets });
+                                after.push(Action::TakeRets { callee: callee.clone(), targets });
                             }
                         }
                     }
@@ -3461,14 +3500,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 );
                 self.insert(
                     body,
-                    Action::PushCall { callee, tags: vec![TagValue::Local(tag_local)] },
+                    Action::PushCall {
+                        callee: CallKey::Id(callee),
+                        tags: vec![TagValue::Local(tag_local)],
+                    },
                     source,
                     position,
                 );
             }
             Action::PushCall { callee, tags } => {
                 let push = self.model(KaniModel::AliasingPushCall, vec![]);
-                let mut args = vec![body.new_uint_operand(callee as u128, UintTy::U64, span)];
+                let mut args = vec![call_key_operand(body, &callee, span)];
                 for index in 0..MAX_ARG_TAGS {
                     let tag = tags.get(index).cloned().unwrap_or(TagValue::Const(UNKNOWN_TAG));
                     args.push(self.tag_operand(body, tag, source, position));
@@ -3509,9 +3551,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     Some(local) => Operand::Copy(Place::from(local)),
                     None => body.new_uint_operand(UNKNOWN_TAG as u128, UintTy::U8, span),
                 };
+                let own_addr = self.own_addr(body, source, position, span);
                 let mut args = vec![
                     body.new_uint_operand(self.own_id as u128, UintTy::U64, span),
                     body.new_uint_operand(self.own_method as u128, UintTy::U64, span),
+                    own_addr,
                     frame_count,
                 ];
                 for index in 0..MAX_RET_TAGS {
@@ -3529,11 +3573,19 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 body.insert_call(&ret_model, source, position, args, ret);
             }
+            Action::FnAddr { local, func } => {
+                body.assign_to(
+                    Place::from(local),
+                    Rvalue::Cast(CastKind::Transmute, func, Ty::unsigned_ty(UintTy::U64)),
+                    source,
+                    position,
+                );
+            }
             Action::TakeRets { callee, targets } => {
                 for (index, tag_local) in targets {
                     let ret_tag = self.model(KaniModel::AliasingRetTag, vec![]);
                     let args = vec![
-                        body.new_uint_operand(callee as u128, UintTy::U64, span),
+                        call_key_operand(body, &callee, span),
                         body.new_uint_operand(index as u128, UintTy::Usize, span),
                     ];
                     body.insert_call(&ret_tag, source, position, args, Place::from(tag_local));
@@ -3792,6 +3844,50 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// A new ghost local for the state where a loop starts (see `Action::LoopEntry`).
+    /// The address of the instrumented function as an integer, if a function pointer can point
+    /// to it (`own_fn_ptr_target`), or 0: how calls through function pointers name it.
+    fn own_addr(
+        &self,
+        body: &mut MutableBody,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+        span: Span,
+    ) -> Operand {
+        let Some(instance) = self.own_fn_ptr_target else {
+            return body.new_uint_operand(0, UintTy::U64, span);
+        };
+        let fn_item = instance.ty();
+        let Some(sig) = fn_item.kind().fn_sig() else {
+            return body.new_uint_operand(0, UintTy::U64, span);
+        };
+        let safety = sig.value.safety;
+        let fn_ptr_ty = Ty::from_rigid_kind(RigidTy::FnPtr(sig));
+        let item = Operand::Constant(ConstOperand {
+            span,
+            user_ty: None,
+            const_: MirConst::try_new_zero_sized(fn_item).unwrap(),
+        });
+        let fn_ptr = body.insert_assignment(
+            Rvalue::Cast(
+                CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(safety)),
+                item,
+                fn_ptr_ty,
+            ),
+            source,
+            position,
+        );
+        let addr = body.insert_assignment(
+            Rvalue::Cast(
+                CastKind::Transmute,
+                Operand::Copy(Place::from(fn_ptr)),
+                Ty::unsigned_ty(UintTy::U64),
+            ),
+            source,
+            position,
+        );
+        Operand::Copy(Place::from(addr))
+    }
+
     fn new_snapshot(&self, body: &mut MutableBody) -> Local {
         let entry = self.model(KaniModel::AliasingLoopEntry, vec![]);
         let sig = entry.ty().kind().fn_sig().unwrap().skip_binder();
@@ -5016,9 +5112,10 @@ fn provenance_intrinsic(body: &MutableBody, func: &Operand) -> bool {
         return true;
     }
     let Some(intrinsic) = def.as_intrinsic() else { return false };
+    // `black_box` returns its argument.
     matches!(
         intrinsic.fn_name().as_str(),
-        "aggregate_raw_ptr" | "arith_offset" | "offset" | "ptr_mask"
+        "aggregate_raw_ptr" | "arith_offset" | "black_box" | "offset" | "ptr_mask"
     )
 }
 
@@ -5197,6 +5294,44 @@ fn method_id(tcx: TyCtxt, method: rustc_hir::def_id::DefId) -> u64 {
 }
 
 /// A stable identifier of a function instance, for matching callers with callees.
+/// The operand that names `callee` in the library's call buffer.
+fn call_key_operand(body: &mut MutableBody, callee: &CallKey, span: Span) -> Operand {
+    match callee {
+        CallKey::Id(id) => body.new_uint_operand(*id as u128, UintTy::U64, span),
+        CallKey::Addr(local) => Operand::Copy(Place::from(*local)),
+    }
+}
+
+/// Whether `ty` is a function pointer.
+fn is_fn_ptr(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::RigidTy(RigidTy::FnPtr(_)))
+}
+
+/// `instance`, if a function pointer can point to it: a function (not a shim) whose function
+/// item reifies to `instance` itself. A function whose function pointers point to a shim is not
+/// one (the shim is the target, and calls it directly). Neither is a shim, such as the one that
+/// a closure coerced to a function pointer is called through, whose function item has another
+/// signature than the function pointer. Nor is a function of the `rust-call` ABI (such as
+/// `<Box<dyn FnOnce()> as FnOnce<()>>::call_once`), whose function pointer takes its arguments as
+/// one tuple while its body takes them separately, or one with an unsized parameter
+/// (`unsized_fn_params`), which cannot be reified.
+fn fn_ptr_target(tcx: TyCtxt, body: &MutableBody, instance: Instance) -> Option<Instance> {
+    if instance.kind != InstanceKind::Item {
+        return None;
+    }
+    let fn_item = instance.ty();
+    let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_item.kind() else { return None };
+    let typing_env = TypingEnv::fully_monomorphized();
+    if fn_item.kind().fn_sig()?.value.abi == Abi::RustCall
+        || body.locals()[1..=body.arg_count()]
+            .iter()
+            .any(|decl| !rustc_internal::internal(tcx, decl.ty).is_sized(tcx, typing_env))
+    {
+        return None;
+    }
+    (Instance::resolve_for_fn_ptr(def, &args).ok()? == instance).then_some(instance)
+}
+
 fn instance_id(instance: Instance) -> u64 {
     let mut hasher = DefaultHasher::new();
     instance.mangled_name().hash(&mut hasher);
