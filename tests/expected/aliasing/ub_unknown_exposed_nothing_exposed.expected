@@ -1,2 +1,2 @@
-Failed Checks: Kani's aliasing checks cannot check an access through a pointer created from an integer once a pointer whose tag they do not know was exposed
+Failed Checks: Undefined Behavior: memory accessed through a pointer created from an integer, but no exposed pointer allows this access (aliasing checks)
 VERIFICATION:- FAILED
