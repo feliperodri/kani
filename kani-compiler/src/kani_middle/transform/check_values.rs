@@ -17,6 +17,7 @@ use crate::args::ExtraChecks;
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction,
 };
+use crate::kani_middle::transform::check_aliasing::is_aliasing_model;
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{Const, TyCtxt};
@@ -67,6 +68,11 @@ impl TransformPass for ValidValuePass {
     /// For every unsafe dereference or a transmute operation, we check all values are valid.
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "transform");
+        // The functions of the aliasing checks' monitor only handle Kani's own state, whose values
+        // are valid by construction, as the memory initialization pass skips them too.
+        if is_aliasing_model(instance) {
+            return (false, body);
+        }
         let mut new_body = MutableBody::from(body);
         let orig_len = new_body.blocks().len();
         // Do not cache body.blocks().len() since it will change as we add new checks.

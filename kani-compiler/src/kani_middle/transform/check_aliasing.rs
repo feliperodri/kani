@@ -4749,7 +4749,8 @@ fn is_panic_sink(tcx: TyCtxt, def: FnDef) -> bool {
 }
 
 /// Whether the aliasing checks instrument `instance`: Kani functions are not instrumented, nor
-/// is any function of the aliasing model's module (its helpers and the monitor have no marker).
+/// is any function of the aliasing model's module (its helpers and the monitor have no marker),
+/// nor any function or method of the memory initialization checks' model (`is_mem_init_model`).
 /// The body of an automatic harness is: it is the harness, so it starts the monitor, and the
 /// references it passes to the function under verification need tags.
 /// Nor is the function that registers and evaluates a loop invariant: the invariant is a
@@ -4758,6 +4759,7 @@ pub fn is_instrumented(instance: Instance) -> bool {
     is_automatic_harness(instance)
         || (KaniFunction::try_from(instance).is_err()
             && !is_aliasing_model(instance)
+            && !is_mem_init_model(instance)
             && !is_loop_contract_register_fn(instance)
             && !is_loop_invariant_closure(instance))
 }
@@ -4938,11 +4940,42 @@ pub fn is_aliasing_model(instance: Instance) -> bool {
     })
 }
 
+/// Whether `instance` is a function of the memory initialization checks' model, the module that
+/// `kani_core::kani_mem_init!` generates: a function defined directly in it, or a method of a type
+/// it defines (the tracked state's `get`, `set`, `copy`, ...). The aliasing checks do not
+/// instrument it: the model only reads and writes Kani's own state (the static marked
+/// `KaniMemoryInitializationState` and the argument buffer of unions), never the program's
+/// memory, and the program reaches it only through the instrumentation of `-Z uninit-checks`. Its
+/// accesses to that state go through references the model makes itself, which have no tags, so
+/// instrumenting it made every harness with both checks fail as unable to check them. The module
+/// is identified as the aliasing model's is (`is_kani_model_module`).
+pub fn is_mem_init_model(instance: Instance) -> bool {
+    use rustc_hir::def::DefKind;
+    if !matches!(instance.kind, InstanceKind::Item) {
+        return false;
+    }
+    rustc_middle::ty::tls::with(|tcx| {
+        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+        let module = match tcx.def_kind(def_id) {
+            DefKind::Fn => tcx.opt_parent(def_id),
+            DefKind::AssocFn => tcx
+                .opt_parent(def_id)
+                .filter(|parent| matches!(tcx.def_kind(*parent), DefKind::Impl { .. }))
+                .and_then(|implementation| tcx.opt_parent(implementation)),
+            _ => None,
+        };
+        module.is_some_and(|module| {
+            is_kani_model_module(tcx, module, "mem_init", "KaniMemoryInitializationState")
+        })
+    })
+}
+
 thread_local! {
-    /// `is_aliasing_model_module`'s answers, by the module's `DefPathHash` (a definition's identity
-    /// across sessions): codegen asks at every call of a model function.
-    static MODEL_MODULES: std::cell::RefCell<HashMap<rustc_span::def_id::DefPathHash, bool>> =
-        Default::default();
+    /// `is_kani_model_module`'s answers, by the module's `DefPathHash` (a definition's identity
+    /// across sessions) and the model's name: codegen asks at every call of a model function.
+    static MODEL_MODULES: std::cell::RefCell<
+        HashMap<(rustc_span::def_id::DefPathHash, &'static str), bool>,
+    > = Default::default();
 }
 
 /// Whether `module` is the module that `kani_core::kani_aliasing!` generates: `aliasing` at the
@@ -4951,22 +4984,36 @@ thread_local! {
 /// state, the static marked `KaniAliasingState`. A module of the same name in another crate, or one
 /// that does not define that state, is not.
 fn is_aliasing_model_module(tcx: TyCtxt, module: rustc_span::def_id::DefId) -> bool {
+    is_kani_model_module(tcx, module, "aliasing", "KaniAliasingState")
+}
+
+/// Whether `module` is the module `name` that one of Kani's library macros generates: `name` at the
+/// root of the Kani library (crate `kani`, `kani_lib!(kani)`), or `kani::name` at the root of
+/// `core` (`kani_lib!(core)`, when verifying the standard library), and it defines the model's
+/// state, the static marked `marker`. A module of the same name in another crate, or one that does
+/// not define that state, is not.
+fn is_kani_model_module(
+    tcx: TyCtxt,
+    module: rustc_span::def_id::DefId,
+    name: &'static str,
+    marker: &str,
+) -> bool {
     use rustc_hir::def::{DefKind, Res};
-    let key = tcx.def_path_hash(module);
+    let key = (tcx.def_path_hash(module), name);
     if let Some(known) = MODEL_MODULES.with(|cache| cache.borrow().get(&key).copied()) {
         return known;
     }
     let path: &[&str] = match tcx.crate_name(module.krate).as_str() {
-        "kani" => &["aliasing"],
-        "core" => &["kani", "aliasing"],
+        "kani" => &[name],
+        "core" => &["kani", name],
         _ => &[],
     };
     let def_path = tcx.def_path(module).data;
     let is_model = tcx.def_kind(module) == DefKind::Mod
         && !path.is_empty()
         && def_path.len() == path.len()
-        && def_path.iter().zip(path).all(|(segment, name)| {
-            segment.data.get_opt_name().is_some_and(|segment| segment.as_str() == *name)
+        && def_path.iter().zip(path).all(|(segment, expected)| {
+            segment.data.get_opt_name().is_some_and(|segment| segment.as_str() == *expected)
         })
         && {
             let children = match module.as_local() {
@@ -4977,8 +5024,7 @@ fn is_aliasing_model_module(tcx: TyCtxt, module: rustc_span::def_id::DefId) -> b
             children.iter().any(|child| match child.res {
                 Res::Def(DefKind::Static { .. }, id) if child.reexport_chain.is_empty() => {
                     let item = rustc_public::CrateItem(rustc_internal::stable(id));
-                    crate::kani_middle::attributes::fn_marker(item).as_deref()
-                        == Some("KaniAliasingState")
+                    crate::kani_middle::attributes::fn_marker(item).as_deref() == Some(marker)
                 }
                 _ => false,
             })

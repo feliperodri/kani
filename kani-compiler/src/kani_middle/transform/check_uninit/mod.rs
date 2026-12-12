@@ -19,6 +19,7 @@ use rustc_public::{
 use std::collections::HashMap;
 
 use crate::kani_middle::kani_functions::{KaniFunction, KaniModel};
+use crate::kani_middle::transform::check_aliasing::is_aliasing_model;
 pub use delayed_ub::DelayedUbPass;
 pub use ptr_uninit::UninitPass;
 pub(crate) use ptr_uninit::{is_harness, raw_ptr_arg};
@@ -133,6 +134,14 @@ impl<'a> UninitInstrumenter<'a> {
         // Need to break infinite recursion when memory initialization checks are inserted, so the
         // internal functions responsible for memory initialization are skipped.
         if KaniFunction::try_from(instance).map(|f| SKIPPED_ITEMS.contains(&f)).unwrap_or(false) {
+            return (false, body);
+        }
+        // The functions of the aliasing checks' monitor are skipped for the same reason. Their state
+        // is Kani's own and always initialized. The memory initialization functions called by this
+        // instrumentation use standard library helpers (e.g. `to_raw_parts`), which the aliasing
+        // checks instrument with calls into the monitor, so an instrumented monitor function would
+        // call itself without end. Both the per-function pass and the delayed UB pass come here.
+        if is_aliasing_model(instance) {
             return (false, body);
         }
 
