@@ -285,7 +285,7 @@ const MAX_PATHS_PER_LOCAL: usize = 16;
 /// many pointers function entry enumerates in each such part to fail in their own enum variants.
 const MAX_RETAG_SEARCH_DEPTH: usize = 32;
 const MAX_CUT_PATHS: usize = 64;
-/// How many levels below a `Box` its pointer is: `Box.0: Unique`, `Unique.0: NonNull`,
+/// How many levels below a `Box` its pointer is: `Box.0: BoxRaw`, `BoxRaw.0: NonNull`,
 /// `NonNull.0: pattern type`, field 0 of which is the pointer (the path that `retag_kind` takes for
 /// the pointer of a `Box`).
 const BOX_POINTER_DEPTH: usize = 4;
@@ -305,8 +305,8 @@ enum ArgLayout {
     EnvOnly,
 }
 
-/// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box`, which is
-/// retagged like a mutable reference but only weakly protected.
+/// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box` with the
+/// global allocator, which is retagged like a mutable reference but only weakly protected.
 #[derive(Debug, Clone, Copy)]
 struct RetagKind {
     is_shared: bool,
@@ -1144,11 +1144,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             out.push(prefix);
             return;
         }
-        // Only the type of a `Box` says that Miri retags the pointer inside it (`retag_kind`): the
-        // types in between hold a raw pointer, for which `may_hold_retag` is false. A depth bound
-        // that falls inside a `Box` would therefore drop its retag silently, so such a `Box` is cut
-        // as a whole. The walk below still visits its fields, which keeps `out` unchanged.
-        if ty.kind().is_box() && depth < BOX_POINTER_DEPTH {
+        // Only the type of a `Box` with the global allocator says that Miri retags the pointer
+        // inside it (`retag_kind`): the types in between hold a raw pointer, for which
+        // `may_hold_retag` is false. A depth bound that falls inside such a `Box` would therefore
+        // drop its retag silently, so the `Box` is cut as a whole. The walk below still visits its
+        // fields, which keeps `out` unchanged. Miri does not retag the pointer of a `Box` with
+        // another allocator, and the walk cuts the references in its allocator like those of any
+        // other field.
+        if self.is_box_global(ty) && depth < BOX_POINTER_DEPTH {
             cut.push(prefix.clone());
         }
         let internal = rustc_internal::internal(self.tcx, ty);
@@ -1215,15 +1218,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// Whether a value of type `ty` may hold a pointer that Miri retags when it is a function
-    /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box`, outside unions,
-    /// `MaybeDangling`, `ManuallyDrop` and coroutines (see `retag_kind`). `true` for a type
-    /// nested more than `depth` levels deep, which this does not inspect, and for a trait object,
-    /// whose value may have any type.
+    /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box` with the global
+    /// allocator, outside unions, `MaybeDangling`, `ManuallyDrop` and coroutines (see
+    /// `retag_kind`). `true` for a type nested more than `depth` levels deep, which this does not
+    /// inspect, and for a trait object, whose value may have any type.
     fn may_hold_retag(&self, ty: Ty, depth: usize) -> bool {
         if let Some(pointee) = ty.kind().is_ref().then(|| ty.kind().builtin_deref(true)).flatten() {
             return pointee.mutability == Mutability::Not || self.is_unpin(pointee.ty);
         }
-        if ty.kind().is_box() {
+        // A `Box` with another allocator holds a raw pointer, which Miri does not retag, and its
+        // allocator, whose fields Miri visits like those of a struct: the fields are inspected
+        // below.
+        if self.is_box_global(ty) {
             return true;
         }
         let internal = rustc_internal::internal(self.tcx, ty);
@@ -1432,8 +1438,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// How the pointer at `path` inside a value of type `ty` is retagged, if it is: references,
-    /// and the pointer inside a `Box`, whose pointee type is not pinned (Miri does not retag
-    /// mutable references and `Box`es to types that are not `Unpin`).
+    /// and the pointer inside a `Box` with the global allocator, whose pointee type is not pinned
+    /// (Miri does not retag mutable references and `Box`es to types that are not `Unpin`). Miri
+    /// treats the pointer of a `Box` with any other allocator like a raw pointer: no new tag, no
+    /// read and no protector, at function entry or at a copy. It keeps the tag of the pointer it
+    /// was built from.
     fn retag_kind(&self, ty: Ty, path: &[PathElem]) -> Option<RetagKind> {
         let tys = self.path_tys(ty, path)?;
         // Miri does not retag inside `MaybeDangling`, `ManuallyDrop` or a coroutine.
@@ -1450,10 +1459,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let is_shared = pointee.mutability == Mutability::Not;
             (pointee.ty, RetagKind { is_shared, is_box: false })
         } else {
-            // The raw pointer inside a `Box`: `Box.0: Unique`, `Unique.0: NonNull`,
-            // `NonNull.0: pattern type`, field 0 of which is the pointer.
+            // The raw pointer inside a `Box` with the global allocator: `Box.0: BoxRaw`,
+            // `BoxRaw.0: NonNull`, `NonNull.0: pattern type`, field 0 of which is the pointer.
+            // (The allocator `Global` has no fields, so no other raw pointer is four levels below
+            // such a `Box`.)
             let n = tys.len();
-            if n < 5 || !tys[n - 5].kind().is_box() || !leaf.kind().is_raw_ptr() {
+            if n < 5 || !self.is_box_global(tys[n - 5]) || !leaf.kind().is_raw_ptr() {
                 return None;
             }
             let pointee = leaf.kind().builtin_deref(true)?.ty;
@@ -3818,6 +3829,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
 
     fn is_freeze(&self, ty: Ty) -> bool {
         rustc_internal::internal(self.tcx, ty).is_freeze(self.tcx, TypingEnv::fully_monomorphized())
+    }
+
+    /// Whether `ty` is a `Box` with the global allocator: `Box<T>`, or `Box<T, A>` where `A` is
+    /// the `global_alloc_ty` lang item (`alloc::alloc::Global`). Miri retags only these `Box`es
+    /// (`tb_retag_ptr_value` and `sb_retag_ptr_value` test rustc's `Ty::is_box_global`, used
+    /// here too).
+    fn is_box_global(&self, ty: Ty) -> bool {
+        rustc_internal::internal(self.tcx, ty).is_box_global(self.tcx)
     }
 }
 
