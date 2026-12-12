@@ -1,0 +1,30 @@
+// Copyright Kani Contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// kani-flags: -Z aliasing-checks
+
+// The control of `ub_copy_retag_too_deep` with the `&mut Cell` eight levels deep, where the
+// checks track it: they perform its retag at `let _t = w;`, which freezes `m`, and catch the last
+// write through `m`.
+use std::cell::Cell;
+
+struct W0<'a>(&'a mut Cell<i32>);
+struct W1<'a>(W0<'a>);
+struct W2<'a>(W1<'a>);
+struct W3<'a>(W2<'a>);
+struct W4<'a>(W3<'a>);
+struct W5<'a>(W4<'a>);
+struct W6<'a>(W5<'a>);
+struct W7<'a>(W6<'a>);
+
+#[kani::proof]
+fn control_ub_copy_retag_depth_eight() {
+    let mut x = Cell::new(0);
+    let p = &raw mut x;
+    let a: &mut Cell<i32> = unsafe { &mut *p };
+    let m: &mut i32 = unsafe { &mut *(a as *mut Cell<i32> as *mut i32) };
+    #[allow(unused_braces)]
+    let w = W7(W6(W5(W4(W3(W2(W1(W0({ a }))))))));
+    *m = 1;
+    let _t = w; // the retag of the nested `&mut Cell` freezes `m`
+    *m = 2;
+}

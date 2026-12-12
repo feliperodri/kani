@@ -144,6 +144,11 @@ const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this func
     reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
     inside a slice or trait object passed by value, for them to track its tag, so they cannot \
     protect it while the function runs";
+/// A reference or `Box` in a value copied with a retag that the copy's retags cannot cover (see
+/// `copy_retag_paths`).
+const MSG_UNTRACKED_COPY_RETAG: &str = "Kani's aliasing checks cannot check this copy: a \
+    reference or Box in the copied value is nested too deeply or comes after too many pointers \
+    for them to track its tag, so they cannot perform the retag that the copy performs on it";
 /// The result of the check where an iteration of a loop with a contract ends (`LoopLatch`).
 const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
     iteration changed the permission of a reference or pointer that the state at the loop head \
@@ -618,7 +623,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let mut seen = HashSet::new();
             for root in cut {
                 self.untracked_retags(
-                    local,
+                    &Place::from(local),
                     ty,
                     &root,
                     &tracked,
@@ -1256,14 +1261,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_retag(field_ty, depth - 1))
     }
 
-    /// The guards of the retags Miri performs, when the function starts, on the pointers inside
-    /// the part at `root` of the argument `local` (of type `ty`) that the tracked paths leave
-    /// out: each such pointer's own guard, enumerated within bounds of their own
-    /// (`MAX_CUT_PATHS`), and for a part these bounds cut again, the guard down to that part.
-    /// `seen` holds the paths already reported, and `tracked` the tracked ones.
+    /// The guards of the retags Miri performs on the pointers inside the part at `root` of the
+    /// value at `base` (of type `ty`) that the tracked paths leave out, when a function starts
+    /// (`base` is an argument) or when the value is copied with a retag: each such pointer's own
+    /// guard, enumerated within bounds of their own (`MAX_CUT_PATHS`), and for a part these
+    /// bounds cut again, the guard down to that part. `seen` holds the paths already reported,
+    /// and `tracked` the tracked ones.
     fn untracked_retags(
         &self,
-        local: Local,
+        base: &Place,
         ty: Ty,
         root: &[PathElem],
         tracked: &HashSet<Vec<PathElem>>,
@@ -1277,7 +1283,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .any(|ty| rustc_internal::internal(self.tcx, *ty).is_like_maybe_dangling())
             })
         };
-        let guard = |path: &[PathElem]| self.path_place(local, ty, path).map_or(vec![], |(_, g)| g);
+        let guard =
+            |path: &[PathElem]| self.path_place_from(base, ty, path).map_or(vec![], |(_, g)| g);
         if dangling(root) {
             return;
         }
@@ -1308,6 +1315,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 out.push(guard(&path));
             }
         }
+    }
+
+    /// The pointers of a value of type `ty` copied with a retag to `place`: the paths that the
+    /// copy retags (those of `flat_paths`), and the guards of the retags Miri performs on the
+    /// pointers these paths leave out (past `MAX_PATH_DEPTH` or `MAX_PATHS_PER_LOCAL`), which the
+    /// checks cannot perform. Each retag reads through the pointer's tag, which can disable or
+    /// freeze other tags: skipping it would miss the violations that read causes.
+    fn copy_retag_paths(&self, place: &Place, ty: Ty) -> (Vec<Vec<PathElem>>, Vec<Guard>) {
+        let mut paths = vec![];
+        let mut cut = vec![];
+        self.pointer_paths(ty, vec![], MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, &mut paths, &mut cut);
+        let tracked: HashSet<Vec<PathElem>> = paths.iter().cloned().collect();
+        let mut seen = HashSet::new();
+        let mut untracked = vec![];
+        for root in cut {
+            self.untracked_retags(place, ty, &root, &tracked, &mut seen, &mut untracked);
+        }
+        (paths, untracked)
     }
 
     /// The type of field `field` of variant `variant` (`None` for a struct, tuple, closure or
@@ -2280,34 +2305,40 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         self.read_operand(body, operand, &mut actions);
                         new_tag = Some(self.operand_tag(operand));
                         // Miri retags the references and `Box`es in a value copied with a
-                        // retag, once it is in its place.
+                        // retag, once it is in its place: here those of a destination whose
+                        // pointers have tag locals (one in memory is retagged with the tags it
+                        // stores, below). A pointer whose local's bounds give it no tag local,
+                        // and one the bounds of the destination's type leave out, cannot be
+                        // retagged: the copy fails as unsupported where Miri retags it.
                         if matches!(with_retag, rustc_public::mir::WithRetag::Yes)
+                            && !self.is_memory(lhs)
                             && let Some((local, prefix)) = path_key(lhs)
                         {
-                            let lhs_ty = lhs.ty(body.locals()).unwrap();
-                            for suffix in self.flat_paths(lhs_ty) {
-                                let mut full = prefix.clone();
-                                full.extend_from_slice(&suffix);
-                                let Some(&tag_local) = self.tags.get(&(local, full)) else {
-                                    continue;
-                                };
+                            let (paths, mut untracked) = self.copy_retag_paths(lhs, lhs_ty);
+                            for suffix in paths {
                                 let Some(kind) = self.retag_kind(lhs_ty, &suffix) else {
                                     continue;
                                 };
-                                let Some((ptr, guard)) = self.path_place_from(lhs, lhs_ty, &suffix)
-                                else {
-                                    continue;
-                                };
-                                after.extend(self.retag(
-                                    body,
-                                    &ptr,
-                                    kind,
-                                    TagValue::Local(tag_local),
-                                    tag_local,
-                                    false,
-                                    guard,
-                                ));
+                                let mut full = prefix.clone();
+                                full.extend_from_slice(&suffix);
+                                let tag_local = self.tags.get(&(local, full)).copied();
+                                match (tag_local, self.path_place_from(lhs, lhs_ty, &suffix)) {
+                                    (Some(tag_local), Some((ptr, guard))) => {
+                                        after.extend(self.retag(
+                                            body,
+                                            &ptr,
+                                            kind,
+                                            TagValue::Local(tag_local),
+                                            tag_local,
+                                            false,
+                                            guard,
+                                        ));
+                                    }
+                                    (None, Some((_, guard))) => untracked.push(guard),
+                                    (_, None) => untracked.push(vec![]),
+                                }
                             }
+                            untracked_copy_retags(untracked, &mut after);
                         }
                     }
                     Rvalue::Cast(cast_kind, operand, _) => {
@@ -2438,29 +2469,45 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     actions.push(Action::SetTags { assignments });
                 }
                 if stores_tags {
+                    // Miri retags the references and `Box`es in a value copied with a retag: the
+                    // new tag is the one stored. The pointers the stored paths leave out have
+                    // no tag, and their retags fail as unsupported.
+                    let retags =
+                        matches!(rvalue, Rvalue::Use(_, rustc_public::mir::WithRetag::Yes));
+                    let (paths, mut untracked) = if retags {
+                        self.copy_retag_paths(lhs, lhs_ty)
+                    } else {
+                        (self.flat_paths(lhs_ty), vec![])
+                    };
                     // The tags are read before the write, which may overwrite where they are.
                     let mut tags = vec![];
-                    for suffix in self.flat_paths(lhs_ty) {
+                    for suffix in paths {
                         let tag = if suffix.is_empty() {
                             TagValue::Local(dest.unwrap())
                         } else {
                             self.rvalue_subtag(rvalue, lhs_ty, &suffix)
                         };
                         let mut tag = self.read_tag_before(body, tag, &mut actions);
-                        // Miri retags the references and `Box`es in a value copied with a retag:
-                        // the new tag is the one stored.
-                        if matches!(rvalue, Rvalue::Use(_, rustc_public::mir::WithRetag::Yes))
-                            && let Some(kind) = self.retag_kind(lhs_ty, &suffix)
-                            && let Some((ptr, guard)) = self.path_place_from(lhs, lhs_ty, &suffix)
-                        {
-                            let new_tag =
-                                body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
-                            after.extend(self.retag(body, &ptr, kind, tag, new_tag, false, guard));
-                            tag = TagValue::Local(new_tag);
+                        if retags && let Some(kind) = self.retag_kind(lhs_ty, &suffix) {
+                            match self.path_place_from(lhs, lhs_ty, &suffix) {
+                                Some((ptr, guard)) => {
+                                    let new_tag = body.new_local(
+                                        Ty::unsigned_ty(UintTy::U8),
+                                        span,
+                                        Mutability::Mut,
+                                    );
+                                    after.extend(
+                                        self.retag(body, &ptr, kind, tag, new_tag, false, guard),
+                                    );
+                                    tag = TagValue::Local(new_tag);
+                                }
+                                None => untracked.push(vec![]),
+                            }
                         }
                         tags.push((suffix, tag));
                     }
                     self.store_tags(lhs, lhs_ty, tags, &mut after);
+                    untracked_copy_retags(untracked, &mut after);
                 }
             }
             StatementKind::SetDiscriminant { place, variant_index } => {
@@ -3861,6 +3908,25 @@ fn path_key(place: &Place) -> Option<PathKey> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some((place.local, path))
+}
+
+/// Fail as unsupported, in the enum variants of each of `guards`, for the retags of a copy that
+/// the checks cannot perform (see `copy_retag_paths`), once the value is in its place. An empty
+/// guard holds in every variant, so one check for it covers the others.
+fn untracked_copy_retags(guards: Vec<Guard>, after: &mut Vec<Action>) {
+    let mut unique: Vec<Guard> = vec![];
+    for guard in guards {
+        if guard.is_empty() {
+            unique = vec![vec![]];
+            break;
+        }
+        if !unique.contains(&guard) {
+            unique.push(guard);
+        }
+    }
+    for guard in unique {
+        after.push(Action::UnsupportedIf { guard, msg: MSG_UNTRACKED_COPY_RETAG.to_string() });
+    }
 }
 
 /// The block of an instrumented instruction.
