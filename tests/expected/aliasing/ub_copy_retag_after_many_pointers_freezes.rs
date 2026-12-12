@@ -6,6 +6,9 @@
 // track. The 17th reference of `s` is a `&mut Cell`, which the write through its sibling `m`
 // leaves usable. Miri retags it at `let _t = s;`: a read through it, foreign to the active `m`,
 // which freezes `m`, so the last write through `m` is undefined behavior.
+// Miri retags the value where the literal builds it too (a typed write validated under the
+// default retag mode), and the checks cannot track the pointer past the bound there either:
+// they fail as unsupported at the literal, before the copy.
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]

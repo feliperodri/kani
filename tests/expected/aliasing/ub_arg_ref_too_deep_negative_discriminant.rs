@@ -4,6 +4,9 @@
 
 // A `&mut` nested too deeply for the checks to track, inside an enum variant with a negative
 // discriminant: the checks must fail in the active variant.
+// Miri also retags the value where it is built (a struct or array literal, a typed write
+// validated under the default retag mode), and the checks cannot track the pointer there
+// either: they fail as unsupported where the value is built, before the call.
 struct W0<'a>(&'a mut i32);
 struct W1<'a>(W0<'a>);
 struct W2<'a>(W1<'a>);

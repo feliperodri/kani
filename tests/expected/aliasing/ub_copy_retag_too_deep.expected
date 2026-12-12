@@ -1,2 +1,2 @@
-Failed Checks: Kani's aliasing checks cannot check this copy: a reference or Box in the copied value is nested too deeply or comes after too many pointers for them to track its tag, so they cannot perform the retag that the copy performs on it
+Failed Checks: Kani's aliasing checks cannot check this value: a reference or Box in it is nested too deeply or comes after too many pointers for them to track its tag, so they cannot perform the retag that Miri performs once the value is written
 VERIFICATION:- FAILED

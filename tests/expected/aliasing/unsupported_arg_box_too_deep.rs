@@ -4,6 +4,9 @@
 
 // The control of `ub_arg_box_too_deep`: the write happens after the call. Miri accepts it, but the
 // checks still cannot protect the nested `Box`, so they are inconclusive.
+// Miri also retags the value where it is built (a struct or array literal, a typed write
+// validated under the default retag mode), and the checks cannot track the pointer there
+// either: they fail as unsupported where the value is built, before the call.
 struct B0(Box<i32>);
 struct B1(B0);
 struct B2(B1);

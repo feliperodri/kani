@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
 
-// `Box::new_in` with an allocator that holds a reference. Miri accepts the program. The checks
-// lose the tags of the `Box`: `Box::assume_init` transmutes the whole `Box<MaybeUninit<u8>, A>`,
-// and a transmute keeps the tag only of a value holding a single pointer, while this `Box` holds
-// two (its pointer and the allocator's reference). The accesses through the `Box` must fail as
-// unsupported rather than pass.
+// `Box::new_in` with an allocator that holds a reference. Miri accepts the program.
+// `Box::assume_init` transmutes the whole `Box<MaybeUninit<u8>, A>`, which Miri retags at the
+// source type too, and the checks cannot match the source's two pointers (the `Box`'s and the
+// allocator's reference) with the destination's, so the transmute fails as unsupported rather
+// than pass.
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::ptr::NonNull;
 

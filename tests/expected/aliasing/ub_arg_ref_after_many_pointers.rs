@@ -4,6 +4,9 @@
 
 // Writing through an alias of a protected `&mut` argument field that comes after more pointers
 // than the checks track in one value.
+// Miri also retags the value where it is built (a struct or array literal, a typed write
+// validated under the default retag mode), and the checks cannot track the pointer there
+// either: they fail as unsupported where the value is built, before the call.
 struct S<'a>([*const i32; 16], &'a mut i32);
 
 #[inline(never)]

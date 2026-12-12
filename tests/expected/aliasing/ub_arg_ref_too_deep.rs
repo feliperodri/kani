@@ -5,6 +5,9 @@
 // Writing through an alias of a protected `&mut` argument nested deeper than the pointers whose
 // tags the checks track in one value. Miri retags and protects it at function entry; the checks
 // cannot, so they must fail as unsupported rather than pass.
+// Miri also retags the value where it is built (a struct or array literal, a typed write
+// validated under the default retag mode), and the checks cannot track the pointer there
+// either: they fail as unsupported where the value is built, before the call.
 struct W0<'a>(&'a mut i32);
 struct W1<'a>(W0<'a>);
 struct W2<'a>(W1<'a>);

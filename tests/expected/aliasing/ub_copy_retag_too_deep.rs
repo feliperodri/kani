@@ -6,6 +6,9 @@
 // checks track in one value. Miri retags it at `let _t = w;`: a read through it, foreign to the
 // active `m`, which freezes `m`, so the last write through `m` is undefined behavior. The checks
 // cannot perform that retag, so they must fail as unsupported rather than pass.
+// Miri retags the value where the literal builds it too (a typed write validated under the
+// default retag mode), and the checks cannot track the pointer past the bound there either:
+// they fail as unsupported at the literal, before the copy.
 use std::cell::Cell;
 
 struct W0<'a>(&'a mut Cell<i32>);

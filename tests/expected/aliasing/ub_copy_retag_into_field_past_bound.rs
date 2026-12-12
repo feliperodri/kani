@@ -8,6 +8,9 @@
 // Miri retags the reference at both copies. The first retag reads through it, foreign to the
 // active `m`, which freezes `m`, so the last write through `m` is undefined behavior. The checks
 // cannot perform the second retag, so they fail as unsupported there.
+// Miri retags the value where the literal builds it too (a typed write validated under the
+// default retag mode), and the checks cannot track the pointer past the bound there either:
+// they fail as unsupported at the literal, before the copy.
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]

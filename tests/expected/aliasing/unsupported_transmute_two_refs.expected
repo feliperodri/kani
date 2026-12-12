@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this transmute: Miri also retags the references and Boxes of the value at its source type, and the checks cannot match them with the pointers of the destination type
+VERIFICATION:- FAILED

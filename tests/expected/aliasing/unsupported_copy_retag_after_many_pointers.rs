@@ -5,6 +5,9 @@
 // The control of `ub_copy_retag_after_many_pointers`: no access invalidates the 17th reference
 // before the copy retags it. Miri accepts the program, but the checks still cannot perform that
 // retag, so they are inconclusive.
+// Miri retags the value where the literal builds it too (a typed write validated under the
+// default retag mode), and the checks cannot track the pointer past the bound there either:
+// they fail as unsupported at the literal, before the copy.
 #[derive(Clone, Copy)]
 struct Four<'a>(&'a i32, &'a i32, &'a i32, &'a i32);
 struct S<'a>(Four<'a>, Four<'a>, Four<'a>, Four<'a>, &'a mut i32);
