@@ -643,7 +643,9 @@ fn shadow_builtin(gcx: &mut GotocCtx, name: &str, ret: Type, loc: Location) -> E
     gcx.ensure(name, |_, _| {
         GotoSymbol::function(name, typ.clone(), None, name, loc).with_is_extern(true)
     });
-    Expr::symbol_expression(name, typ)
+    // CBMC's linker needs a location on symbol expressions whose symbol C code (`kani_lib.c`)
+    // declares with another type.
+    Expr::symbol_expression(name, typ).with_location(loc)
 }
 
 /// Declares the aliasing checks' shadow-memory fields, for every object
@@ -762,10 +764,13 @@ impl GotocHook for AliasingShadowField {
                 gcx.codegen_place_stable(assign_to, loc)
             );
             let ret_type = ret_place.goto_expr.typ().clone();
-            let get = shadow_builtin(gcx, "__CPROVER_get_field", field_type.clone(), loc);
+            // The C front end gives `__CPROVER_get_field` the return type `int`
+            // (`c_typecheck_shadow_memory_builtin.cpp`); use the same, as `kani_lib.c` calls it too.
+            let get_type = Type::signed_int(32);
+            let get = shadow_builtin(gcx, "__CPROVER_get_field", get_type.clone(), loc);
             let (value, decl) = gcx.decl_temp_variable(
-                field_type.clone(),
-                Some(Expr::int_constant(0, field_type)),
+                get_type.clone(),
+                Some(Expr::int_constant(0, get_type)),
                 loc,
             );
             stmts.push(decl);
