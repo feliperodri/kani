@@ -1,10 +1,10 @@
 # Aliasing checks
 
-`-Z aliasing-checks` checks memory accesses against a model of Rust's aliasing rules. The model
-is the part that [Stacked Borrows](https://plv.mpi-sws.org/rustbelt/stacked-borrows/paper.pdf)
-and [Tree Borrows](https://research.ralfj.de/papers/2025-pldi-tree-borrows.pdf) agree on, so an
-access it rejects is undefined behavior under either model. Some rules of those models are not
-checked yet; see [What a successful verification means](#what-a-successful-verification-means).
+`-Z aliasing-checks` checks memory accesses against Rust's aliasing rules as
+[Tree Borrows](https://research.ralfj.de/papers/2025-pldi-tree-borrows.pdf) defines them, the
+aliasing model that Miri implements (`-Zmiri-tree-borrows`). A harness that verifies with the
+checks has no execution that breaks these rules. Where the checks cannot follow a pointer, they
+report a failure, never a success.
 
 ```rust
 #[kani::proof]
@@ -21,104 +21,113 @@ fn check() {
 Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
 ```
 
+The checks can be combined with `-Z uninit-checks` and `-Z valid-value-checks`, and they work with
+loop contracts and function contracts (see [Limitations](#limitations)).
+
 ## The model
 
-Every reference that the program creates, by `&place` or `&mut place`, gets a *tag*. The tag's
-parent is the tag of the pointer through which `place` is reached, or the *root* tag of the
-allocation when `place` is a local variable or the contents of a `Box`. Raw pointers keep the
-tag of the reference they are derived from. This is Tree Borrows' behavior, and both models
-agree on the programs below.
+Every reference the program creates gets a *tag*, a child of the tag of the pointer it is created
+from. A local variable or the contents of a `Box` is reached through the *root* tag of its
+allocation. Raw pointers keep the tag of the pointer they are derived from. An access through a
+tag is *local* to that tag and its ancestors, and *foreign* to every other tag.
 
-An access through a tag is *local* to that tag and its ancestors, and *foreign* to every other
-tag. Each tag is:
+Each tag has a Tree Borrows permission: *Reserved* (a mutable reference that was not written yet),
+*Active* (written through it or through a descendant), *Frozen* (a shared reference, or an active
+tag after a foreign read) or *Disabled*. The rules, for each byte:
 
-- *valid* until a conflicting access disables it;
-- *active* once memory is written through it or through one of its descendants;
-- *frozen* if it is a shared reference, or if it was active when a foreign read happened.
+1. Creating a reference reads the memory it points to through the parent's tag, except the bytes
+   of an `UnsafeCell` behind a shared reference.
+2. An access through a Disabled tag, and a write through a Frozen tag, are undefined behavior.
+3. A foreign write disables a tag; a foreign read freezes an Active tag. A Reserved tag survives
+   foreign reads (it becomes *conflicted* if it is protected).
+4. The bytes of an `UnsafeCell` behind a shared reference are not frozen: the reference acts like
+   the pointer it was created from. A mutable reference to them is not disabled by foreign writes
+   until it is written.
+5. When a function starts, every reference and `Box` in its arguments, inside structs and tuples
+   too, is retagged and *protected* until the function returns: strongly for references, weakly
+   for `Box`es. While a tag is protected, at the bytes it covers or was accessed through, a
+   foreign write is undefined behavior, and so are a foreign read once it is Active and a write
+   through it once it is conflicted. When the function returns, the end of each protector is an
+   access through the protected tag (a write if it is Active, a read otherwise).
+6. Deallocating memory is a write through the deallocating pointer, and deallocating memory that
+   a strongly protected argument points to is undefined behavior.
+7. A pointer created from an integer (`ptr::with_exposed_provenance`) may act as any pointer into
+   the same allocation whose provenance was exposed (`expose_provenance`). An access through it is
+   undefined behavior if no exposed tag of that allocation allows it.
 
-The rules are:
+Tags are created where Miri creates them: when a reference is created, at function entry (rule 5),
+and for every reference and `Box` in a value that Miri validates under its default retag mode:
+copies with a retag, aggregates, repeats, transmutes, unsizing and subtyping casts, typed swaps,
+and the value a function returns. Only a `Box` with the global allocator is retagged; the pointer
+of any other `Box` is treated like a raw pointer.
 
-1. Creating a reference reads the memory it points to through its parent's tag.
-2. Accessing memory through a tag that is not valid is undefined behavior.
-3. Writing through a tag that has a frozen ancestor, or is frozen, is undefined behavior.
-4. A write disables every foreign tag.
-5. A read freezes every foreign tag that is active.
-6. When a function starts, each of its reference arguments is reborrowed, and the new tag is
-   *protected* until the function returns. While it is protected, a write that would disable it
-   is undefined behavior, and so is writing through it after a foreign read if it had not been
-   written before. As in Tree Borrows, this only applies to memory in the range of the reference
-   or accessed through it.
-7. The bytes of an `UnsafeCell` behind a shared reference are not frozen: a shared reference to
-   them acts like the pointer it was created from, and writes through it are allowed. A mutable
-   reference to them is not disabled by foreign writes until it is written.
-8. Deallocating memory that a protected reference argument points to is undefined behavior.
-9. A pointer created from an integer (`ptr::with_exposed_provenance`) may act as any pointer
-   into the same allocation whose provenance was exposed (`expose_provenance`). As in Tree
-   Borrows, an access through it is undefined behavior if no exposed tag of that allocation
-   allows it, and it only changes tags that are foreign to every exposed tag that allows it.
-
-Rules 4 and 5 differ from each model's own rules only where the two models disagree. Stacked
-Borrows also disables a mutable reference on a foreign read. Tree Borrows lets a mutable
-reference that was never written (*reserved*) survive foreign reads. Kani follows Tree Borrows in
-both cases, so programs that only Stacked Borrows rejects pass.
+When a pointer is stored in memory, its tag is stored with it, and it is read back when the pointer
+is loaded. Other writes forget the tags of the memory they write, and so do the memory intrinsics,
+which copy bytes without their tags; writes the checks cannot see, by C functions and by a loop
+contract's havoc, forget every stored tag.
 
 As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harness. The byte is
-chosen nondeterministically, so if any byte is accessed against the rules, some execution
-tracks that byte and the check fails.
+chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks
+that byte and the check fails. The trace shows that execution.
 
-## What a successful verification means
+Programs that only Stacked Borrows rejects pass. Tree Borrows accepts some programs Stacked Borrows
+rejects, for example a mutable reference that is read through a foreign pointer before it is
+written.
 
-If a harness verifies with `-Z aliasing-checks`, no execution of the harness breaks rules 1 to 9
-above. Kani never reports success because of an access it did not check. When it cannot tell
-which tag a pointer has, it gives the pointer an *unknown* tag. An access through an unknown tag
-to the tracked byte then fails with "Kani's aliasing checks do not know which reference this
-pointer was derived from". That failure is inconclusive, not a proof of undefined behavior.
-Today the tag is unknown for:
+## Results
 
-- pointers read back from memory (a reference stored in a struct field, the buffer pointer of a
-  `Vec`), except the pointer inside a `Box`;
-- places that go through a pointer stored in memory, such as `**p`;
-- pointers returned by, or passed as arguments to, indirect calls (function pointers, `dyn`),
-  and pointer arguments past the fourth;
-- pointers created from integers, once a pointer with an unknown tag into the same allocation
-  was exposed or, for a local declared in a loop, once the local of an earlier iteration ended
-  (Kani keeps one object for the local of every iteration, so it cannot tell their exposures
-  apart); and pointers transmuted from integers;
-- pointer locals whose own address is taken;
-- shared references to types whose `UnsafeCell` bytes the checks cannot locate: an enum or a
-  union that contains an `UnsafeCell`, an `UnsafeCell` past the first 64 bytes, or an unsized
-  type that contains one;
-- references created after 63 references to the tracked byte are live. The tags of references
-  a function creates are dropped when it returns, unless it returns one.
+Each kind of violation has its own message, ending with "(aliasing checks)": an access through an
+invalidated reference or pointer, a write through a pointer with only read permission, a write
+that breaks the protector of a reference argument, deallocating memory that such an argument
+points to, and an access through a pointer created from an integer that no exposed pointer allows.
 
-SIMD gather, scatter and masked load/store intrinsics are reported as unsupported.
+When the checks cannot decide an access, they fail with a message that starts with "Kani's
+aliasing checks" and says what they could not follow, most often:
 
-### Rules that are not checked
+```
+Failed Checks: Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access
+```
 
-Rules 1 to 9 are the whole property. The following rules of Stacked Borrows and Tree Borrows are
-not part of it yet, so a successful verification says nothing about them:
+This result is inconclusive, not a proof of undefined behavior. It is reported as a failure, and
+the execution stops there, so a successful verification never depends on an access the checks
+skipped.
 
-- **Deallocation as an access.** Both models also treat deallocation as a write through the
-  deallocating pointer, so deallocating through a pointer derived from a shared reference is
-  undefined behavior. Kani does not check that yet. It still reports any access to deallocated
-  memory through its pointer checks.
+## Limitations
+
+The checks give up (the inconclusive failure above) on:
+
+- pointers whose origin they lose: pointers copied as bytes (byte by byte, through integers, by
+  `memcpy` or by a copy intrinsic of more than one element), stored by atomic operations, written
+  to a `static mut`, passed or returned through function pointers, or transmuted inside a value
+  that holds several pointers;
+- shared references whose `UnsafeCell` bytes they cannot locate: an unsized referent such as
+  `&dyn Trait` or `&[Cell<T>]`, a single-variant enum that contains a cell, or a cell past the
+  first 64 bytes of the referent;
+- references and `Box`es they cannot retag: more than 8 levels deep in a value, after its first 16
+  pointers, inside a slice or trait object passed by value, or past the first 8 pointers in the
+  arguments of a call (4 in its returned value);
+- more than 64 live references to the tracked byte;
+- accesses through pointers created from integers whose result depends on the order in which Tree
+  Borrows visits the exposed pointers;
+- calls to foreign functions other than the C functions CBMC models (`memcpy`, `memmove`,
+  `memset`, `memcmp`, `bcmp`, `strlen`) and Rust's allocator, and the SIMD gather, scatter and
+  masked load and store intrinsics;
+- calls that a function contract replaces (`stub_verified`, and the inner calls of a recursive
+  function under `proof_for_contract`), outside contract clauses;
+- a loop with a contract whose iteration does not keep the state the loop head assumes.
+
+Code that can only panic (a standard library function that never returns, other than `exit` and
+`abort`, and the functions it calls if every path through them ends in a panic) runs without the
+checks. The execution fails at the panic anyway, so this cannot turn a failure into a success.
+The shortcut is off with `should_panic`, `--prove-safety-only`, `panics_if`, `panics_only_if` and
+stubs.
+
+`-Z aliasing-checks` compiles the user's crates with `-Zmir-opt-level=0`, since MIR optimizations
+remove copies and reborrows that create tags.
 
 ## Validation
 
-The tests in `tests/expected/aliasing` are litmus tests that were also run under Miri with
-`-Zmiri-tree-borrows` and with Stacked Borrows. Kani agrees with Miri's Tree Borrows result on
-all of them except the known gaps above, which the tests mark as such.
-
-## Status and next steps
-
-The checks are built around tags, ancestry and permission bits rather than a borrow stack. Tags
-follow pointers through locals, fields of local aggregates, casts, pointer arithmetic, and the
-arguments and results of direct calls. The permissions follow Tree Borrows' reserved, active,
-frozen, disabled and conflicted states, its interior-mutable variants, and its protectors.
-
-The main gap is pointers stored in memory: references in heap data structures, closure
-environments reached through a reference, and the buffer pointers of collections all have
-unknown tags, which makes many harnesses that use the standard library inconclusive. Tracking
-them needs shadow tags per memory location, kept in sync with every store and memory copy.
-Also planned: deallocation as an access, the implicit access at the end of a protector, and weak
-protectors for `Box` arguments.
+The tests in `tests/expected/aliasing` are litmus tests, each also run under Miri with
+`-Zmiri-tree-borrows` and with Stacked Borrows; their names say what Miri reports (see the
+`README.md` there). The monitor that tracks the tags is proved against Tree Borrows' rules, as
+transcribed from Miri, with Verus (`library/kani_core/verus`).
