@@ -108,6 +108,14 @@ pub mod watched_kcontract6r;
 #[path = "watched_kframes.rs"]
 pub mod watched_kframes;
 
+/// Several loops and nested loops.
+#[path = "watched_kloops.rs"]
+pub mod watched_kloops;
+
+/// Several loops and nested loops, along the check's paths.
+#[path = "watched_kloopsr.rs"]
+pub mod watched_kloopsr;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.

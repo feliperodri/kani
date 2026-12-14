@@ -163,6 +163,30 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   20, 22 and 23 hold with the frame model in their place (`theorem_kno_false_alarm_frames`,
   `theorem_kcomplete_frames`, `theorem_kcomplete_noexp_frames`, `theorem_kcontract_frames`,
   `theorem_kcontract6_frames`). `lemma_frames_example`: a run with a protected call has frames.
+- `watched_kloops.rs`: the pieces for paths of the check that enter several loops, without
+  exposure slots. A later loop's snapshot is a state of the check, not of the unrolled run:
+  `theorem_khead_cover_rel` (theorem 24, theorem 21 for such a snapshot: its filled slots stand
+  for the unrolled run's snapshot, `ksim`, and have the head's consistency, `khc`); the check's
+  states keep `khc` along contract runs (`lemma_ckhc_seg`: an event changes a filled slot it
+  disables only in its validity, `initialized` and `active`, and a local access to a disabled
+  slot needs it unprotected, which the unrolled run's slot gives); the head along runs
+  (`lemma_chead_rel`, with L2, L4, the latch check against the check's snapshot, and no slot
+  dead at the entry come back, `cnorevive`); and a slot dead at the entry that comes back is
+  reported (`lemma_crevive_seg`: the first initialization of a tag that is not a `Cell` is an
+  access, a deallocation or a reading retag through a tag below it, `lemma_first_init`, which
+  the check reaches through the unknown tag).
+- `watched_kloopsr.rs`: `theorem_kcontract_multi` (theorem 25, several and nested loops, `k =
+  0`). The run's loop executions `lx`, placed by `lp` at top level or inside one iteration of
+  another, in order (`lx_ok`), each with L2 and L4. A path of the check (`cfrom`) runs the code
+  from a state in a context (the run, or an iteration): to the next execution's entry, where it
+  takes the snapshot; then from the head state at the head its plan picks, through that
+  iteration up to its latch check, or, at the last head, on after the execution. Conclusion:
+  some instance reports at `m` (theorem 20) and, whatever pointers the paths reset, some plan's
+  path reports or fails a latch check (`ccatch`). The case analysis (`lemma_cmain`,
+  `lemma_cloop`): at each execution the path reaches, the head of the goal's iteration if the
+  heads before it are good, else the iteration before the first bad head, whose goal becomes
+  its latch check or the first initialization of the slot that came back.
+  `theorem_kcontract_multi_frames`: the same with the frame model.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -234,7 +258,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `1966 verified, 0 errors`, and `1976 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `2055 verified, 0 errors`, and `2065 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
 so the mask code (`watched_impl_m.rs`) and the boolean `k`-slot code (`watched_impl_k.rs`), whose
@@ -405,8 +429,10 @@ the theorems leave to the instrumentation and to tests:
   their `_frames` versions the frame model.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
-  follow from it and the frame model. Theorems 22 and 23 cover one loop, not nested in another:
-  the instrumentation handles several and nested loops, the theorems do not.
+  follow from it and the frame model. Theorem 25 covers several and nested loops without
+  exposure slots; with exposure slots, theorem 23 covers one loop, not nested in another.
+- That `lx` lists every loop execution of the run, with its place (theorem 25), as `ls` lists a
+  loop's heads in theorems 22 and 23.
 - That the compiler's `may_wild` hint is set at every site whose pointer may be one created from
   an integer (theorem 19m assumes it: `mx_hints_ok`). A wrong hint at an access or a
   deallocation fails closed, but at a retag it drops the new tag without a verdict.
