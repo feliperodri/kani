@@ -62,8 +62,8 @@ tag after a foreign read) or *Disabled*. The rules, for each byte:
 Tags are created where Miri creates them: when a reference is created, at function entry (rule 5),
 and for every reference and `Box` in a value that Miri validates under its default retag mode:
 copies with a retag, aggregates, repeats, transmutes, unsizing and subtyping casts, typed swaps,
-and the value a function returns. Only a `Box` with the global allocator is retagged; the pointer
-of any other `Box` is treated like a raw pointer.
+the result of `black_box`, and the value a function returns. Only a `Box` with the global
+allocator is retagged; the pointer of any other `Box` is treated like a raw pointer.
 
 When a pointer is stored in memory, its tag is stored with it, and it is read back when the pointer
 is loaded. Other writes forget the tags of the memory they write, and so do the memory intrinsics,
@@ -102,8 +102,12 @@ The checks give up (the inconclusive failure above) on:
 
 - pointers whose origin they lose: pointers copied as bytes (byte by byte, through integers, by
   `memcpy` or by a copy intrinsic of more than one element), stored by atomic operations, written
-  to a `static mut`, passed or returned through function pointers, or transmuted inside a value
-  that holds several pointers;
+  to a `static mut`, or transmuted inside a value that holds several pointers;
+- pointers passed to or returned by a call through a function pointer to a shim (for example a
+  closure coerced to a function pointer, or a `#[track_caller]` function), or through a
+  transmuted function pointer whose type differs from the function's signature in more than
+  lifetimes, `unsafe` and pointer types (a reference, raw pointer or `Box` may stand for another
+  one whose pointee has the same kind of metadata);
 - shared references whose `UnsafeCell` bytes they cannot locate: an unsized referent such as
   `&dyn Trait` or `&[Cell<T>]`, a single-variant enum that contains a cell, or a cell past the
   first 64 bytes of the referent;

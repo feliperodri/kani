@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! Calls through function pointers do not pass pointer tags: the access in the callee is
-//! inconclusive.
+//! A call through a function pointer passes the tags of its pointer arguments: the read in the
+//! callee is a read through a child of `&v`'s tag.
 
 fn read(x: &u8) -> u8 {
     *x
