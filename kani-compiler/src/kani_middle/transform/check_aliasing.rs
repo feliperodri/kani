@@ -254,7 +254,7 @@ impl TransformPass for AliasingPass {
         instrumenter.dead_after_call = dead_after_call;
         instrumenter.dead_at_storage_dead = dead_at_storage_dead;
         instrumenter.spec_locals = loop_invariant_locals(tcx, body.blocks(), body.locals());
-        instrumenter.modifies_bindings = loop_modifies_bindings(&body);
+        instrumenter.modifies_bindings = loop_modifies_bindings(tcx, &body);
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -5242,8 +5242,12 @@ fn checks_contract_permitting_panics(tcx: TyCtxt, queries: &QueryDb, harness: In
         return false;
     };
     let Some(body) = target.body() else { return true };
+    // The check closure is the binding with that name that Kani's contract macro wrote
+    // (`from_kani_macros`), not a local of the function's own code with the same name.
     let check = body.var_debug_info.iter().find_map(|info| {
-        if info.name.as_str() != contract.checked_with.as_str() {
+        if info.name.as_str() != contract.checked_with.as_str()
+            || !from_kani_macros(tcx, rustc_internal::internal(tcx, info.source_info.span))
+        {
             return None;
         }
         let ty = match &info.value {
@@ -5559,12 +5563,91 @@ pub fn loop_invariant_locals(
 /// are not part of the program: codegen does not generate the assignment of the binding of a loop
 /// (`rvalue_to_assign_targets`), so the tuple holds no pointers to retag, and Miri, which runs the
 /// program without its loop contracts, never builds one.
-fn loop_modifies_bindings(body: &MutableBody) -> HashSet<Local> {
+///
+/// A binding is recognized by where it comes from, an expansion of Kani's loop-contract macro
+/// (`from_kani_macros`), and not by its name alone: a local of the program can have the same name,
+/// and Miri retags what is assigned to it.
+fn loop_modifies_bindings(tcx: TyCtxt, body: &MutableBody) -> HashSet<Local> {
     body.var_debug_info()
         .iter()
-        .filter(|info| info.name == "kani_loop_modifies")
+        .filter(|info| {
+            info.name == "kani_loop_modifies"
+                && from_kani_macros(tcx, rustc_internal::internal(tcx, info.source_info.span))
+        })
         .filter_map(|info| info.local())
         .collect()
+}
+
+thread_local! {
+    /// `is_kani_crate`'s answers, by the crate's `StableCrateId` (its identity across sessions).
+    static KANI_CRATES: std::cell::RefCell<HashMap<rustc_span::def_id::StableCrateId, bool>> =
+        Default::default();
+}
+
+/// Kani's library directories: `lib` and `no_core/lib` of the installation that holds the running
+/// compiler (`<base>/bin/kani-compiler`), where `kani-driver` points the compiler for Kani's crates
+/// (`session::lib_folder`).
+fn kani_library_dirs() -> &'static [std::path::PathBuf] {
+    static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.canonicalize().ok())
+            .and_then(|exe| exe.parent()?.parent().map(|base| base.to_path_buf()))
+            .map(|base| {
+                [base.join("lib"), base.join("no_core").join("lib")]
+                    .into_iter()
+                    .filter_map(|dir| dir.canonicalize().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Whether `krate` is one of Kani's own crates, `kani_macros`, `kani_core` or `kani`: an external
+/// crate with one of these names whose files are all in Kani's library directories. The name alone
+/// does not tell, since any crate can have it.
+fn is_kani_crate(tcx: TyCtxt, krate: rustc_span::def_id::CrateNum) -> bool {
+    let key = tcx.stable_crate_id(krate);
+    if let Some(known) = KANI_CRATES.with(|cache| cache.borrow().get(&key).copied()) {
+        return known;
+    }
+    let dirs = kani_library_dirs();
+    let is_kani = krate != rustc_span::def_id::LOCAL_CRATE
+        && matches!(tcx.crate_name(krate).as_str(), "kani_macros" | "kani_core" | "kani")
+        && {
+            let source = tcx.used_crate_source(krate);
+            let files: Vec<_> =
+                [&source.dylib, &source.rlib, &source.rmeta].into_iter().flatten().collect();
+            !files.is_empty()
+                && files.iter().all(|file| {
+                    file.canonicalize()
+                        .ok()
+                        .and_then(|file| file.parent().map(|dir| dir.to_path_buf()))
+                        .is_some_and(|dir| dirs.contains(&dir))
+                })
+        };
+    KANI_CRATES.with(|cache| cache.borrow_mut().insert(key, is_kani));
+    is_kani
+}
+
+/// Whether `span` comes from an expansion of one of Kani's macros (`is_kani_crate`), through the
+/// chain of expansions that produced it. Code that the program writes, even inside the input of
+/// one of Kani's macros, keeps its own spans and is not.
+fn from_kani_macros(tcx: TyCtxt, mut span: rustc_span::Span) -> bool {
+    for _ in 0..64 {
+        let data = span.ctxt().outer_expn_data();
+        if matches!(data.kind, rustc_span::hygiene::ExpnKind::Root) {
+            return false;
+        }
+        if let Some(def) = data.macro_def_id
+            && is_kani_crate(tcx, def.krate)
+        {
+            return true;
+        }
+        span = data.call_site;
+    }
+    false
 }
 
 /// Whether `instance` is the function that a loop head calls to register its contract.
