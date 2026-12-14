@@ -41,8 +41,8 @@ tag after a foreign read) or *Disabled*. The rules, for each byte:
 3. A foreign write disables a tag; a foreign read freezes an Active tag. A Reserved tag survives
    foreign reads (it becomes *conflicted* if it is protected).
 4. The bytes of an `UnsafeCell` behind a shared reference are not frozen: the reference acts like
-   the pointer it was created from. A mutable reference to them is not disabled by foreign writes
-   until it is written.
+   the pointer it was created from, but has a tag of its own, which exposing it exposes (rule 7).
+   A mutable reference to them is not disabled by foreign writes until it is written.
 5. When a function starts, every reference and `Box` in its arguments, inside structs and tuples
    too, is retagged and *protected* until the function returns: strongly for references, weakly
    for `Box`es. While a tag is protected, at the bytes it covers or was accessed through, a
@@ -53,7 +53,11 @@ tag after a foreign read) or *Disabled*. The rules, for each byte:
    a strongly protected argument points to is undefined behavior.
 7. A pointer created from an integer (`ptr::with_exposed_provenance`) may act as any pointer into
    the same allocation whose provenance was exposed (`expose_provenance`). An access through it is
-   undefined behavior if no exposed tag of that allocation allows it.
+   undefined behavior if no exposed tag of that allocation allows it; an exposed shared reference
+   to the bytes of an `UnsafeCell` allows any access. A reference created from such a pointer
+   starts a tree of its own, and an access through that tree must be able to come from an exposed
+   tag older than the reference that started it. The end of a protector skips the trees started
+   after the oldest exposed tag at or below the protected one, since they may hang below it.
 
 Tags are created where Miri creates them: when a reference is created, at function entry (rule 5),
 and for every reference and `Box` in a value that Miri validates under its default retag mode:

@@ -39,7 +39,9 @@
 //   permission of its own here, and accesses through it are accesses through `alias[t]`, its
 //   nearest ancestor that is not one of these.
 // - `exposed`, `unknown_exposed`: tags whose pointer was exposed, and whether a pointer with an
-//   unknown tag was.
+//   unknown tag was. Exposing a `Cell` exposes the `Cell`'s own tag, as in Miri, not its alias:
+//   its age (its tag) decides which wildcard trees a protector end skips and whether an access
+//   from a wildcard tree can come from it, and an exposed `Cell` allows any access.
 // - `stored`: tags of pointers stored in memory, which outlive the function that created them.
 
 #[macro_export]
@@ -702,16 +704,18 @@ macro_rules! kani_aliasing_monitor {
 
         /// The exposed tags that allow an access through a pointer created from an integer: Miri
         /// counts an exposed tag whose own permission allows the access (`strongest_allowed_local
-        /// _access`), not looking at its ancestors.
+        /// _access`), not looking at its ancestors. An exposed `Cell` allows reads and writes
+        /// whatever its ancestors' permissions are (Miri's `Cell` allows every local access).
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == cand_mask(s, is_write)))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_candidates"))]
         pub fn monitor_candidates(s: &MonitorState, is_write: bool) -> u64 {
             let readable = s.exposed & s.valid & !s.cell;
+            let cells = s.exposed & s.cell;
             if is_write {
-                readable & !s.frozen & !(s.protected & s.conflicted)
+                (readable & !s.frozen & !(s.protected & s.conflicted)) | cells
             } else {
-                readable
+                readable | cells
             }
         }
 
@@ -1173,6 +1177,9 @@ macro_rules! kani_aliasing_monitor {
             if main_cands == 0 {
                 return (ACCESS_NOT_EXPOSED, 0, 0);
             }
+            // A `Cell` sees no access. Miri also rejects a local access at a `Cell` younger than
+            // the source tree's root, but then every candidate is in that `Cell`'s subtree, so
+            // younger than the root too, and the test of `main_cands` below rejects the access.
             let main_local = main_all & s.main & !s.cell;
             // The tags above the root of the source tree, which cannot be its ancestors.
             let above = if own == 0 { 0 } else { !(root | (root - 1)) };
@@ -1483,7 +1490,9 @@ macro_rules! kani_aliasing_monitor {
             s.exposed_values = true;
         }
 
-        /// Record that the pointer tagged `tag` was exposed.
+        /// Record that the pointer tagged `tag` was exposed. Miri exposes the pointer's own tag,
+        /// a `Cell`'s too: a `Cell` is younger than its alias, and the wildcard trees created in
+        /// between can only hang below the `Cell`, not below the alias.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(verus_keep_ghost, verus_spec(
             requires monitor_wf(&*old(s)),
@@ -1496,10 +1505,9 @@ macro_rules! kani_aliasing_monitor {
             if tag < s.count {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! { let ghost s0 = *s; }
-                let e = monitor_eff(s, tag);
-                s.exposed = s.exposed | (1u64 << e);
+                s.exposed = s.exposed | (1u64 << tag);
                 #[cfg(verus_keep_ghost)]
-                proof! { lemma_expose(s0, *s, tag, e); }
+                proof! { lemma_expose(s0, *s, tag); }
             } else if tag != EXPOSED_TAG {
                 s.unknown_exposed = true;
             }
@@ -1559,7 +1567,8 @@ macro_rules! kani_aliasing_monitor {
             let descendants = monitor_holders(s, bit) & !bit;
             // Miri skips the wildcard trees whose root is younger than the smallest exposed tag
             // of `tag`'s subtree (`min_exposed_child`): they may hang below `tag`. Their tags
-            // have no ancestor up to that exposed tag.
+            // have no ancestor up to that exposed tag. An exposed `Cell` counts with its own
+            // tag, not its alias's (`monitor_expose`).
             let mine = (descendants | bit) & s.exposed;
             let skip = if mine != 0 {
                 #[cfg(verus_keep_ghost)]
@@ -1817,7 +1826,6 @@ macro_rules! kani_aliasing_monitor {
             // A tag becomes Frozen only from Active, and `monitor_wf`'s conditions on each tag.
             let ok = s.frozen & !e.frozen & !s.active == 0
                 && s.frozen & s.interior & !s.active == 0
-                && s.exposed & s.cell == 0
                 && s.conflicted & (s.active | s.frozen) == 0
                 && s.active & !s.initialized == 0;
             #[cfg(verus_keep_ghost)]

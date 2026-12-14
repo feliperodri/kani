@@ -455,8 +455,6 @@ pub open spec fn monitor_wf(s: &MonitorState) -> bool {
         // A frozen interior-mutable reference was written before (it was frozen by a foreign
         // read of an Active).
         &&& (bit(s.frozen, t) && bit(s.interior, t) ==> bit(s.active, t))
-        // Exposing records the tag accesses act through, never a cell's shared reference.
-        &&& (bit(s.exposed, t) ==> !bit(s.cell, t))
         // Only a protected Reserved is conflicted.
         &&& (bit(s.conflicted, t) ==> !bit(s.active, t) && !bit(s.frozen, t)
             && bit(s.protected, t))
@@ -779,7 +777,6 @@ proof fn lemma_apply_ok(s0: MonitorState, s: MonitorState, l: u64, f0: u64, is_w
     // Well-formedness: the tree and the aliases are unchanged; the permission invariants hold.
     assert forall|t: u64| t < 64 implies {
         &&& (bit(s.frozen, t) && bit(s.interior, t) ==> bit(s.active, t))
-        &&& (bit(s.exposed, t) ==> !bit(s.cell, t))
         &&& (bit(s.conflicted, t) ==> !bit(s.active, t) && !bit(s.frozen, t)
             && bit(s.protected, t))
         &&& (bit(s.active, t) ==> bit(s.initialized, t))
@@ -1057,19 +1054,23 @@ proof fn lemma_paths_upto(s: MonitorState, cands: u64, k: nat)
 
 /// The exposed tags whose own permission allows the access (`strongest_allowed_local_access`):
 /// any but Disabled for a read; neither Frozen nor a protected conflicted Reserved for a write.
+/// An exposed `Cell` allows both (Miri's `Cell` allows every local access).
 pub open spec fn is_cand(a: AbsState, c: nat, is_write: bool) -> bool {
     let n = a.nodes[c];
     &&& c < a.count
     &&& n.exposed
-    &&& !n.cell
-    &&& n.perm != Perm::Disabled
-    &&& is_write ==> n.perm != Perm::Frozen
-    &&& is_write ==> !(n.protected && n.perm matches Perm::Reserved { conflicted: true, .. })
+    &&& (n.cell || {
+        &&& n.perm != Perm::Disabled
+        &&& is_write ==> n.perm != Perm::Frozen
+        &&& is_write ==> !(n.protected && n.perm matches Perm::Reserved { conflicted: true, .. })
+    })
 }
 
 pub open spec fn cand_mask(s: &MonitorState, is_write: bool) -> u64 {
     let readable = s.exposed & s.valid & !s.cell;
-    if is_write { readable & !s.frozen & !(s.protected & s.conflicted) } else { readable }
+    let cells = s.exposed & s.cell;
+    if is_write { (readable & !s.frozen & !(s.protected & s.conflicted)) | cells }
+    else { readable | cells }
 }
 
 proof fn lemma_cand(s: MonitorState, is_write: bool, c: u64)
@@ -1080,11 +1081,15 @@ proof fn lemma_cand(s: MonitorState, is_write: bool, c: u64)
     lemma_bit_and(s.exposed & s.valid, !s.cell, c);
     lemma_bit_not(s.cell, c);
     let r = s.exposed & s.valid & !s.cell;
+    let cells = s.exposed & s.cell;
+    lemma_bit_and(s.exposed, s.cell, c);
     lemma_bit_and(r, !s.frozen, c);
     lemma_bit_not(s.frozen, c);
     lemma_bit_and(s.protected, s.conflicted, c);
     lemma_bit_not(s.protected & s.conflicted, c);
     lemma_bit_and(r & !s.frozen, !(s.protected & s.conflicted), c);
+    lemma_bit_or(r & !s.frozen & !(s.protected & s.conflicted), cells, c);
+    lemma_bit_or(r, cells, c);
 }
 
 /// A wildcard access, as Miri's `perform_wildcard_access` applies it to every tree other than
@@ -2089,33 +2094,33 @@ pub open spec fn same_nodes_except(a: AbsState, b: AbsState, changed: ISet<nat>)
     forall|t: nat| t < a.count && !changed.contains(t) ==> node_eq(#[trigger] b.nodes[t], a.nodes[t])
 }
 
-/// Exposing the pointer tagged `tag` exposes the tag accesses through it act through; exposing a
+/// Exposing the pointer tagged `tag` exposes that tag, a `Cell`'s too (Miri's `expose_tag`
+/// marks the pointer's own node, not the node accesses through it act through); exposing a
 /// pointer with an unknown tag is recorded as such.
 pub open spec fn expose_spec(a: AbsState, b: AbsState, tag: nat) -> bool {
     &&& b.count == a.count
     &&& if tag < a.count {
         &&& b.unknown_exposed == a.unknown_exposed
-        &&& same_nodes_except(a, b, iset![eff(a, tag)])
-        &&& node_eq(b.nodes[eff(a, tag)], Node { exposed: true, ..a.nodes[eff(a, tag)] })
+        &&& same_nodes_except(a, b, iset![tag])
+        &&& node_eq(b.nodes[tag], Node { exposed: true, ..a.nodes[tag] })
     } else {
         &&& b.unknown_exposed == (a.unknown_exposed || tag != EXPOSED_TAG)
         &&& same_nodes_except(a, b, ISet::empty())
     }
 }
 
-proof fn lemma_expose(s0: MonitorState, s: MonitorState, tag: u8, e: u8)
+proof fn lemma_expose(s0: MonitorState, s: MonitorState, tag: u8)
     requires
-        monitor_wf(&s0), tag < s0.count, e < s0.count, !bit(s0.cell, e as u64),
-        e as nat == eff(abstraction(&s0), tag as nat),
-        s == (MonitorState { exposed: s0.exposed | (1u64 << e), ..s0 }),
+        monitor_wf(&s0), tag < s0.count,
+        s == (MonitorState { exposed: s0.exposed | (1u64 << tag), ..s0 }),
     ensures monitor_wf(&s), expose_spec(abstraction(&s0), abstraction(&s), tag as nat),
 {
-    assert forall|i: u64| i < 64 implies bit(s.exposed, i) == (i == e || bit(s0.exposed, i)) by {
-        lemma_bit_set(s0.exposed, e as u64, i);
+    assert forall|i: u64| i < 64 implies bit(s.exposed, i) == (i == tag || bit(s0.exposed, i)) by {
+        lemma_bit_set(s0.exposed, tag as u64, i);
     }
     let a = abstraction(&s0);
     let b = abstraction(&s);
-    assert forall|t: nat| t < a.count && !iset![eff(a, tag as nat)].contains(t) implies
+    assert forall|t: nat| t < a.count && !iset![tag as nat].contains(t) implies
         node_eq(#[trigger] b.nodes[t], a.nodes[t]) by {}
 }
 
@@ -2873,7 +2878,6 @@ pub open spec fn loop_head_spec(e: MonitorState, common: u64, v: LoopHavoc) -> M
 pub open spec fn loop_head_ok(h: &MonitorState, e: &MonitorState) -> bool {
     &&& h.frozen & !e.frozen & !h.active == 0
     &&& h.frozen & h.interior & !h.active == 0
-    &&& h.exposed & h.cell == 0
     &&& h.conflicted & (h.active | h.frozen) == 0
     &&& h.active & !h.initialized == 0
 }
@@ -2970,7 +2974,6 @@ proof fn lemma_loop_head_bits(e: MonitorState, common: u64, v: LoopHavoc, i: u64
 pub open spec fn loop_head_ok_at(h: MonitorState, e: MonitorState, i: u64) -> bool {
     &&& (bit(h.frozen, i) && !bit(e.frozen, i) ==> bit(h.active, i))
     &&& (bit(h.frozen, i) && bit(h.interior, i) ==> bit(h.active, i))
-    &&& !(bit(h.exposed, i) && bit(h.cell, i))
     &&& (bit(h.conflicted, i) ==> !bit(h.active, i) && !bit(h.frozen, i))
     &&& (bit(h.active, i) ==> bit(h.initialized, i))
 }
@@ -2981,31 +2984,28 @@ proof fn lemma_loop_head_ok_bits(h: MonitorState, e: MonitorState)
 {
     let w1 = h.frozen & !e.frozen & !h.active;
     let w2 = h.frozen & h.interior & !h.active;
-    let w3 = h.exposed & h.cell;
     let w4 = h.conflicted & (h.active | h.frozen);
     let w5 = h.active & !h.initialized;
     assert forall|i: u64| i < 64 implies loop_head_ok_at(h, e, i) == (!bit(w1, i) && !bit(w2, i)
-        && !bit(w3, i) && !bit(w4, i) && !bit(w5, i)) by {
+        && !bit(w4, i) && !bit(w5, i)) by {
         lemma_bits_and_not_not(h.frozen, e.frozen, h.active, i);
         lemma_bits_and_and_not(h.frozen, h.interior, h.active, i);
-        lemma_bit_and(h.exposed, h.cell, i);
         lemma_bits_and_or(h.conflicted, h.active, h.frozen, i);
         lemma_bits_and_not(h.active, h.initialized, i);
     }
     lemma_zero_iff(w1);
     lemma_zero_iff(w2);
-    lemma_zero_iff(w3);
     lemma_zero_iff(w4);
     lemma_zero_iff(w5);
     if forall|i: u64| i < 64 ==> #[trigger] loop_head_ok_at(h, e, i) {
-        assert forall|i: u64| i < 64 implies !bit(w1, i) && !bit(w2, i) && !bit(w3, i)
+        assert forall|i: u64| i < 64 implies !bit(w1, i) && !bit(w2, i)
             && !bit(w4, i) && !bit(w5, i) by {
             assert(loop_head_ok_at(h, e, i));
         }
     }
     if loop_head_ok(&h, &e) {
         assert forall|i: u64| i < 64 implies #[trigger] loop_head_ok_at(h, e, i) by {
-            assert(!bit(w1, i) && !bit(w2, i) && !bit(w3, i) && !bit(w4, i) && !bit(w5, i));
+            assert(!bit(w1, i) && !bit(w2, i) && !bit(w4, i) && !bit(w5, i));
         }
     }
 }
@@ -3018,7 +3018,6 @@ pub proof fn lemma_loop_head_wf(e: MonitorState, h: MonitorState, common: u64, v
     lemma_loop_head_ok_bits(h, e);
     assert forall|i: u64| i < 64 implies {
         &&& (bit(h.frozen, i) && bit(h.interior, i) ==> bit(h.active, i))
-        &&& (bit(h.exposed, i) ==> !bit(h.cell, i))
         &&& (bit(h.conflicted, i) ==> !bit(h.active, i) && !bit(h.frozen, i)
             && bit(h.protected, i))
         &&& (bit(h.active, i) ==> bit(h.initialized, i))
@@ -3264,9 +3263,9 @@ pub proof fn lemma_project(s: MonitorState, n: u8)
         assert(s.ancestors[t as int] == s.ancestors[t as int]);
     }
     assert forall|i: u64| i < 64 implies {
-        &&& (p.count <= i ==> !bit(p.main, i) && !bit(p.valid, i) && !bit(p.stored, i))
+        &&& (p.count <= i ==> !bit(p.main, i) && !bit(p.valid, i) && !bit(p.stored, i)
+            && !bit(p.cell, i) && !bit(p.exposed, i))
         &&& (bit(p.frozen, i) && bit(p.interior, i) ==> bit(p.active, i))
-        &&& (bit(p.exposed, i) ==> !bit(p.cell, i))
         &&& (bit(p.conflicted, i) ==> !bit(p.active, i) && !bit(p.frozen, i)
             && bit(p.protected, i))
         &&& (bit(p.active, i) ==> bit(p.initialized, i))
@@ -3584,7 +3583,7 @@ pub proof fn lemma_loop_expose(e: AbsState, a: AbsState, b: AbsState, tag: nat,
 {
     assert forall|t: nat| t < e.count implies loop_le(#[trigger] b.nodes[t], a.nodes[t])
         && (roots.contains(t) ==> root_keep(b.nodes[t].perm, a.nodes[t].perm)) by {
-        if tag < a.count && t == eff(a, tag) {
+        if tag < a.count && t == tag {
             assert(b.nodes[t].ancestors =~= a.nodes[t].ancestors);
         } else {
             assert(node_eq(b.nodes[t], a.nodes[t]));

@@ -842,11 +842,10 @@ macro_rules! kani_aliasing {
             let s = state!();
             let tracked = super::mem::pointer_object(ptr) == s.tracked_object_id;
             if tag < s.count {
-                // The tag `monitor_expose` marks.
-                let e = monitor_eff(s, tag);
+                // `monitor_expose` marks the tag itself, a `Cell`'s too.
                 monitor_expose(s, tag);
                 if tracked {
-                    calls!().tracked_exposed |= 1u64 << e;
+                    calls!().tracked_exposed |= 1u64 << tag;
                 }
             } else if tracked {
                 monitor_expose(s, tag);

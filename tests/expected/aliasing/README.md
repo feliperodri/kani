@@ -7,9 +7,12 @@ name says what Miri reports (the directories hold tests with several files, name
 - `ub_*`: undefined behavior under both models.
 - `sb_only_*`: undefined behavior under Stacked Borrows only; Kani follows Tree Borrows and
   verifies them.
+- `tb_only_*`: undefined behavior under Tree Borrows only (Stacked Borrows accepts them); Kani
+  follows Tree Borrows and reports them.
 - `control_*` and `ctl_*`: regression controls. The checks already decided them correctly
   before the fix that added them; they pin down what that fix must keep. After the prefix, `ok_`,
-  `ub_` and `unsupported_` say what Miri reports as above; for the others the test's comment says.
+  `ub_`, `sb_only_` and `unsupported_` say what Miri reports as above; for the others the test's
+  comment says.
 - `unsupported_*`: no undefined behavior under either model, but beyond what the checks can
   model (for example more live tags than they have). They fail as unsupported and must never
   verify.

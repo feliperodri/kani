@@ -49,7 +49,7 @@ compute the sets that Miri's rules give.
 | `monitor_wildcard_access` | `wildcard_refines`: Miri's `perform_wildcard_access` on every tree (`wild_access`) | 11 |
 | `monitor_dealloc` | `dealloc_refines`: a write through the pointer, then `ProtectedDealloc` for strong protectors | 10 |
 | `monitor_end_protector` | `end_protector_refines`: Miri's `perform_protector_end_access`, skipping the wildcard trees that may hang below the tag (`min_exposed_child`) | 9 |
-| `monitor_expose` | `expose_spec`: the tag accesses act through becomes exposed | 11 |
+| `monitor_expose` | `expose_spec`: the pointer's own tag becomes exposed, a `Cell`'s too (Miri's `expose_tag`) | 11 |
 | `monitor_store` | `store_spec`: the tag of a pointer stored in memory is recorded, so that the frame that created it keeps it | 11 |
 | `monitor_return` | `return_spec`: protectors end; unexposed tags of the frame that are not returned are dropped | 9 |
 | `monitor_loop_head` | `loop_head_spec`; when its result is true the state is well formed (`lemma_loop_head_wf`) | loops |
