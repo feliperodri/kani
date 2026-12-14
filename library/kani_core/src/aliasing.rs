@@ -107,6 +107,14 @@ macro_rules! kani_aliasing {
             /// The tags of that loop that a write of the loop may be local to: the ancestors and
             /// the descendants of the roots it may write through.
             loop_actives: u64,
+            /// The objects that start with a large union, which the compiler marks
+            /// (`aliasing_union_object`): the first `union_count` of these four. A count above
+            /// four means that more were marked than they hold.
+            union_object0: usize,
+            union_object1: usize,
+            union_object2: usize,
+            union_object3: usize,
+            union_count: u8,
         }
 
         #[kanitool::fn_marker = "KaniAliasingCallState"]
@@ -125,6 +133,11 @@ macro_rules! kani_aliasing {
             tracked_exposed: 0,
             loop_writers: 0,
             loop_actives: 0,
+            union_object0: 0,
+            union_object1: 0,
+            union_object2: 0,
+            union_object3: 0,
+            union_count: 0,
         };
 
         // Macros rather than functions: they are used in every entry point, and each call to a
@@ -165,6 +178,7 @@ macro_rules! kani_aliasing {
             calls!(generation = 0);
             calls!(spec = 0);
             calls!(tracked_exposed = 0);
+            calls!(union_count = 0);
         }
 
         /// Record in `snapshot` the state where a loop with a contract starts, for
@@ -441,8 +455,9 @@ macro_rules! kani_aliasing {
         // the maximum of its complement only agree then). Every other write to memory sets the
         // tag's complement to all ones on the words it overlaps, which no load accepts. Copy
         // intrinsics, and writes of large values, bump the epoch of the object they write, kept
-        // on its first word. A load accepts the tag only if all of this checks out; otherwise the
-        // tag is unknown.
+        // on its first word, or the generation if that object starts with a large union (see
+        // `aliasing_union_object`). A load accepts the tag only if all of this checks out;
+        // otherwise the tag is unknown.
         //
         // This relies on every write to memory being instrumented. Loop contracts (whose
         // assigns CBMC havocs) and C functions write memory without instrumentation: the
@@ -617,10 +632,63 @@ macro_rules! kani_aliasing {
             if calls!(spec) != 0 {
                 return;
             }
+            // An object that starts with a large union forgets every stored tag instead (see
+            // `aliasing_union_object`): more tags become unknown, never fewer.
+            if is_union_object(super::mem::pointer_object(ptr)) {
+                aliasing_forget_all();
+                return;
+            }
             let epoch = shadow_get(ptr as *const Word, FIELD_EPOCH);
             if epoch < SATURATED_EPOCH {
                 shadow_set(ptr as *const Word, FIELD_EPOCH, core::intrinsics::wrapping_add(epoch, 1));
             }
+        }
+
+        /// The object `ptr` points into, a local whose storage just started, starts with a union
+        /// larger than 1 KiB (the compiler's `starts_with_large_union`). CBMC keeps the shadow
+        /// memory of an object as a value of the object's type, and setting a field in a union
+        /// rewrites the whole union: two `aliasing_forget_tags` take minutes on a 1 KiB union and
+        /// more than 15 minutes on a 4 KiB one. So such an object bumps the generation instead of
+        /// its epoch. The first four objects are remembered; after more, every object counts as
+        /// one.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingUnionObjectModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_union_object")]
+        fn aliasing_union_object(ptr: *const u8) {
+            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
+            if calls!(spec) != 0 {
+                return;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            if is_union_object(obj) {
+                return;
+            }
+            let count = calls!(union_count);
+            if count == 0 {
+                calls!(union_object0 = obj);
+            } else if count == 1 {
+                calls!(union_object1 = obj);
+            } else if count == 2 {
+                calls!(union_object2 = obj);
+            } else if count == 3 {
+                calls!(union_object3 = obj);
+            }
+            if count <= 4 {
+                calls!(union_count = core::intrinsics::wrapping_add(count, 1));
+            }
+        }
+
+        /// Whether object `obj` is one that `aliasing_union_object` marked, or every object
+        /// counts as one.
+        #[kanitool::disable_checks(pointer)]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_is_union_object")]
+        fn is_union_object(obj: usize) -> bool {
+            let count = calls!(union_count);
+            count > 4
+                || (count > 0 && calls!(union_object0) == obj)
+                || (count > 1 && calls!(union_object1) == obj)
+                || (count > 2 && calls!(union_object2) == obj)
+                || (count > 3 && calls!(union_object3) == obj)
         }
 
         /// Access the `size_of::<T>()` bytes at `ptr` through `tag`.

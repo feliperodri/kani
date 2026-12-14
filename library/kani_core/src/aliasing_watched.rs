@@ -290,6 +290,7 @@ macro_rules! kani_aliasing_watched {
             wcalls!(generation = 0);
             wcalls!(spec = 0);
             wcalls!(tracked_exposed = 0);
+            wcalls!(union_count = 0);
         }
 
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`.

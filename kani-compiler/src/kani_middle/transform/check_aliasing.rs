@@ -186,6 +186,13 @@ const MSG_UNTRACKED_RETURN_RETAG: &str = "Kani's aliasing checks cannot check th
 const MSG_UNMODELED_TRANSMUTE: &str = "Kani's aliasing checks cannot check this transmute: Miri \
     also retags the references and Boxes of the value at its source type, and the checks cannot \
     match them with the pointers of the destination type";
+/// The size above which a union (or an enum with several variants) at the start of an object makes
+/// a write of more than 64 bytes into the object forget every stored tag (`aliasing_union_object`).
+/// CBMC keeps an object's shadow memory as a value of the object's type, so each update of the
+/// object's epoch rewrites the whole union, and from the second update on its cost grows with the
+/// square of the union's size: a `MaybeUninit<[u8; N]>` local written twice takes 53 s of symbolic
+/// execution at N = 512, 192 s at 1,024, 772 s at 2,048 and more than 900 s at 4,096.
+const LARGE_UNION_BYTES: usize = 1024;
 /// The result of the check where an iteration of a loop with a contract ends (`LoopLatch`).
 const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
     iteration changed the permission of a reference or pointer that the state at the loop head \
@@ -609,6 +616,9 @@ enum Action {
     ForgetTags { ptr: Operand },
     /// Memory may be written without instrumentation: forget every stored tag.
     ForgetAll,
+    /// The storage of `local`, whose address is taken and whose value starts with a large union
+    /// (`starts_with_large_union`), starts: record its object (`aliasing_union_object`).
+    UnionObject { local: Local },
     /// A specification starts (`enter`) or ends: see `aliasing_spec`.
     Spec { enter: bool },
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
@@ -678,6 +688,9 @@ struct Instrumenter<'a, 'tcx> {
     tags: HashMap<PathKey, Local>,
     /// Locals whose address is taken, so that direct accesses to them go through the root tag.
     address_taken: HashSet<Local>,
+    /// The locals of `address_taken` whose value starts with a large union
+    /// (`starts_with_large_union`).
+    union_locals: HashSet<Local>,
     /// Locals whose pointers have their tags in shadow memory rather than in tag locals: those
     /// whose address is taken, and those holding pointers in arrays.
     in_memory: HashSet<Local>,
@@ -752,6 +765,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             tags: HashMap::new(),
             in_memory: address_taken.clone(),
             address_taken,
+            union_locals: HashSet::new(),
             own_id: instance_id(instance),
             own_method: implemented_method_id(tcx, instance).unwrap_or(0),
             own_fn_ptr_target: fn_ptr_target(tcx, body, instance),
@@ -773,6 +787,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
 
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
         let span = body.blocks()[0].terminator.source_info.span;
+        self.union_locals = self
+            .address_taken
+            .iter()
+            .copied()
+            .filter(|local| self.starts_with_large_union(body.locals()[*local].ty))
+            .collect();
         // A local whose address is taken can be written through that address, which its tag
         // locals would not see: the pointers it holds have unknown tags.
         let mut paths = vec![];
@@ -1238,6 +1258,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 vec![],
                 Place::from(frame_count),
             );
+        }
+        // The locals of `union_locals` without a `StorageLive` (the arguments, and the return
+        // place) have their storage from the entry; the others are marked where it starts.
+        let mut union_at_entry: Vec<Local> = self
+            .union_locals
+            .iter()
+            .copied()
+            .filter(|local| {
+                !body.blocks().iter().flat_map(|block| &block.statements).any(
+                    |stmt| matches!(stmt.kind, StatementKind::StorageLive(live) if live == *local),
+                )
+            })
+            .collect();
+        union_at_entry.sort();
+        for local in union_at_entry {
+            self.insert(body, Action::UnionObject { local }, &mut source, InsertPosition::Before);
         }
         // The pointers inside the arguments get the tags of their slots.
         let has_pointer_args = arg_slots.values().any(|index| *index < MAX_ARG_TAGS);
@@ -2149,6 +2185,38 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             return None;
         }
         Some(kind)
+    }
+
+    /// Whether the first byte of a value of type `ty` is inside a union, or an enum with several
+    /// variants, of more than `LARGE_UNION_BYTES` bytes: an object of such a type forgets every
+    /// stored tag where its epoch would change (`aliasing_union_object`). A layout the checks
+    /// cannot read counts as one.
+    fn starts_with_large_union(&self, ty: Ty) -> bool {
+        let Ok(layout) = ty.layout() else { return true };
+        let layout = layout.shape();
+        if matches!(layout.fields, FieldsShape::Union(_))
+            || matches!(layout.variants, VariantsShape::Multiple { .. })
+        {
+            return layout.size.bytes() > LARGE_UNION_BYTES;
+        }
+        match (&layout.fields, self.struct_field_tys(ty)) {
+            (FieldsShape::Arbitrary { offsets }, Some(field_tys))
+                if offsets.len() == field_tys.len() =>
+            {
+                offsets.iter().zip(field_tys).any(|(offset, field_ty)| {
+                    offset.bytes() == 0 && self.starts_with_large_union(field_ty)
+                })
+            }
+            (FieldsShape::Array { count, .. }, _) if *count > 0 => {
+                let Some(RigidTy::Array(elem, _)) = ty.kind().rigid().cloned() else {
+                    return layout.size.bytes() > LARGE_UNION_BYTES;
+                };
+                self.starts_with_large_union(elem)
+            }
+            // Fields the checks cannot list (a single-variant enum, a coroutine).
+            (FieldsShape::Arbitrary { .. }, _) => layout.size.bytes() > LARGE_UNION_BYTES,
+            _ => false,
+        }
     }
 
     /// The bytes of a value of type `ty` that are inside an `UnsafeCell`, as a mask over its first
@@ -3356,6 +3424,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             // Miri evaluates the place without reading it. rustc removes `PlaceMention` unless
             // `-Zmir-preserve-ub`, which Kani does not pass: `let _ = *p;` is not seen yet.
             StatementKind::PlaceMention(place) => self.eval_place(body, place, &mut actions),
+            StatementKind::StorageLive(local) if self.union_locals.contains(local) => {
+                after.push(Action::UnionObject { local: *local });
+            }
             // `FakeRead` has no semantics in Miri.
             StatementKind::FakeRead(..)
             | StatementKind::StorageLive(_)
@@ -4005,6 +4076,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let forget = self.model(KaniModel::AliasingForgetAll, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&forget, source, position, vec![], ret);
+            }
+            Action::UnionObject { local } => {
+                let slot = self.byte_address(body, Place::from(local), source, position);
+                let mark = self.model(KaniModel::AliasingUnionObject, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&mark, source, position, vec![slot], ret);
             }
             Action::Spec { enter } => {
                 let spec = self.model(KaniModel::AliasingSpec, vec![]);

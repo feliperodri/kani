@@ -94,6 +94,8 @@ pub enum KaniModel {
     AliasingFrameEnter,
     #[strum(serialize = "AliasingInitializeModel")]
     AliasingInitialize,
+    #[strum(serialize = "AliasingUnionObjectModel")]
+    AliasingUnionObject,
     #[strum(serialize = "AliasingLoadTagModel")]
     AliasingLoadTag,
     #[strum(serialize = "AliasingLoopEntryModel")]
