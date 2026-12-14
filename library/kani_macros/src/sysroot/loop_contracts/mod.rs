@@ -849,13 +849,19 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut register_name: String = "kani_register_loop_contract".to_owned();
     register_name.push_str(&loop_id);
     let register_ident = format_ident!("{}", register_name);
+    // The attributes that Kani reads carry the span of this macro's expansion, while the code
+    // around them keeps the loop's span (`original_span`) for diagnostics: with
+    // `-Z aliasing-checks`, Kani accepts a `kanitool` attribute only from an expansion of its own
+    // macros (`check_kanitool_provenance` in the compiler).
+    let register_marker = quote!(#[kanitool::fn_marker = "kani_register_loop_contract"]);
+    let invariant_attr = quote!(#[kanitool::is_contract_generated(loop_invariant)]);
 
     match &mut loop_stmt {
         &mut Stmt::Expr(ref mut e, _) => match *e {
             Expr::While(ref mut ew) => {
                 let new_cond: Expr = syn::parse(
                     quote_spanned!(original_span =>
-                        #register_ident(&#[kanitool::is_contract_generated(loop_invariant)] ||->bool{#inv_expr}, 0))
+                        #register_ident(&#invariant_attr ||->bool{#inv_expr}, 0))
                     .into(),
                 )
                 .unwrap();
@@ -868,7 +874,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
             Expr::Loop(ref mut el) => {
                 let invstmt: Stmt = syn::parse(quote_spanned!(original_span =>
-                    if !(#register_ident(&#[kanitool::is_contract_generated(loop_invariant)] ||->bool{#inv_expr}, 0)) {assert!(false); unreachable!()};)
+                    if !(#register_ident(&#invariant_attr ||->bool{#inv_expr}, 0)) {assert!(false); unreachable!()};)
                     .into()).unwrap();
                 let mut new_stmts: Vec<Stmt> = Vec::new();
                 new_stmts.push(invstmt);
@@ -930,7 +936,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             // We cannot call closures inside constant functions.
             // This function gets replaced by `kani::internal::call_closure`.
                 #[inline(never)]
-                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                #register_marker
                 const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
                     true
                 }
@@ -958,7 +964,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
                 // We cannot call closures inside constant functions.
                 // This function gets replaced by `kani::internal::call_closure`.
                 #[inline(never)]
-                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                #register_marker
                 const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
                     true
                 }
@@ -985,7 +991,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
                 // We cannot call closures inside constant functions.
                 // This function gets replaced by `kani::internal::call_closure`.
                 #[inline(never)]
-                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                #register_marker
                 const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
                     true
                 }
@@ -1006,7 +1012,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         // We cannot call closures inside constant functions.
         // This function gets replaced by `kani::internal::call_closure`.
         #[inline(never)]
-        #[kanitool::fn_marker = "kani_register_loop_contract"]
+        #register_marker
         const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
             true
         }

@@ -1005,7 +1005,7 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "EnterContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_enter_contract_clause")]
-            pub fn enter_contract_clause() {
+            pub(crate) fn enter_contract_clause() {
                 // Saturating arithmetic is used defensively so that even if
                 // the underlying static were to be havocked (which the
                 // `__CPROVER_` symbol prefix on `CONTRACT_CLAUSE_DEPTH`
@@ -1028,7 +1028,7 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "ExitContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_exit_contract_clause")]
-            pub fn exit_contract_clause() {
+            pub(crate) fn exit_contract_clause() {
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
                     if depth > 0 {
@@ -1043,8 +1043,10 @@ macro_rules! kani_intrinsics {
             /// enclosing function early (via `?` / `return`) or panics-
             /// unwinds. This prevents the depth from leaking to a nonzero
             /// value outside a clause and mis-dispatching later calls.
+            /// Its field is private, so that only `enter_contract_clause_guard` makes one: the
+            /// aliasing checks follow specification mode through these brackets.
             #[doc(hidden)]
-            pub struct ContractClauseGuard;
+            pub struct ContractClauseGuard(());
 
             impl Drop for ContractClauseGuard {
                 #[inline(never)]
@@ -1057,11 +1059,15 @@ macro_rules! kani_intrinsics {
             /// `Drop` decrements it. Used by the contract macros to bracket
             /// clause expressions; see `bracket_clause_expr` in
             /// `library/kani_macros/src/sysroot/contracts/helpers.rs`.
+            ///
+            /// User code must not call it: the aliasing checks fail closed at a call that the
+            /// contract macros did not write.
             #[doc(hidden)]
             #[inline(never)]
+            #[kanitool::fn_marker = "EnterContractClauseGuardModel"]
             pub fn enter_contract_clause_guard() -> ContractClauseGuard {
                 enter_contract_clause();
-                ContractClauseGuard
+                ContractClauseGuard(())
             }
 
             /// Whether execution is currently evaluating a contract clause.

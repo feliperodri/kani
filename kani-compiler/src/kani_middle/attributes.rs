@@ -95,6 +95,138 @@ pub fn attr_span(attr: &Attribute) -> Span {
     normal_item(attr).span
 }
 
+/// With the aliasing checks (`-Z aliasing-checks`), every `kanitool::*` attribute of the crate
+/// must come from an expansion of Kani's macros (`from_kani_expansion`): Kani recognizes its
+/// models, hooks, specifications and harnesses by these attributes, and the checks rely on them
+/// (a function with a model's marker, for one, is not instrumented), so code must not be able to
+/// write them directly. Every attribute of the crate's HIR is checked, whatever it is attached
+/// to, and no crate is exempt by its name (a crate can have any name, `core` or `kani` included):
+/// Kani's own library crates are compiled without these checks, and the Kani library that
+/// `-Z verify-std` adds to `core` is an expansion of `kani_core`'s macros
+/// (`kani_core::kani_lib!(core)`).
+pub fn check_kanitool_provenance(tcx: TyCtxt) {
+    for owner in tcx.hir_crate_items(()).owners() {
+        for (_, attrs) in tcx.hir_attr_map(owner).map.iter() {
+            for attr in attrs.iter() {
+                let Attribute::Tool { item, .. } = attr else { continue };
+                if !item.path.segments.first().is_some_and(|segment| segment.as_str() == "kanitool")
+                {
+                    continue;
+                }
+                if !from_kani_expansion(tcx, item.span) {
+                    let path = item.path.segments.iter().map(|s| s.as_str()).collect::<Vec<_>>();
+                    tcx.dcx().span_err(
+                        item.span,
+                        format!(
+                            "the `{}` attribute is reserved for Kani's macros: with \
+                             `-Z aliasing-checks`, code cannot write it directly",
+                            path.join("::")
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Kani's own crates: `kani_macros`, `kani_core` and `kani`.
+pub const KANI_CRATES: &[&str] = &["kani_macros", "kani_core", "kani"];
+
+/// Whether `span` comes from an expansion of one of Kani's macros (`kani_macros`, or the
+/// `macro_rules!` of `kani` and `kani_core`, such as `kani::stub_set!`), through the chain of
+/// expansions that produced it. The macros' crates are recognized by where the compiler loaded
+/// them from (`is_kani_crate`), not by their names. Code that the program writes, even inside the
+/// input of one of Kani's macros, keeps its own spans and is not.
+pub fn from_kani_expansion(tcx: TyCtxt, span: Span) -> bool {
+    from_kani_crate_expansion(tcx, span, KANI_CRATES)
+}
+
+/// `from_kani_expansion`, for the macros of the crates `crates` (a subset of `KANI_CRATES`) only.
+pub fn from_kani_crate_expansion(tcx: TyCtxt, mut span: Span, crates: &[&str]) -> bool {
+    for _ in 0..64 {
+        let data = span.ctxt().outer_expn_data();
+        if matches!(data.kind, rustc_span::hygiene::ExpnKind::Root) {
+            return false;
+        }
+        if let Some(def) = data.macro_def_id
+            && is_kani_crate(tcx, def.krate)
+            && crates.contains(&tcx.crate_name(def.krate).as_str())
+        {
+            return true;
+        }
+        span = data.call_site;
+    }
+    false
+}
+
+/// Whether `def_id` is Kani's own: defined in one of Kani's crates (`is_kani_crate`), or by an
+/// expansion of one of their macros, as the Kani library that `-Z verify-std` adds to `core`
+/// (`kani_core::kani_lib!(core)`) is. A definition that user code wrote is not, whatever the
+/// names of its crate, its module or itself.
+pub fn kani_defined(tcx: TyCtxt, def_id: DefId) -> bool {
+    if let Some(known) = KANI_DEFINED.with(|cache| cache.borrow().get(&def_id).copied()) {
+        return known;
+    }
+    let known = is_kani_crate(tcx, def_id.krate) || from_kani_expansion(tcx, tcx.def_span(def_id));
+    KANI_DEFINED.with(|cache| cache.borrow_mut().insert(def_id, known));
+    known
+}
+
+thread_local! {
+    /// `is_kani_crate`'s answers, by the crate's `StableCrateId` (its identity across sessions).
+    static KANI_CRATE_CACHE: std::cell::RefCell<FxHashMap<rustc_span::def_id::StableCrateId, bool>> =
+        std::cell::RefCell::new(FxHashMap::default());
+    static KANI_DEFINED: std::cell::RefCell<FxHashMap<DefId, bool>> =
+        std::cell::RefCell::new(FxHashMap::default());
+}
+
+/// Kani's library directories: `lib` and `no_core/lib` of the installation that holds the running
+/// compiler (`<base>/bin/kani-compiler`), where `kani-driver` points the compiler for Kani's
+/// crates (`session::lib_folder`).
+fn kani_library_dirs() -> &'static [std::path::PathBuf] {
+    static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.canonicalize().ok())
+            .and_then(|exe| exe.parent()?.parent().map(|base| base.to_path_buf()))
+            .map(|base| {
+                [base.join("lib"), base.join("no_core").join("lib")]
+                    .into_iter()
+                    .filter_map(|dir| dir.canonicalize().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Whether `krate` is one of Kani's crates (`KANI_CRATES`): an external crate with one of their
+/// names whose files are all in Kani's library directories (`kani_library_dirs`). A crate's name
+/// alone does not tell, since any crate can have one of these names.
+pub fn is_kani_crate(tcx: TyCtxt, krate: rustc_span::def_id::CrateNum) -> bool {
+    let key = tcx.stable_crate_id(krate);
+    if let Some(known) = KANI_CRATE_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+        return known;
+    }
+    let dirs = kani_library_dirs();
+    let is_kani = krate != rustc_hir::def_id::LOCAL_CRATE
+        && KANI_CRATES.contains(&tcx.crate_name(krate).as_str())
+        && {
+            let source = tcx.used_crate_source(krate);
+            let files: Vec<_> =
+                [&source.dylib, &source.rlib, &source.rmeta].into_iter().flatten().collect();
+            !files.is_empty()
+                && files.iter().all(|file| {
+                    file.canonicalize()
+                        .ok()
+                        .and_then(|file| file.parent().map(|dir| dir.to_path_buf()))
+                        .is_some_and(|dir| dirs.contains(&dir))
+                })
+        };
+    KANI_CRATE_CACHE.with(|cache| cache.borrow_mut().insert(key, is_kani));
+    is_kani
+}
+
 #[derive(Debug, Clone, Copy, AsRefStr, EnumString, PartialEq, Eq, PartialOrd, Ord)]
 #[strum(serialize_all = "snake_case")]
 enum KaniAttributeKind {

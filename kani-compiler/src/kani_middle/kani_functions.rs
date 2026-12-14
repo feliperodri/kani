@@ -21,6 +21,7 @@
 //! they fit in.
 
 use crate::kani_middle::attributes;
+use rustc_public::CrateDef;
 use rustc_public::mir::mono::Instance;
 use rustc_public::ty::FnDef;
 use std::collections::HashMap;
@@ -275,6 +276,8 @@ pub enum KaniModel {
     InitializeUntypedWriteState,
     #[strum(serialize = "EnterContractClauseModel")]
     EnterContractClause,
+    #[strum(serialize = "EnterContractClauseGuardModel")]
+    EnterContractClauseGuard,
     #[strum(serialize = "ExitContractClauseModel")]
     ExitContractClause,
     #[strum(serialize = "InContractClauseModel")]
@@ -429,6 +432,11 @@ impl KaniHook {
 }
 
 impl KaniFunction {
+    /// Whether this function is an intrinsic, whose body Kani generates.
+    pub fn is_intrinsic(&self) -> bool {
+        matches!(self, KaniFunction::Intrinsic(_))
+    }
+
     /// Whether this function may legitimately be absent from the crate being compiled,
     /// c.f. [KaniModel::is_optional] and [KaniHook::is_optional].
     pub fn is_optional(&self) -> bool {
@@ -463,16 +471,26 @@ impl TryFrom<FnDef> for KaniFunction {
 
     fn try_from(def: FnDef) -> Result<Self, Self::Error> {
         let value = attributes::fn_marker(def).ok_or(())?;
-        if let Ok(intrinsic) = KaniIntrinsic::from_str(&value) {
-            Ok(intrinsic.into())
-        } else if let Ok(model) = KaniModel::from_str(&value) {
-            Ok(model.into())
-        } else if let Ok(hook) = KaniHook::from_str(&value) {
-            Ok(hook.into())
-        } else {
-            Err(())
+        let function = try_get_kani_function(&value).ok_or(())?;
+        if !function.is_intrinsic() && !is_kani_definition(def.def_id()) {
+            return Err(());
         }
+        Ok(function)
     }
+}
+
+/// Whether a function is one of Kani's own, where its models and hooks are defined: a function of
+/// Kani's library crates, recognized by where the compiler loaded them from, or one that an
+/// expansion of their macros defined, as the Kani library that `-Z verify-std` adds to `core` is
+/// (`attributes::kani_defined`). A marker on any other function names no model or hook, whatever
+/// the names of its crate or module. (Kani generates the body of an intrinsic from its marker,
+/// wherever the function is; with `-Z aliasing-checks`, `attributes::check_kanitool_provenance`
+/// rejects every `kanitool` attribute that no expansion of Kani's macros produced.)
+fn is_kani_definition(def_id: rustc_public::DefId) -> bool {
+    // Kani's passes and codegen run inside rustc's global context, so `tls::with` has one.
+    rustc_middle::ty::tls::with(|tcx| {
+        attributes::kani_defined(tcx, rustc_public::rustc_internal::internal(tcx, def_id))
+    })
 }
 
 /// Tries to get the [KaniFunction] from a given attribute string.
@@ -492,8 +510,12 @@ impl TryFrom<Instance> for KaniFunction {
     type Error = ();
 
     fn try_from(instance: Instance) -> Result<Self, Self::Error> {
-        let fn_attr = attributes::fn_marker(instance.def).ok_or(())?;
-        try_get_kani_function(&fn_attr).ok_or(())
+        let value = attributes::fn_marker(instance.def).ok_or(())?;
+        let function = try_get_kani_function(&value).ok_or(())?;
+        if !function.is_intrinsic() && !is_kani_definition(instance.def.def_id()) {
+            return Err(());
+        }
+        Ok(function)
     }
 }
 

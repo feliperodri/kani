@@ -295,6 +295,12 @@ impl Callbacks for KaniCompiler {
         rustc_internal::run(tcx, || {
             let ignore_global_asm = QUERY_DB.with(|db| db.borrow().args().ignore_global_asm);
             check_crate_items(tcx, ignore_global_asm);
+            let aliasing = QUERY_DB.with(|db| {
+                db.borrow().args().ub_check.contains(&crate::args::ExtraChecks::Aliasing)
+            });
+            if aliasing {
+                crate::kani_middle::attributes::check_kanitool_provenance(tcx);
+            }
         })
         .unwrap();
         Compilation::Continue
