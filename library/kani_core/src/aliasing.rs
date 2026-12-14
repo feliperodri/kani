@@ -135,9 +135,16 @@ macro_rules! kani_aliasing {
             };
         }
 
+        // The call buffer, read and written in place: `calls!(field)` is a copy of a field and
+        // `calls!(field = value)` (or `|=`, `&=`) an assignment to it. A reference to the static
+        // would come with a check that its address is aligned at every use, which symbolic
+        // execution cannot decide, since it does not know the static's address.
         macro_rules! calls {
-            () => {
-                unsafe { &mut *(&raw mut CALL_STATE) }
+            ($field:ident) => {
+                (unsafe { CALL_STATE.$field })
+            };
+            ($field:ident $op:tt $value:expr) => {
+                unsafe { CALL_STATE.$field $op $value }
             };
         }
 
@@ -150,14 +157,14 @@ macro_rules! kani_aliasing {
             // `any_raw` is a hook, which the checks do not instrument; `any` is not, and its
             // instrumentation would run the monitor before its state is initialized.
             monitor_initialize(state!(), super::any_raw(), super::any_raw());
-            calls!().call_callee = 0;
-            calls!().call_sig = 0;
-            calls!().ret_callee = 0;
-            calls!().ret_addr = 0;
-            calls!().ret_sig = 0;
-            calls!().generation = 0;
-            calls!().spec = 0;
-            calls!().tracked_exposed = 0;
+            calls!(call_callee = 0);
+            calls!(call_sig = 0);
+            calls!(ret_callee = 0);
+            calls!(ret_addr = 0);
+            calls!(ret_sig = 0);
+            calls!(generation = 0);
+            calls!(spec = 0);
+            calls!(tracked_exposed = 0);
         }
 
         /// Record in `snapshot` the state where a loop with a contract starts, for
@@ -165,7 +172,7 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "AliasingLoopEntryModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_entry")]
         fn aliasing_loop_entry(snapshot: *mut MonitorState) {
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             let s = state!();
@@ -188,7 +195,7 @@ macro_rules! kani_aliasing {
             e.alias = s.alias;
             // The state the rules for the tracked byte see (see `aliasing_expose`), so that
             // `aliasing_loop_head` starts from it.
-            let tracked = calls!().tracked_exposed;
+            let tracked = calls!(tracked_exposed);
             e.exposed = s.exposed & tracked;
             e.unknown_exposed = s.unknown_exposed;
             e.stored = s.stored | (s.exposed & !tracked & !1);
@@ -205,9 +212,9 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "AliasingLoopRootsModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_roots")]
         fn aliasing_loop_roots(all: bool) {
-            calls!().loop_common = if all { 0 } else { u64::MAX };
-            calls!().loop_writers = if all { 0 } else { u64::MAX };
-            calls!().loop_actives = if all { u64::MAX } else { 0 };
+            calls!(loop_common = if all { 0 } else { u64::MAX });
+            calls!(loop_writers = if all { 0 } else { u64::MAX });
+            calls!(loop_actives = if all { u64::MAX } else { 0 });
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it does
@@ -222,21 +229,21 @@ macro_rules! kani_aliasing {
                 return;
             }
             if tag >= s.count {
-                calls!().loop_common = 0;
-                calls!().loop_writers = 0;
-                calls!().loop_actives = u64::MAX;
+                calls!(loop_common = 0);
+                calls!(loop_writers = 0);
+                calls!(loop_actives = u64::MAX);
                 return;
             }
             // Accesses through `tag` act through `monitor_eff(tag)`, the tag itself unless it is a
             // shared reference to a cell's bytes, which no access changes.
             let eff = monitor_eff(s, tag);
             let ancestors = s.ancestors[eff as usize];
-            calls!().loop_common &= ancestors;
+            calls!(loop_common &= ancestors);
             if is_write {
-                calls!().loop_writers &= ancestors;
+                calls!(loop_writers &= ancestors);
                 // A write through a descendant of `eff` is local to the tags on its path from the
                 // root: ancestors of `eff`, or descendants, which are created after it.
-                calls!().loop_actives |= ancestors | (u64::MAX << eff);
+                calls!(loop_actives |= ancestors | (u64::MAX << eff));
             }
         }
 
@@ -262,10 +269,10 @@ macro_rules! kani_aliasing {
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
             if monitor_covers(state!(), obj, offset, size) {
-                calls!().loop_common &= 1;
+                calls!(loop_common &= 1);
                 if is_write {
-                    calls!().loop_writers &= 1;
-                    calls!().loop_actives = u64::MAX;
+                    calls!(loop_writers &= 1);
+                    calls!(loop_actives = u64::MAX);
                 }
             }
         }
@@ -288,7 +295,7 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
         fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64, u64) {
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return (0, 0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
@@ -297,8 +304,8 @@ macro_rules! kani_aliasing {
             // `monitor_loop_head` and its proof in `verus/aliasing_monitor.rs`), in which the
             // writers that were valid are, and only tags writes may be local to became Active
             // (`lemma_loop_head_sound_reserved`).
-            let writers = calls!().loop_writers;
-            let actives = calls!().loop_actives;
+            let writers = calls!(loop_writers);
+            let actives = calls!(loop_actives);
             let v = LoopHavoc {
                 valid: super::any_raw::<u64>() | writers,
                 active: super::any_raw::<u64>() & actives,
@@ -310,11 +317,12 @@ macro_rules! kani_aliasing {
                 unknown_exposed: super::any_raw::<u8>() & 1 == 1,
                 exposed_values: super::any_raw::<u8>() & 1 == 1,
             };
-            let common = calls!().loop_common;
+            let common = calls!(loop_common);
             let ok = monitor_loop_head(state!(), e, common, v);
             // `e` holds the state the rules for the tracked byte see: every exposed tag in it
             // was exposed through the tracked object (see `aliasing_loop_entry`).
-            calls!().tracked_exposed = state!().exposed;
+            let exposed = state!().exposed;
+            calls!(tracked_exposed = exposed);
             super::assume(ok);
             (common, writers, actives)
         }
@@ -337,7 +345,7 @@ macro_rules! kani_aliasing {
             writers: u64,
             actives: u64,
         ) -> bool {
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return true;
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
@@ -355,8 +363,8 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "AliasingSpecModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_spec")]
         pub(crate) fn aliasing_spec(enter: bool) {
-            let c = calls!();
-            c.spec = if enter { c.spec.saturating_add(1) } else { c.spec.saturating_sub(1) };
+            let spec = calls!(spec);
+            calls!(spec = if enter { spec.saturating_add(1) } else { spec.saturating_sub(1) });
         }
 
         /// A function contract replaces a call: whether the checks may skip what the function's
@@ -369,7 +377,7 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "AliasingReplacedCallModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_replaced_call")]
         fn aliasing_replaced_call() -> bool {
-            calls!().spec != 0
+            calls!(spec) != 0
         }
 
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`. Return
@@ -385,7 +393,7 @@ macro_rules! kani_aliasing {
             is_write: bool,
         ) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return ACCESS_OK;
             }
             let s = state!();
@@ -403,7 +411,7 @@ macro_rules! kani_aliasing {
             // foreign to, the exposed tags, which must be those of the tracked object only
             // (see `aliasing_expose`).
             let all = s.exposed;
-            s.exposed = all & calls!().tracked_exposed;
+            s.exposed = all & calls!(tracked_exposed);
             let code = if tag == EXPOSED_TAG {
                 monitor_wildcard_access(s, is_write)
             } else if tag < s.count {
@@ -475,7 +483,7 @@ macro_rules! kani_aliasing {
         /// only increase, so the sum changes whenever either does, until it saturates.
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_epoch_of")]
         fn epoch_of(slot: *const Word) -> u8 {
-            let epoch = shadow_get(slot, FIELD_EPOCH) as u16 + calls!().generation as u16;
+            let epoch = shadow_get(slot, FIELD_EPOCH) as u16 + calls!(generation) as u16;
             if epoch >= SATURATED_EPOCH as u16 { SATURATED_EPOCH } else { epoch as u8 }
         }
 
@@ -484,12 +492,12 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_forget_all")]
         fn aliasing_forget_all() {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
-            let generation = calls!().generation;
+            let generation = calls!(generation);
             if generation < SATURATED_EPOCH {
-                calls!().generation = generation + 1;
+                calls!(generation = generation + 1);
             }
         }
 
@@ -499,7 +507,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_clear_tags")]
         fn aliasing_clear_tags(slot: *const u8, size: usize) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             if size == 0 {
@@ -542,7 +550,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_store_tag")]
         fn aliasing_store_tag(enabled: bool, slot: *const u8, tag: u8, outlives_frame: bool) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             if !enabled {
@@ -590,7 +598,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_forget_tags")]
         fn aliasing_forget_tags(ptr: *const u8) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             let epoch = shadow_get(ptr as *const Word, FIELD_EPOCH);
@@ -648,7 +656,7 @@ macro_rules! kani_aliasing {
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
                 // Specifications (loop invariants) do not access memory: see `aliasing_spec`.
-                None if calls!().spec != 0 => return ACCESS_OK,
+                None if calls!(spec) != 0 => return ACCESS_OK,
                 None => unknown_size!(),
             };
             let thin = ptr as *const u8;
@@ -707,7 +715,7 @@ macro_rules! kani_aliasing {
             is_strong: bool,
         ) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return UNKNOWN_TAG;
             }
             let s = state!();
@@ -733,7 +741,7 @@ macro_rules! kani_aliasing {
             );
             // The tag's number may be that of a dropped tag: it was not exposed yet.
             if tag < MAX_TAGS {
-                calls!().tracked_exposed &= !(1u64 << tag);
+                calls!(tracked_exposed &= !(1u64 << tag));
             }
             tag
         }
@@ -791,7 +799,7 @@ macro_rules! kani_aliasing {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None if calls!().spec != 0 => return UNKNOWN_TAG,
+                None if calls!(spec) != 0 => return UNKNOWN_TAG,
                 None => unknown_size!(),
             };
             let thin = ptr as *const u8;
@@ -816,7 +824,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_dealloc")]
         fn aliasing_dealloc(tag: u8, ptr: *const u8, size: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return ACCESS_OK;
             }
             let s = state!();
@@ -830,7 +838,7 @@ macro_rules! kani_aliasing {
             }
             // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
             let all = s.exposed;
-            s.exposed = all & calls!().tracked_exposed;
+            s.exposed = all & calls!(tracked_exposed);
             let code = monitor_dealloc(s, tag);
             s.exposed = all;
             code
@@ -863,7 +871,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_expose")]
         fn aliasing_expose(tag: u8, ptr: *const u8) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             let s = state!();
@@ -872,7 +880,7 @@ macro_rules! kani_aliasing {
                 // `monitor_expose` marks the tag itself, a `Cell`'s too.
                 monitor_expose(s, tag);
                 if tracked {
-                    calls!().tracked_exposed |= 1u64 << tag;
+                    calls!(tracked_exposed |= 1u64 << tag);
                 }
             } else if tracked {
                 monitor_expose(s, tag);
@@ -900,13 +908,12 @@ macro_rules! kani_aliasing {
             tag7: u8,
         ) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
-            let c = calls!();
-            c.call_callee = callee;
-            c.call_sig = sig;
-            c.call_tags = [tag0, tag1, tag2, tag3, tag4, tag5, tag6, tag7];
+            calls!(call_callee = callee);
+            calls!(call_sig = sig);
+            calls!(call_tags = [tag0, tag1, tag2, tag3, tag4, tag5, tag6, tag7]);
         }
 
         /// The tag of the `index`-th pointer in the arguments of `callee`, if the pending call is
@@ -919,20 +926,19 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_arg_tag")]
         fn aliasing_arg_tag(callee: u64, method: u64, addr: u64, sig: u64, index: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return UNKNOWN_TAG;
             }
-            let c = calls!();
-            let pending = c.call_callee;
+            let pending = calls!(call_callee);
             // The keys of the signatures are constants: symbolic execution decides which kind of
             // call is pending, and compares an address only with an address, of the same
             // function if the call reached it.
-            let matched = if c.call_sig != 0 {
-                c.call_sig == sig && pending == addr
+            let matched = if calls!(call_sig) != 0 {
+                calls!(call_sig) == sig && pending == addr
             } else {
                 pending != 0 && (pending == callee || pending == method)
             };
-            if matched && index < MAX_ARG_TAGS { c.call_tags[index] } else { UNKNOWN_TAG }
+            if matched && index < MAX_ARG_TAGS { calls!(call_tags)[index] } else { UNKNOWN_TAG }
         }
 
         /// Called once a function has read its argument tags.
@@ -941,11 +947,11 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_end_args")]
         fn aliasing_end_args() {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
-            calls!().call_callee = 0;
-            calls!().call_sig = 0;
+            calls!(call_callee = 0);
+            calls!(call_sig = 0);
         }
 
         /// The number of tags in use when a function starts, for `aliasing_return`.
@@ -954,7 +960,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_frame_enter")]
         fn aliasing_frame_enter() -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return state!().count;
             }
             state!().count
@@ -992,15 +998,14 @@ macro_rules! kani_aliasing {
             fresh3: bool,
         ) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
-            let c = calls!();
-            c.ret_callee = callee;
-            c.ret_method = method;
-            c.ret_addr = addr;
-            c.ret_sig = sig;
-            c.ret_tags = [tag0, tag1, tag2, tag3];
+            calls!(ret_callee = callee);
+            calls!(ret_method = method);
+            calls!(ret_addr = addr);
+            calls!(ret_sig = sig);
+            calls!(ret_tags = [tag0, tag1, tag2, tag3]);
             // A function that creates no tags passes `UNKNOWN_TAG` as its frame count: it drops
             // nothing (`monitor_return` keeps every tag then).
             if frame_count > MAX_TAGS {
@@ -1055,12 +1060,12 @@ macro_rules! kani_aliasing {
         #[allow(clippy::manual_range_contains)]
         fn aliasing_drop_tag(tag: u8) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             let s = state!();
             if tag >= 1 && tag < MAX_TAGS && tag + 1 == s.count {
-                monitor_return(s, tag, calls!().ret_tags);
+                monitor_return(s, tag, calls!(ret_tags));
             }
         }
 
@@ -1069,7 +1074,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_note_exposed")]
         fn aliasing_note_exposed() {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
             monitor_note_exposed(state!());
@@ -1081,7 +1086,7 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_end_protector")]
         fn aliasing_end_protector(tag: u8) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return ACCESS_OK;
             }
             let s = state!();
@@ -1091,7 +1096,7 @@ macro_rules! kani_aliasing {
             }
             // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
             let all = s.exposed;
-            s.exposed = all & calls!().tracked_exposed;
+            s.exposed = all & calls!(tracked_exposed);
             let code = monitor_end_protector(s, tag);
             s.exposed = all;
             code
@@ -1107,17 +1112,16 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_ret_tag")]
         fn aliasing_ret_tag(callee: u64, sig: u64, index: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return UNKNOWN_TAG;
             }
-            let c = calls!();
             // As in `aliasing_arg_tag`: `sig` is a constant.
             let matched = if sig != 0 {
-                c.ret_sig == sig && c.ret_addr == callee
+                calls!(ret_sig) == sig && calls!(ret_addr) == callee
             } else {
-                callee != 0 && (c.ret_callee == callee || c.ret_method == callee)
+                callee != 0 && (calls!(ret_callee) == callee || calls!(ret_method) == callee)
             };
-            if matched && index < MAX_RET_TAGS { c.ret_tags[index] } else { UNKNOWN_TAG }
+            if matched && index < MAX_RET_TAGS { calls!(ret_tags)[index] } else { UNKNOWN_TAG }
         }
 
         /// Called once a caller has read the tags of a returned value.
@@ -1126,13 +1130,13 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_end_ret")]
         fn aliasing_end_ret() {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if calls!().spec != 0 {
+            if calls!(spec) != 0 {
                 return;
             }
-            calls!().ret_callee = 0;
-            calls!().ret_method = 0;
-            calls!().ret_addr = 0;
-            calls!().ret_sig = 0;
+            calls!(ret_callee = 0);
+            calls!(ret_method = 0);
+            calls!(ret_addr = 0);
+            calls!(ret_sig = 0);
         }
     };
 }

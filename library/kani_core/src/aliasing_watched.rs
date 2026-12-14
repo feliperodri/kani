@@ -212,9 +212,16 @@ macro_rules! kani_aliasing_watched {
             };
         }
 
+        // The call buffer, read and written in place: `wcalls!(field)` is a copy of a field and
+        // `wcalls!(field = value)` (or `|=`, `&=`) an assignment to it. A reference to the static
+        // would come with a check that its address is aligned at every use, which symbolic
+        // execution cannot decide, since it does not know the static's address.
         macro_rules! wcalls {
-            () => {
-                unsafe { &mut *(&raw mut CALL_STATE) }
+            ($field:ident) => {
+                (unsafe { CALL_STATE.$field })
+            };
+            ($field:ident $op:tt $value:expr) => {
+                unsafe { CALL_STATE.$field $op $value }
             };
         }
 
@@ -264,14 +271,14 @@ macro_rules! kani_aliasing_watched {
             unsafe {
                 *(&raw mut WATCHED_V1_LOST) = false
             };
-            wcalls!().call_callee = 0;
-            wcalls!().call_sig = 0;
-            wcalls!().ret_callee = 0;
-            wcalls!().ret_addr = 0;
-            wcalls!().ret_sig = 0;
-            wcalls!().generation = 0;
-            wcalls!().spec = 0;
-            wcalls!().tracked_exposed = 0;
+            wcalls!(call_callee = 0);
+            wcalls!(call_sig = 0);
+            wcalls!(ret_callee = 0);
+            wcalls!(ret_addr = 0);
+            wcalls!(ret_sig = 0);
+            wcalls!(generation = 0);
+            wcalls!(spec = 0);
+            wcalls!(tracked_exposed = 0);
         }
 
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`.
@@ -287,7 +294,7 @@ macro_rules! kani_aliasing_watched {
             may_wild: bool,
         ) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
             let code = wrun!(m, s, {
@@ -397,7 +404,7 @@ macro_rules! kani_aliasing_watched {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None if wcalls!().spec != 0 => return WATCHED_RESULT_OK,
+                None if wcalls!(spec) != 0 => return WATCHED_RESULT_OK,
                 None => wunknown_size!(),
             };
             let thin = ptr as *const u8;
@@ -442,7 +449,7 @@ macro_rules! kani_aliasing_watched {
             may_wild: bool,
         ) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return WATCHED_UNKNOWN;
             }
             let opts = wopts!();
@@ -549,7 +556,7 @@ macro_rules! kani_aliasing_watched {
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
                 Some(size) => size,
-                None if wcalls!().spec != 0 => return WATCHED_UNKNOWN,
+                None if wcalls!(spec) != 0 => return WATCHED_UNKNOWN,
                 None => wunknown_size!(),
             };
             let thin = ptr as *const u8;
@@ -574,7 +581,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedDeallocModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_dealloc")]
         fn watched_aliasing_dealloc(tag: u8, ptr: *const u8, size: usize, may_wild: bool) -> u8 {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
             let obj = super::mem::pointer_object(ptr);
@@ -598,7 +605,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_expose")]
         fn watched_aliasing_expose(tag: u8, ptr: *const u8) {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return;
             }
             let object = super::mem::pointer_object(ptr);
@@ -615,7 +622,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedNoteExposedModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_note_exposed")]
         fn watched_aliasing_note_exposed() {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return;
             }
             wrun!(m, s, { m::watched_note_exposed(s) })
@@ -626,7 +633,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedEndProtectorModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_end_protector")]
         fn watched_aliasing_end_protector(tag: u8) -> u8 {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
             let code = wrun!(m, s, { m::watched_end_protector(s, tag) });
@@ -641,7 +648,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedStoreTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_store_tag")]
         fn watched_aliasing_store_tag(enabled: bool, slot: *const u8, tag: u8, _outlives: bool) {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return;
             }
             if !enabled {
@@ -690,15 +697,14 @@ macro_rules! kani_aliasing_watched {
             _fresh2: bool,
             _fresh3: bool,
         ) {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return;
             }
-            let c = wcalls!();
-            c.ret_callee = callee;
-            c.ret_method = method;
-            c.ret_addr = addr;
-            c.ret_sig = sig;
-            c.ret_tags = [tag0, tag1, tag2, tag3];
+            wcalls!(ret_callee = callee);
+            wcalls!(ret_method = method);
+            wcalls!(ret_addr = addr);
+            wcalls!(ret_sig = sig);
+            wcalls!(ret_tags = [tag0, tag1, tag2, tag3]);
         }
 
         /// The watched-tag monitor drops no tag.
@@ -722,7 +728,7 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedLoopEntryModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_entry")]
         fn watched_aliasing_loop_entry(snapshot: *mut WatchedStates) {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return;
             }
             // SAFETY: the compiler passes a ghost local of the instrumented function.
@@ -745,9 +751,9 @@ macro_rules! kani_aliasing_watched {
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_roots")]
         fn watched_aliasing_loop_roots(all: bool) {
             let every = wrun!(m, _s, { m::WATCHED_ALL_SLOTS }) as u64;
-            wcalls!().loop_common = if all { 0 } else { every };
-            wcalls!().loop_writers = if all { 0 } else { every };
-            wcalls!().loop_actives = if all { every } else { 0 };
+            wcalls!(loop_common = if all { 0 } else { every });
+            wcalls!(loop_writers = if all { 0 } else { every });
+            wcalls!(loop_actives = if all { every } else { 0 });
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it
@@ -777,17 +783,16 @@ macro_rules! kani_aliasing_watched {
                 };
                 (below, m::WATCHED_ALL_SLOTS, actives)
             });
-            let c = wcalls!();
             if below > every {
-                c.loop_common = 0;
-                c.loop_writers = 0;
-                c.loop_actives = every as u64;
+                wcalls!(loop_common = 0);
+                wcalls!(loop_writers = 0);
+                wcalls!(loop_actives = every as u64);
                 return;
             }
-            c.loop_common &= below as u64;
+            wcalls!(loop_common &= below as u64);
             if is_write {
-                c.loop_writers &= below as u64;
-                c.loop_actives |= actives as u64;
+                wcalls!(loop_writers &= below as u64);
+                wcalls!(loop_actives |= actives as u64);
             }
         }
 
@@ -817,10 +822,10 @@ macro_rules! kani_aliasing_watched {
             let (covers, every) =
                 wrun!(m, s, { (m::watched_covers(s, obj, offset, size), m::WATCHED_ALL_SLOTS) });
             if covers {
-                wcalls!().loop_common = 0;
+                wcalls!(loop_common = 0);
                 if is_write {
-                    wcalls!().loop_writers = 0;
-                    wcalls!().loop_actives = every as u64;
+                    wcalls!(loop_writers = 0);
+                    wcalls!(loop_actives = every as u64);
                 }
             }
         }
@@ -832,14 +837,14 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::fn_marker = "WatchedLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_head")]
         fn watched_aliasing_loop_head(snapshot: *const WatchedStates) -> (u64, u64, u64) {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return (0, 0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
             // wrote.
             let e = unsafe { &*snapshot };
-            let c = wcalls!();
-            let (common, writers, actives) = (c.loop_common, c.loop_writers, c.loop_actives);
+            let (common, writers, actives) =
+                (wcalls!(loop_common), wcalls!(loop_writers), wcalls!(loop_actives));
             let (v_valid, v_active, v_frozen, v_conflicted, v_initialized): (u8, u8, u8, u8, u8) = (
                 super::any_raw(),
                 super::any_raw(),
@@ -917,7 +922,7 @@ macro_rules! kani_aliasing_watched {
             is_write: bool,
             check: bool,
         ) -> u8 {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
@@ -952,7 +957,7 @@ macro_rules! kani_aliasing_watched {
             writers: u64,
             actives: u64,
         ) -> bool {
-            if wcalls!().spec != 0 {
+            if wcalls!(spec) != 0 {
                 return true;
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
