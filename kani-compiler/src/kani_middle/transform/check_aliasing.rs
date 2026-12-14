@@ -903,7 +903,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .iter()
                     .any(|stmt| matches!(stmt.kind, StatementKind::Assign(_, Rvalue::Ref(..))))
             });
-        if may_create_tags {
+        // The watched-tag monitor drops no tag: it ignores the frame count and the freshness of
+        // returned tags (`watched_aliasing_frame_enter` returns 0, `watched_aliasing_return`
+        // takes both as `_`), so neither is computed for it. A function that returns no pointer
+        // then calls no return model: its callers read returned tags only for the pointers they
+        // receive. Its protectors still end at each return (`Action::EndProtector`), which does
+        // not depend on the frame count.
+        if may_create_tags && !self.pass.watched {
             self.frame_count =
                 Some(body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not));
         }
