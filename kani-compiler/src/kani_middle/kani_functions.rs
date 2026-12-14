@@ -105,6 +105,8 @@ pub enum KaniModel {
     AliasingLoopRootObject,
     #[strum(serialize = "AliasingLoopRootTagModel")]
     AliasingLoopRootTag,
+    #[strum(serialize = "AliasingLoopRootPtrModel")]
+    AliasingLoopRootPtr,
     #[strum(serialize = "AliasingLoopRootsModel")]
     AliasingLoopRoots,
     #[strum(serialize = "AliasingNewBorrowModel")]
@@ -159,6 +161,8 @@ pub enum KaniModel {
     WatchedLoopRootObject,
     #[strum(serialize = "WatchedLoopRootTagModel")]
     WatchedLoopRootTag,
+    #[strum(serialize = "WatchedLoopRootPtrModel")]
+    WatchedLoopRootPtr,
     #[strum(serialize = "WatchedLoopRootsModel")]
     WatchedLoopRoots,
     #[strum(serialize = "WatchedLoopUsableModel")]

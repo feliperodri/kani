@@ -286,7 +286,7 @@ pub fn cost_opt(name: &str) -> bool {
 
 /// The models of the watched-tag monitor that replace the tag-table monitor's
 /// (`kani_core::kani_aliasing_watched!`). The others are shared.
-const WATCHED_MODELS: [(KaniModel, KaniModel); 23] = [
+const WATCHED_MODELS: [(KaniModel, KaniModel); 24] = [
     (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
     (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
     (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
@@ -302,6 +302,7 @@ const WATCHED_MODELS: [(KaniModel, KaniModel); 23] = [
     (KaniModel::AliasingLoopLatch, KaniModel::WatchedLoopLatch),
     (KaniModel::AliasingLoopRootObject, KaniModel::WatchedLoopRootObject),
     (KaniModel::AliasingLoopRootTag, KaniModel::WatchedLoopRootTag),
+    (KaniModel::AliasingLoopRootPtr, KaniModel::WatchedLoopRootPtr),
     (KaniModel::AliasingLoopRoots, KaniModel::WatchedLoopRoots),
     (KaniModel::AliasingNewBorrow, KaniModel::WatchedNewBorrow),
     (KaniModel::AliasingNewBorrowBytes, KaniModel::WatchedNewBorrowBytes),
@@ -632,10 +633,11 @@ enum Action {
     /// which it does not change, the locals it accesses directly, and the global allocations
     /// (statics, constants) that the functions it runs access directly, given by constant
     /// pointers to them; each with whether the loop may write through it (`globals_write` for
-    /// all globals). `all` if they are unknown.
+    /// all globals), and for a tag, a pointer that has it if one is known (`loop_roots`). `all` if
+    /// they are unknown.
     LoopRoots {
         all: bool,
-        tags: Vec<(TagValue, bool)>,
+        tags: Vec<(TagValue, bool, Option<Place>)>,
         objects: Vec<(Place, bool)>,
         globals: Vec<MirConst>,
         globals_write: bool,
@@ -1135,6 +1137,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 work.push((SourceInstruction::Terminator { bb }, before, after));
             }
         }
+        // The pointers that have each tag local's tag, for the roots (`loop_roots`).
+        let root_ptrs = self.root_pointers(body);
         // The roots of each loop are known once the instrumentation of all its blocks is.
         for (head, snapshot, common, resets, in_loop, usable) in loops {
             let mut callees = Reach::default();
@@ -1146,6 +1150,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
                     .map(|(source, before, after)| (source, before, after)),
                 callees,
+                &root_ptrs,
             );
             heads.push((
                 head,
@@ -4008,17 +4013,43 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
                 let root_tag = self.model(KaniModel::AliasingLoopRootTag, vec![]);
-                for (tag, is_write) in tags {
-                    let args = vec![
-                        self.tag_operand(body, tag, source, position),
-                        Operand::Constant(ConstOperand {
-                            span,
-                            user_ty: None,
-                            const_: MirConst::from_bool(is_write),
-                        }),
-                    ];
+                for (tag, is_write, ptr) in tags {
+                    let tag = self.tag_operand(body, tag, source, position);
+                    let is_write = Operand::Constant(ConstOperand {
+                        span,
+                        user_ty: None,
+                        const_: MirConst::from_bool(is_write),
+                    });
                     let ret = unit_place(body, span);
-                    body.insert_call(&root_tag, source, position, args, ret);
+                    match ptr {
+                        Some(ptr) => {
+                            let pointee = ptr
+                                .ty(body.locals())
+                                .unwrap()
+                                .kind()
+                                .builtin_deref(true)
+                                .unwrap()
+                                .ty;
+                            let ptr = self.raw_ptr_operand(
+                                body,
+                                Operand::Copy(ptr),
+                                pointee,
+                                source,
+                                position,
+                            );
+                            let model = self.model(KaniModel::AliasingLoopRootPtr, vec![pointee]);
+                            body.insert_call(
+                                &model,
+                                source,
+                                position,
+                                vec![tag, ptr, is_write],
+                                ret,
+                            );
+                        }
+                        _ => {
+                            body.insert_call(&root_tag, source, position, vec![tag, is_write], ret)
+                        }
+                    }
                 }
                 // A global allocation that a callee accesses directly is an object accessed through
                 // its root tag: the place that a constant pointer to it points to.
@@ -5047,6 +5078,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// A new ghost local for the state where a loop starts (see `Action::LoopEntry`).
+    /// For each tag local of a pointer the checks can name outside enum variants (and not in
+    /// memory), the pointer's place (`loop_roots`).
+    fn root_pointers(&self, body: &MutableBody) -> HashMap<Local, Place> {
+        self.tags
+            .iter()
+            .filter(|((local, _), _)| !self.in_memory.contains(local))
+            .filter_map(|((local, path), tag_local)| {
+                let (place, guard) = self.path_place(*local, body.locals()[*local].ty, path)?;
+                let deref = place.ty(body.locals()).ok()?.kind().builtin_deref(true).is_some();
+                (guard.is_empty() && deref).then_some((*tag_local, place))
+            })
+            .collect()
+    }
+
     fn new_snapshot(&self, body: &mut MutableBody) -> Local {
         let entry = self.model(KaniModel::AliasingLoopEntry, vec![]);
         let sig = entry.ty().kind().fn_sig().unwrap().skip_binder();
@@ -5256,9 +5301,17 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// callees, a callee that may write memory (`Reach::writes`). Reborrows and the other accesses
 /// only read. The write roots also give the tags that a write of the loop may be local to (see
 /// `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where each iteration ends.
+///
+/// Each tag root comes with a pointer that has the tag where the head evaluates it, if one is
+/// known (`root_ptrs`, by tag local; the place itself for a loaded tag): a tag belongs to one
+/// allocation, so if that pointer does not point into the tracked object, no access through the
+/// tag or its descendants reaches the tracked byte, and the root adds nothing
+/// (`aliasing_loop_root_ptr`). Without it, a write through a raw pointer to one local made every
+/// tag of another local loose at the head.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,
+    root_ptrs: &HashMap<Local, Place>,
 ) -> Action {
     enum Def {
         Tag(TagValue, Option<Place>),
@@ -5382,6 +5435,17 @@ fn loop_roots<'w>(
         tags.push((TagValue::Const(ROOT_TAG), globals_write || calls_write));
     }
     let globals = callees.globals.into_iter().map(|(_, constant)| constant).collect();
+    let tags = tags
+        .into_iter()
+        .map(|(tag, is_write)| {
+            let ptr = match &tag {
+                TagValue::Local(local) => root_ptrs.get(local).cloned(),
+                TagValue::Load(place) => Some(place.clone()),
+                TagValue::Const(_) => None,
+            };
+            (tag, is_write, ptr)
+        })
+        .collect();
     Action::LoopRoots { all, tags, objects, globals, globals_write }
 }
 

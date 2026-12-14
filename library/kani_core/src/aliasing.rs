@@ -240,6 +240,18 @@ macro_rules! kani_aliasing {
             }
         }
 
+        /// `aliasing_loop_root_tag` for the tag `tag` of the pointer `ptr`, where the head
+        /// evaluates the roots: a tag belongs to one allocation, so if `ptr` does not point into
+        /// the tracked object, no access through the tag or its descendants reaches the tracked
+        /// byte, and the root adds nothing.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingLoopRootPtrModel"]
+        fn aliasing_loop_root_ptr<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+            if super::mem::pointer_object(ptr as *const u8) == state!().tracked_object_id {
+                aliasing_loop_root_tag(tag, is_write);
+            }
+        }
+
         /// The loop accesses the `size` bytes at `ptr` directly (through the root tag of their
         /// allocation), and may write them if `is_write`: if they contain the tracked byte, only
         /// the root sees local accesses (and, for a write, local writes, which may be local to
