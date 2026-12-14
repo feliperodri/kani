@@ -6373,11 +6373,34 @@ fn is_automatic_harness(instance: Instance) -> bool {
 /// the instrumentation passes to them.
 pub fn goto_function_name(instance: Instance, aliasing_checks: bool) -> String {
     let name = instance.mangled_name();
-    if aliasing_checks && is_aliasing_model(instance) && !name.starts_with("__VERIFIER") {
+    if aliasing_checks
+        && (is_aliasing_model(instance) || is_size_model(instance))
+        && !name.starts_with("__VERIFIER")
+    {
         format!("__VERIFIER_kani_aliasing_{name}")
     } else {
         name
     }
+}
+
+/// Whether `instance` is one of Kani's models of the size and alignment of a pointee
+/// (`checked_size_of_raw`, `checked_align_of_raw` and the models their bodies call), which the
+/// aliasing model calls for unsized pointees. They write nothing and call only intrinsics, so
+/// CBMC's contract instrumentation has nothing to track in them. Named like the aliasing model's
+/// functions, they are left alone by it, as they must be when the model calls them: a function
+/// that DFCC instruments, called from the model, which it does not, gets no write set, and
+/// symbolic execution then stalls in DFCC's write-set code (for example on the size of a `dyn`
+/// pointee that a function with a contract reborrows).
+fn is_size_model(instance: Instance) -> bool {
+    matches!(
+        KaniFunction::try_from(instance),
+        Ok(KaniFunction::Intrinsic(KaniIntrinsic::CheckedSizeOf | KaniIntrinsic::CheckedAlignOf))
+            | Ok(KaniFunction::Model(
+                KaniModel::SizeOfDynObject
+                    | KaniModel::AlignOfDynObject
+                    | KaniModel::SizeOfSliceObject
+            ))
+    )
 }
 
 /// Whether `instance` is a function of the watched-tag monitor's mask code (the module `watched_m`

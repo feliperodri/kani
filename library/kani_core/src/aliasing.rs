@@ -364,7 +364,16 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_spec")]
         pub(crate) fn aliasing_spec(enter: bool) {
             let spec = calls!(spec);
-            calls!(spec = if enter { spec.saturating_add(1) } else { spec.saturating_sub(1) });
+            // Saturating, with intrinsics only (see `aliasing_clear_tags`).
+            calls!(
+                spec = if enter {
+                    if spec == u8::MAX { spec } else { core::intrinsics::wrapping_add(spec, 1) }
+                } else if spec == 0 {
+                    spec
+                } else {
+                    core::intrinsics::wrapping_sub(spec, 1)
+                }
+            );
         }
 
         /// A function contract replaces a call: whether the checks may skip what the function's
@@ -520,8 +529,13 @@ macro_rules! kani_aliasing {
             // Written out rather than a loop: the offset may be symbolic, and a loop here would
             // be subject to the harness's unwinding bound.
             let in_word = super::mem::pointer_offset(slot) % WORD;
-            let first = slot.wrapping_sub(in_word);
-            let end = in_word.wrapping_add(size);
+            // SAFETY: `arith_offset` is the wrapping offset of `<*const u8>::wrapping_sub`, which
+            // any offset allows; written with the intrinsic so that the model calls no function
+            // that CBMC's contract instrumentation instruments.
+            let first = unsafe {
+                core::intrinsics::arith_offset(slot, core::intrinsics::wrapping_sub(0, in_word as isize))
+            };
+            let end = core::intrinsics::wrapping_add(in_word, size);
             clear_word(first, 0, end);
             clear_word(first, 1, end);
             clear_word(first, 2, end);
@@ -538,7 +552,9 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_clear_word")]
         fn clear_word(first: *const u8, index: usize, end: usize) {
             if index * WORD < end {
-                shadow_set(first.wrapping_add(index * WORD) as *const Word, FIELD_TAG_INV, u8::MAX);
+                // SAFETY: as for `first` (`<*const u8>::wrapping_add`).
+                let word = unsafe { core::intrinsics::arith_offset(first, (index * WORD) as isize) };
+                shadow_set(word as *const Word, FIELD_TAG_INV, u8::MAX);
             }
         }
 
@@ -562,7 +578,7 @@ macro_rules! kani_aliasing {
                 shadow_set(slot, FIELD_TAG_INV, u8::MAX);
                 return;
             }
-            let stored = tag.wrapping_add(1);
+            let stored = core::intrinsics::wrapping_add(tag, 1);
             shadow_set(slot, FIELD_TAG, stored);
             shadow_set(slot, FIELD_TAG_INV, !stored);
             shadow_set(slot, FIELD_EPOCH_AT, epoch);
@@ -589,7 +605,7 @@ macro_rules! kani_aliasing {
             if epoch != !shadow_get(slot, FIELD_EPOCH_AT_INV) || epoch != epoch_of(slot) {
                 return UNKNOWN_TAG;
             }
-            stored.wrapping_sub(1)
+            core::intrinsics::wrapping_sub(stored, 1)
         }
 
         /// The bytes of the object `ptr` points into were written without their tags (by a copy
@@ -603,7 +619,7 @@ macro_rules! kani_aliasing {
             }
             let epoch = shadow_get(ptr as *const Word, FIELD_EPOCH);
             if epoch < SATURATED_EPOCH {
-                shadow_set(ptr as *const Word, FIELD_EPOCH, epoch.wrapping_add(1));
+                shadow_set(ptr as *const Word, FIELD_EPOCH, core::intrinsics::wrapping_add(epoch, 1));
             }
         }
 
@@ -616,7 +632,7 @@ macro_rules! kani_aliasing {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            aliasing_access_bytes(tag, obj, offset, size_of::<T>(), is_write)
+            aliasing_access_bytes(tag, obj, offset, const { size_of::<T>() }, is_write)
         }
 
         /// Read the `size_of::<T>()` bytes at `ptr` through `tag`, except the bytes in
@@ -635,10 +651,10 @@ macro_rules! kani_aliasing {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            if in_cell(state!(), obj, offset, size_of::<T>(), cell_mask) {
+            if in_cell(state!(), obj, offset, const { size_of::<T>() }, cell_mask) {
                 return ACCESS_OK;
             }
-            aliasing_access_bytes(tag, obj, offset, size_of::<T>(), false)
+            aliasing_access_bytes(tag, obj, offset, const { size_of::<T>() }, false)
         }
 
         /// Access the `size_of_val(ptr)` bytes at `ptr` through `tag`, for an unsized `T`.
@@ -672,7 +688,8 @@ macro_rules! kani_aliasing {
         fn aliasing_access_count<T>(tag: u8, ptr: *const T, count: usize, is_write: bool) -> u8 {
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            let size = count.saturating_mul(size_of::<T>());
+            let (size, overflow) = core::intrinsics::mul_with_overflow(count, const { size_of::<T>() });
+            let size = if overflow { usize::MAX } else { size };
             aliasing_access_bytes(tag, obj, offset, size, is_write)
         }
 
@@ -766,7 +783,7 @@ macro_rules! kani_aliasing {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            let size = size_of::<T>();
+            let size = const { size_of::<T>() };
             aliasing_new_borrow_bytes(
                 parent,
                 obj,

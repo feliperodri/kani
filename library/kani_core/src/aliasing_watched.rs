@@ -374,7 +374,7 @@ macro_rules! kani_aliasing_watched {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            watched_aliasing_access_bytes(tag, obj, offset, size_of::<T>(), is_write, may_wild)
+            watched_aliasing_access_bytes(tag, obj, offset, const { size_of::<T>() }, is_write, may_wild)
         }
 
         /// Read the `size_of::<T>()` bytes at `ptr` through `tag`, except the bytes in
@@ -393,11 +393,12 @@ macro_rules! kani_aliasing_watched {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            let in_cell = wrun!(m, s, { win_cell!(m, s, obj, offset, size_of::<T>(), cell_mask) });
+            let size = const { size_of::<T>() };
+            let in_cell = wrun!(m, s, { win_cell!(m, s, obj, offset, size, cell_mask) });
             if in_cell {
                 return WATCHED_RESULT_OK;
             }
-            watched_aliasing_access_bytes(tag, obj, offset, size_of::<T>(), false, may_wild)
+            watched_aliasing_access_bytes(tag, obj, offset, size, false, may_wild)
         }
 
         /// Access the `size_of_val(ptr)` bytes at `ptr` through `tag`, for an unsized `T`.
@@ -436,7 +437,8 @@ macro_rules! kani_aliasing_watched {
         ) -> u8 {
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
-            let size = count.saturating_mul(size_of::<T>());
+            let (size, overflow) = core::intrinsics::mul_with_overflow(count, const { size_of::<T>() });
+            let size = if overflow { usize::MAX } else { size };
             watched_aliasing_access_bytes(tag, obj, offset, size, is_write, may_wild)
         }
 
@@ -536,7 +538,7 @@ macro_rules! kani_aliasing_watched {
                 parent,
                 obj,
                 offset,
-                size_of::<T>(),
+                const { size_of::<T>() },
                 cell_mask,
                 freeze,
                 is_shared,
@@ -681,7 +683,7 @@ macro_rules! kani_aliasing_watched {
                 shadow_set(slot, FIELD_TAG_INV, u8::MAX);
                 return;
             }
-            let stored = tag.wrapping_add(1);
+            let stored = core::intrinsics::wrapping_add(tag, 1);
             shadow_set(slot, FIELD_TAG, stored);
             shadow_set(slot, FIELD_TAG_INV, !stored);
             shadow_set(slot, FIELD_EPOCH_AT, epoch);

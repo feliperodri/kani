@@ -12,7 +12,9 @@
 #![feature(generic_const_exprs)]
 #![allow(incomplete_features)]
 // Features used for tests only.
-#![cfg_attr(test, feature(core_intrinsics, portable_simd))]
+#![cfg_attr(test, feature(portable_simd))]
+// The `kani_core` size models use intrinsics only (`size_of_dyn_object`).
+#![feature(core_intrinsics)]
 // Required for `rustc_diagnostic_item` and `core_intrinsics`
 #![allow(internal_features)]
 // Required for implementing memory predicates.

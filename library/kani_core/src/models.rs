@@ -293,7 +293,7 @@ macro_rules! generate_models {
 
         #[allow(dead_code)]
         mod mem_models {
-            use core::ptr::{self, DynMetadata, Pointee};
+            use core::ptr::{DynMetadata, Pointee};
 
             /// Retrieve the size of the object pointed by the given raw pointer.
             ///
@@ -319,14 +319,23 @@ macro_rules! generate_models {
             where
                 T: ?Sized + Pointee<Metadata = DynMetadata<U>>,
             {
-                let metadata = ptr::metadata(ptr);
-                let align = metadata.align_of().max(head_align);
-                if align.is_power_of_two() {
-                    let size_dyn = metadata.size_of();
-                    let (total, sum_overflow) = size_dyn.overflowing_add(head_size);
+                // Intrinsics only, no calls: the aliasing model calls this function, which CBMC's
+                // contract instrumentation must then leave alone (`is_size_model`), and so must be
+                // everything it calls.
+                let metadata: DynMetadata<U> = core::intrinsics::ptr_metadata(ptr);
+                let vtable = unsafe {
+                    core::intrinsics::transmute_unchecked::<DynMetadata<U>, *const ()>(metadata)
+                };
+                let align_dyn = unsafe { core::intrinsics::vtable_align(vtable) };
+                let align = if align_dyn > head_align { align_dyn } else { head_align };
+                if align != 0 && align & (align - 1) == 0 {
+                    let size_dyn = unsafe { core::intrinsics::vtable_size(vtable) };
+                    let (total, sum_overflow) =
+                        core::intrinsics::add_with_overflow(size_dyn, head_size);
                     // Round up size to the nearest multiple of alignment, i.e.: (size + (align - 1)) & -align
-                    let (adjust, adjust_overflow) = total.overflowing_add(align.wrapping_sub(1));
-                    let adjusted_size = adjust & align.wrapping_neg();
+                    let (adjust, adjust_overflow) =
+                        core::intrinsics::add_with_overflow(total, align - 1);
+                    let adjusted_size = adjust & !(align - 1);
                     if sum_overflow || adjust_overflow || adjusted_size > isize::MAX as _ {
                         None
                     } else {
@@ -360,8 +369,14 @@ macro_rules! generate_models {
             where
                 T: ?Sized + Pointee<Metadata = DynMetadata<U>>,
             {
-                let align = ptr::metadata(ptr).align_of().max(head_align);
-                align.is_power_of_two().then_some(align)
+                // Intrinsics only, as in `size_of_dyn_object`.
+                let metadata: DynMetadata<U> = core::intrinsics::ptr_metadata(ptr);
+                let vtable = unsafe {
+                    core::intrinsics::transmute_unchecked::<DynMetadata<U>, *const ()>(metadata)
+                };
+                let align_dyn = unsafe { core::intrinsics::vtable_align(vtable) };
+                let align = if align_dyn > head_align { align_dyn } else { head_align };
+                if align != 0 && align & (align - 1) == 0 { Some(align) } else { None }
             }
 
             /// Compute the size of a slice or object with a slice tail.
@@ -380,11 +395,14 @@ macro_rules! generate_models {
                 head_size: usize,
                 align: usize,
             ) -> Option<usize> {
-                let (slice_sz, mul_overflow) = elem_size.overflowing_mul(len);
-                let (total, sum_overflow) = slice_sz.overflowing_add(head_size);
+                // Intrinsics only, as in `size_of_dyn_object`; `align` is a power of two.
+                let (slice_sz, mul_overflow) = core::intrinsics::mul_with_overflow(elem_size, len);
+                let (total, sum_overflow) =
+                    core::intrinsics::add_with_overflow(slice_sz, head_size);
                 // Round up size to the nearest multiple of alignment, i.e.: (size + (align - 1)) & -align
-                let (adjust, adjust_overflow) = total.overflowing_add(align.wrapping_sub(1));
-                let adjusted_size = adjust & align.wrapping_neg();
+                let (adjust, adjust_overflow) =
+                    core::intrinsics::add_with_overflow(total, align - 1);
+                let adjusted_size = adjust & !(align - 1);
                 if mul_overflow
                     || sum_overflow
                     || adjust_overflow
