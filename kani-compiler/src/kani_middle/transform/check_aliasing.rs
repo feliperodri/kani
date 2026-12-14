@@ -352,8 +352,9 @@ enum CallKey {
     /// (`method_id`).
     Id(u64),
     /// A ghost local holding the address of the function that a function pointer points to
-    /// (`Action::FnAddr`). The callee names itself by the same address (`own_addr`).
-    Addr(Local),
+    /// (`Action::FnAddr`), with `sig`, the key of the pointer type's signature (`fn_sig_key`).
+    /// The callee names itself by its own address and signature (`own_addr`, `own_sig`).
+    Addr { local: Local, sig: u64 },
 }
 
 /// One piece of instrumentation for an instruction.
@@ -988,6 +989,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     body.new_uint_operand(self.own_id as u128, UintTy::U64, span),
                     body.new_uint_operand(self.own_method as u128, UintTy::U64, span),
                     own_addr,
+                    body.new_uint_operand(self.own_sig() as u128, UintTy::U64, span),
                     body.new_uint_operand(index as u128, UintTy::Usize, span),
                 ];
                 body.insert_call(
@@ -2601,6 +2603,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut after = vec![];
         match kind {
             TerminatorKind::Call { func, args, destination, target, .. } => {
+                // The intrinsic `black_box` returns its argument: Miri copies it into the
+                // destination (`copy_op` in rustc_const_eval's `intrinsics.rs`) under the default
+                // retag mode, so it retags the references and `Box`es in it as a copy with a
+                // retag does. Its instrumentation is that copy's: a child tag of the argument's,
+                // which an access through the argument's tag after the call can disable.
+                if target.is_some()
+                    && intrinsic_name(body, func).as_deref() == Some("black_box")
+                    && let [arg] = args.as_slice()
+                {
+                    let copy = StatementKind::Assign(
+                        destination.clone(),
+                        Rvalue::Use(arg.clone(), rustc_public::mir::WithRetag::Yes),
+                    );
+                    return self.statement_actions(body, &copy);
+                }
                 // Miri evaluates the destination, then the callee, then the arguments
                 // (`eval_terminator`, `eval_callee_and_args`).
                 self.eval_place(body, destination, &mut before);
@@ -2777,12 +2794,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         let span = body.blocks()[0].terminator.source_info.span;
                         let local =
                             body.new_local(Ty::unsigned_ty(UintTy::U64), span, Mutability::Mut);
+                        let sig = self.fn_sig_key(func.ty(body.locals()).unwrap());
                         let func = match func {
                             Operand::Move(place) => Operand::Copy(place.clone()),
                             other => other.clone(),
                         };
                         before.push(Action::FnAddr { local, func });
-                        Some(CallKey::Addr(local))
+                        Some(CallKey::Addr { local, sig })
                     }
                     (None, None) => None,
                 };
@@ -3510,7 +3528,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             Action::PushCall { callee, tags } => {
                 let push = self.model(KaniModel::AliasingPushCall, vec![]);
-                let mut args = vec![call_key_operand(body, &callee, span)];
+                let (key, sig) = call_key_operands(body, &callee, span);
+                let mut args = vec![key, sig];
                 for index in 0..MAX_ARG_TAGS {
                     let tag = tags.get(index).cloned().unwrap_or(TagValue::Const(UNKNOWN_TAG));
                     args.push(self.tag_operand(body, tag, source, position));
@@ -3556,6 +3575,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     body.new_uint_operand(self.own_id as u128, UintTy::U64, span),
                     body.new_uint_operand(self.own_method as u128, UintTy::U64, span),
                     own_addr,
+                    body.new_uint_operand(self.own_sig() as u128, UintTy::U64, span),
                     frame_count,
                 ];
                 for index in 0..MAX_RET_TAGS {
@@ -3584,10 +3604,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             Action::TakeRets { callee, targets } => {
                 for (index, tag_local) in targets {
                     let ret_tag = self.model(KaniModel::AliasingRetTag, vec![]);
-                    let args = vec![
-                        call_key_operand(body, &callee, span),
-                        body.new_uint_operand(index as u128, UintTy::Usize, span),
-                    ];
+                    let (key, sig) = call_key_operands(body, &callee, span);
+                    let args =
+                        vec![key, sig, body.new_uint_operand(index as u128, UintTy::Usize, span)];
                     body.insert_call(&ret_tag, source, position, args, Place::from(tag_local));
                 }
                 let end_ret = self.model(KaniModel::AliasingEndRet, vec![]);
@@ -3843,9 +3862,50 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
-    /// A new ghost local for the state where a loop starts (see `Action::LoopEntry`).
+    /// A key of the signature of the function item or function pointer type `ty` (never 0), with
+    /// which a call through a function pointer names its callee next to the address it calls
+    /// (`CallKey::Addr`), and the callee itself next to its own address (`own_sig`). It is a
+    /// constant on both sides, so that symbolic execution compares an address only when the
+    /// keys match, and with the address of the function the call reached. The caller lists
+    /// the tags of the pointers in the arguments in the order of its function pointer type
+    /// (`flat_paths` of each argument), and the callee reads them in the order of its own
+    /// signature. A function pointer can be called at another type than its function's if the
+    /// two are ABI-compatible (a transmuted pointer), and the two can then list their pointers
+    /// differently: Miri accepts `*mut T` for `MaybeUninit<*mut T>`, in which the checks track
+    /// no pointer, and any type with a pointer's ABI, such as `fn()`, for a reference. The key
+    /// holds, for each parameter and the result, normalized and with lifetimes erased, its
+    /// number of tracked pointers and its shape (`abi_shape`), and the ABI and whether the
+    /// function is variadic. Equal keys therefore mean that each slot holds the tag of the
+    /// pointer the callee receives in it, and a call at a type with another layout names no
+    /// function: the callee's pointers get the unknown tag. The key leaves out whether the
+    /// function is `unsafe`: a safe function coerces to an `unsafe fn` pointer.
+    fn fn_sig_key(&self, ty: Ty) -> u64 {
+        let tcx = self.tcx;
+        let sig = rustc_internal::internal(tcx, ty).fn_sig(tcx);
+        let sig = tcx.instantiate_bound_regions_with_erased(sig);
+        let sig =
+            tcx.normalize_erasing_regions(TypingEnv::fully_monomorphized(), Unnormalized::new(sig));
+        let mut hasher = DefaultHasher::new();
+        format!("{:?}", sig.abi()).hash(&mut hasher);
+        sig.c_variadic().hash(&mut hasher);
+        sig.inputs_and_output.len().hash(&mut hasher);
+        for ty in sig.inputs_and_output {
+            self.flat_paths(rustc_internal::stable(ty)).len().hash(&mut hasher);
+            abi_shape(tcx, ty, &mut hasher);
+        }
+        hasher.finish().max(1)
+    }
+
+    /// The key of the instrumented function's signature (`fn_sig_key`), if a function pointer
+    /// can point to it (`own_fn_ptr_target`), or 0: with its address (`own_addr`), how calls
+    /// through function pointers name it.
+    fn own_sig(&self) -> u64 {
+        self.own_fn_ptr_target.map_or(0, |instance| self.fn_sig_key(instance.ty()))
+    }
+
     /// The address of the instrumented function as an integer, if a function pointer can point
-    /// to it (`own_fn_ptr_target`), or 0: how calls through function pointers name it.
+    /// to it (`own_fn_ptr_target`), or 0: with the key of its signature (`own_sig`), how calls
+    /// through function pointers name it.
     fn own_addr(
         &self,
         body: &mut MutableBody,
@@ -3888,6 +3948,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         Operand::Copy(Place::from(addr))
     }
 
+    /// A new ghost local for the state where a loop starts (see `Action::LoopEntry`).
     fn new_snapshot(&self, body: &mut MutableBody) -> Local {
         let entry = self.model(KaniModel::AliasingLoopEntry, vec![]);
         let sig = entry.ty().kind().fn_sig().unwrap().skip_binder();
@@ -5112,10 +5173,10 @@ fn provenance_intrinsic(body: &MutableBody, func: &Operand) -> bool {
         return true;
     }
     let Some(intrinsic) = def.as_intrinsic() else { return false };
-    // `black_box` returns its argument.
+    // `black_box` is a copy with a retag instead (`terminator_actions`).
     matches!(
         intrinsic.fn_name().as_str(),
-        "aggregate_raw_ptr" | "arith_offset" | "black_box" | "offset" | "ptr_mask"
+        "aggregate_raw_ptr" | "arith_offset" | "offset" | "ptr_mask"
     )
 }
 
@@ -5293,12 +5354,18 @@ fn method_id(tcx: TyCtxt, method: rustc_hir::def_id::DefId) -> u64 {
     hasher.finish().max(1)
 }
 
-/// A stable identifier of a function instance, for matching callers with callees.
-/// The operand that names `callee` in the library's call buffer.
-fn call_key_operand(body: &mut MutableBody, callee: &CallKey, span: Span) -> Operand {
+/// The operands that name `callee` in the library's call buffer: its identifier or address, and
+/// the key of the signature of a call through a function pointer (0 for other calls).
+fn call_key_operands(body: &mut MutableBody, callee: &CallKey, span: Span) -> (Operand, Operand) {
     match callee {
-        CallKey::Id(id) => body.new_uint_operand(*id as u128, UintTy::U64, span),
-        CallKey::Addr(local) => Operand::Copy(Place::from(*local)),
+        CallKey::Id(id) => (
+            body.new_uint_operand(*id as u128, UintTy::U64, span),
+            body.new_uint_operand(0, UintTy::U64, span),
+        ),
+        CallKey::Addr { local, sig } => (
+            Operand::Copy(Place::from(*local)),
+            body.new_uint_operand(*sig as u128, UintTy::U64, span),
+        ),
     }
 }
 
@@ -5332,6 +5399,53 @@ fn fn_ptr_target(tcx: TyCtxt, body: &MutableBody, instance: Instance) -> Option<
     (Instance::resolve_for_fn_ptr(def, &args).ok()? == instance).then_some(instance)
 }
 
+/// Hash into `hasher` the shape of a parameter or result type that `fn_sig_key` compares. The
+/// pointers that the checks track a tag for and that Miri accepts for one another at a call
+/// (`layout_compat` in rustc_const_eval's `call.rs`) have one shape: references, raw pointers
+/// and `Box`es with the global allocator, to a pointee with the same metadata type, also inside
+/// `repr(transparent)` structs (`NonNull`), which Miri unfolds. Any other type is its own shape:
+/// a function pointer or a union (`MaybeUninit`) holds no pointer the checks track, even where it
+/// has a pointer's ABI.
+fn abi_shape<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>, hasher: &mut DefaultHasher) {
+    use rustc_middle::ty::TyKind as K;
+    let typing_env = TypingEnv::fully_monomorphized();
+    let normalize = |ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+        tcx.normalize_erasing_regions(typing_env, ty)
+    };
+    let pointee = match ty.kind() {
+        K::Ref(_, pointee, _) | K::RawPtr(pointee, _) => Some(*pointee),
+        _ if ty.is_box_global(tcx) => Some(ty.expect_boxed_ty()),
+        _ => None,
+    };
+    if let Some(pointee) = pointee {
+        0u8.hash(hasher);
+        tcx.type_id_hash(pointee.ptr_metadata_ty(tcx, normalize)).as_u128().hash(hasher);
+        return;
+    }
+    match ty.kind() {
+        K::Adt(def, args) if def.is_struct() && def.repr().transparent() => {
+            let inner: Vec<_> = def
+                .non_enum_variant()
+                .fields
+                .iter()
+                .map(|field| normalize(field.ty(tcx, *args)))
+                .filter(|field_ty| {
+                    !tcx.layout_of(typing_env.as_query_input(*field_ty))
+                        .is_ok_and(|layout| layout.is_1zst())
+                })
+                .collect();
+            if let [inner] = inner.as_slice() {
+                return abi_shape(tcx, *inner, hasher);
+            }
+        }
+        K::Pat(base, _) => return abi_shape(tcx, *base, hasher),
+        _ => {}
+    }
+    1u8.hash(hasher);
+    tcx.type_id_hash(ty).as_u128().hash(hasher);
+}
+
+/// A stable identifier of a function instance, for matching callers with callees.
 fn instance_id(instance: Instance) -> u64 {
     let mut hasher = DefaultHasher::new();
     instance.mangled_name().hash(&mut hasher);

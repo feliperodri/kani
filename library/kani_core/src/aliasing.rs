@@ -75,6 +75,9 @@ macro_rules! kani_aliasing {
         /// pointer); the callee records the tags in the value it returns, keyed by itself.
         struct CallState {
             call_callee: u64,
+            /// For a call through a function pointer, the key of the signature of the pointer's
+            /// type (never 0), and `call_callee` is the address called; 0 for other calls.
+            call_sig: u64,
             call_tags: [u8; 8],
             ret_callee: u64,
             /// The trait method the function that returned implements, for calls through `dyn`.
@@ -82,6 +85,8 @@ macro_rules! kani_aliasing {
             /// The address of the function that returned, for calls through function pointers
             /// (0 if the checks cannot name it).
             ret_addr: u64,
+            /// The key of that function's signature (0 if the checks cannot name it).
+            ret_sig: u64,
             ret_tags: [u8; 4],
             /// Incremented when memory may have been written without instrumentation: it is
             /// part of every object's epoch.
@@ -107,10 +112,12 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "KaniAliasingCallState"]
         static mut CALL_STATE: CallState = CallState {
             call_callee: 0,
+            call_sig: 0,
             call_tags: [UNKNOWN_TAG; MAX_ARG_TAGS],
             ret_callee: 0,
             ret_method: 0,
             ret_addr: 0,
+            ret_sig: 0,
             ret_tags: [UNKNOWN_TAG; MAX_RET_TAGS],
             generation: 0,
             spec: 0,
@@ -144,8 +151,10 @@ macro_rules! kani_aliasing {
             // instrumentation would run the monitor before its state is initialized.
             monitor_initialize(state!(), super::any_raw(), super::any_raw());
             calls!().call_callee = 0;
+            calls!().call_sig = 0;
             calls!().ret_callee = 0;
             calls!().ret_addr = 0;
+            calls!().ret_sig = 0;
             calls!().generation = 0;
             calls!().spec = 0;
             calls!().tracked_exposed = 0;
@@ -860,13 +869,16 @@ macro_rules! kani_aliasing {
         }
 
         /// Record the tags of the pointers in the arguments of a call to `callee` (see
-        /// `CallState`), in the order the compiler lists them.
+        /// `CallState`), in the order the compiler lists them. `sig` is the key of the signature
+        /// of a call through a function pointer, whose `callee` is the address called, and 0 for
+        /// any other call.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingPushCallModel"]
         #[allow(clippy::too_many_arguments)]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_push_call")]
         fn aliasing_push_call(
             callee: u64,
+            sig: u64,
             tag0: u8,
             tag1: u8,
             tag2: u8,
@@ -882,31 +894,34 @@ macro_rules! kani_aliasing {
             }
             let c = calls!();
             c.call_callee = callee;
+            c.call_sig = sig;
             c.call_tags = [tag0, tag1, tag2, tag3, tag4, tag5, tag6, tag7];
         }
 
         /// The tag of the `index`-th pointer in the arguments of `callee`, if the pending call is
         /// a direct call to `callee`, a call through `dyn` to the trait method `method` that
         /// `callee` implements (0 if none), or a call through a function pointer to `addr`, the
-        /// address of `callee` (0 if the checks cannot name it); the unknown tag otherwise.
+        /// address of `callee`, at a type with the signature key `sig` of `callee` (both 0 if
+        /// the checks cannot name it); the unknown tag otherwise.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingArgTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_arg_tag")]
-        fn aliasing_arg_tag(callee: u64, method: u64, addr: u64, index: usize) -> u8 {
+        fn aliasing_arg_tag(callee: u64, method: u64, addr: u64, sig: u64, index: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
                 return UNKNOWN_TAG;
             }
             let c = calls!();
             let pending = c.call_callee;
-            if pending != 0
-                && (pending == callee || pending == method || pending == addr)
-                && index < MAX_ARG_TAGS
-            {
-                c.call_tags[index]
+            // The keys of the signatures are constants: symbolic execution decides which kind of
+            // call is pending, and compares an address only with an address, of the same
+            // function if the call reached it.
+            let matched = if c.call_sig != 0 {
+                c.call_sig == sig && pending == addr
             } else {
-                UNKNOWN_TAG
-            }
+                pending != 0 && (pending == callee || pending == method)
+            };
+            if matched && index < MAX_ARG_TAGS { c.call_tags[index] } else { UNKNOWN_TAG }
         }
 
         /// Called once a function has read its argument tags.
@@ -919,6 +934,7 @@ macro_rules! kani_aliasing {
                 return;
             }
             calls!().call_callee = 0;
+            calls!().call_sig = 0;
         }
 
         /// The number of tags in use when a function starts, for `aliasing_return`.
@@ -953,6 +969,7 @@ macro_rules! kani_aliasing {
             callee: u64,
             method: u64,
             addr: u64,
+            sig: u64,
             frame_count: u8,
             tag0: u8,
             tag1: u8,
@@ -971,6 +988,7 @@ macro_rules! kani_aliasing {
             c.ret_callee = callee;
             c.ret_method = method;
             c.ret_addr = addr;
+            c.ret_sig = sig;
             c.ret_tags = [tag0, tag1, tag2, tag3];
             // A function that creates no tags passes `UNKNOWN_TAG` as its frame count: it drops
             // nothing (`monitor_return` keeps every tag then).
@@ -1069,26 +1087,26 @@ macro_rules! kani_aliasing {
         }
 
         /// The tag of the `index`-th pointer in the value the call to `callee` (a function, a
-        /// trait method called through `dyn`, or the address of a function called through a
-        /// function pointer) that just returned produced, if the function that returned recorded
-        /// it; the unknown tag otherwise.
+        /// trait method called through `dyn`, or, if `sig` is not 0, the address of a function
+        /// called through a function pointer at a type with the signature key `sig`) that just
+        /// returned produced, if the function that returned recorded it; the unknown tag
+        /// otherwise.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingRetTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_ret_tag")]
-        fn aliasing_ret_tag(callee: u64, index: usize) -> u8 {
+        fn aliasing_ret_tag(callee: u64, sig: u64, index: usize) -> u8 {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!().spec != 0 {
                 return UNKNOWN_TAG;
             }
             let c = calls!();
-            if callee != 0
-                && (c.ret_callee == callee || c.ret_method == callee || c.ret_addr == callee)
-                && index < MAX_RET_TAGS
-            {
-                c.ret_tags[index]
+            // As in `aliasing_arg_tag`: `sig` is a constant.
+            let matched = if sig != 0 {
+                c.ret_sig == sig && c.ret_addr == callee
             } else {
-                UNKNOWN_TAG
-            }
+                callee != 0 && (c.ret_callee == callee || c.ret_method == callee)
+            };
+            if matched && index < MAX_RET_TAGS { c.ret_tags[index] } else { UNKNOWN_TAG }
         }
 
         /// Called once a caller has read the tags of a returned value.
@@ -1103,6 +1121,7 @@ macro_rules! kani_aliasing {
             calls!().ret_callee = 0;
             calls!().ret_method = 0;
             calls!().ret_addr = 0;
+            calls!().ret_sig = 0;
         }
     };
 }
