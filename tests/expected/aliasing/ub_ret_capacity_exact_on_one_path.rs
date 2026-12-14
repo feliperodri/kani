@@ -7,6 +7,8 @@
 //! tags in use and with a few.
 //! The read through the returned pointer after its parent's write is UB on the path that
 //! returns the last tag: that tag must be kept (not dropped as above the count) and checked.
+//! The capacity is the tag-table fallback's (`KANI_ALIASING_MONITOR=table`); the watched-tag
+//! monitor has no bound on the number of tags and reports the read too.
 
 macro_rules! chain {
     ($p:ident;) => {};

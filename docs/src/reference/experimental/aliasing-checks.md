@@ -74,6 +74,14 @@ As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harn
 chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks
 that byte and the check fails. The trace shows that execution.
 
+For that byte, the checks follow a few tags in *slots* instead of keeping every tag. The
+*watched* slot holds the tag whose violations are reported. The *protected* slot holds a
+protected reference argument: the end of its protector is an access whose kind depends on its
+own permission (rule 5). The *exposure slots*, three by default, hold the tags whose provenance
+the program exposes (rule 7). The tags that fill the slots are chosen nondeterministically too,
+so if any tag breaks the rules, some execution watches it. Every other pointer is known by the
+slots it descends from, so the checks do not limit how many references a program creates.
+
 Programs that only Stacked Borrows rejects pass. Tree Borrows accepts some programs Stacked Borrows
 rejects, for example a mutable reference that is read through a foreign pointer before it is
 written.
@@ -114,7 +122,10 @@ The checks give up (the inconclusive failure above) on:
 - references and `Box`es they cannot retag: more than 8 levels deep in a value, after its first 16
   pointers, inside a slice or trait object passed by value, or past the first 8 pointers in the
   arguments of a call (4 in its returned value);
-- more than 64 live references to the tracked byte;
+- accesses through pointers created from integers into an allocation that has more exposed
+  pointers than there are exposure slots (three; `KANI_ALIASING_EXPOSE_SLOTS` sets up to four);
+- references created from integers past the 13 trees (rule 7) that the checks follow per
+  allocation, and the protector of such a reference;
 - accesses through pointers created from integers whose result depends on the order in which Tree
   Borrows visits the exposed pointers;
 - calls to foreign functions other than the C functions CBMC models (`memcpy`, `memmove`,
@@ -136,6 +147,6 @@ remove copies and reborrows that create tags.
 ## Validation
 
 The tests in `tests/expected/aliasing` are litmus tests, each also run under Miri with
-`-Zmiri-tree-borrows` and with Stacked Borrows; their names say what Miri reports (see the
-`README.md` there). The monitor that tracks the tags is proved against Tree Borrows' rules, as
-transcribed from Miri, with Verus (`library/kani_core/verus`).
+`-Zmiri-tree-borrows` and with Stacked Borrows; their names say what Miri reports, except for the
+test that the `README.md` there lists. The monitor that follows the slots is proved against Tree
+Borrows' rules, as transcribed from Miri, with Verus (`library/kani_core/verus`).

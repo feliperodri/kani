@@ -7,6 +7,8 @@
 //! tags in use and with a few.
 //! The read through the returned pointer is fine on both paths (Miri accepts it): the last tag
 //! must be kept and usable, so the access is checked and passes.
+//! The capacity is the tag-table fallback's (`KANI_ALIASING_MONITOR=table`); the watched-tag
+//! monitor has no bound on the number of tags and verifies the harness too.
 
 macro_rules! chain {
     ($p:ident;) => {};

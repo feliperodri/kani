@@ -6,7 +6,8 @@
 
 // A reborrow of a `!Unpin` place behind a reference read from memory (`r.p`) holds the tag of
 // that stored reference, not `r`'s, so `r`'s tag is still dropped when its storage ends and
-// seventy iterations stay within the tag capacity.
+// seventy iterations stay within the tag-table fallback's capacity (`KANI_ALIASING_MONITOR=table`);
+// the watched-tag monitor has no bound on the number of tags.
 struct P {
     v: u8,
 }

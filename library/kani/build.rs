@@ -11,4 +11,7 @@ fn main() {
     // `verus_keep_ghost` is set only by Verus, which checks the specifications in
     // `kani_aliasing_monitor!`; this crate expands that macro.
     println!("cargo::rustc-check-cfg=cfg(verus_keep_ghost)");
+    // `kani_watched_all` is set by `tools/build-kani` with `KANI_WATCHED_ALL=1`, to build all three
+    // versions of the watched-tag monitor (`kani_aliasing_watched!`); this crate expands that macro.
+    println!("cargo::rustc-check-cfg=cfg(kani_watched_all)");
 }

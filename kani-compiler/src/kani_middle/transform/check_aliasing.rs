@@ -3,9 +3,14 @@
 //
 //! Instrumentation for the aliasing checks (`-Z aliasing-checks`).
 //!
-//! The checks implement the rules that Stacked Borrows and Tree Borrows share; the rules
-//! themselves live in the Kani library (`kani_core::kani_aliasing`), which tracks the state of one
-//! non-deterministically chosen byte. This pass gives the library what it needs:
+//! The checks implement Tree Borrows, the aliasing model that Miri runs with
+//! `-Zmiri-tree-borrows`, so a program that only Stacked Borrows rejects verifies (the `sb_only_*`
+//! tests). The rules themselves live in the Kani library, which tracks the state of one
+//! non-deterministically chosen byte with the watched-tag monitor
+//! (`kani_core::kani_aliasing_watched`): it follows a few of that byte's tags in slots, and the
+//! others by the slots above them. The tag-table monitor (`kani_core::kani_aliasing`), which keeps
+//! up to 64 tags, is kept for comparison runs (`KANI_ALIASING_MONITOR=table`); the functions that
+//! only pass tags along are shared. This pass gives the library what it needs:
 //!
 //! - Every local of reference or raw pointer type gets a ghost local holding its *tag*. Creating
 //!   a reference (`&place`, `&mut place`) asks the library for a fresh tag whose parent is the
@@ -14,10 +19,13 @@
 //! - Every read or write of a place that goes through a single dereference of a tagged local (or
 //!   of a `Box`), and every access to a local whose address is taken, calls the library to check
 //!   the access and update the state, and asserts that the access breaks no rule.
-//! - Calls pass the tags of up to four pointer arguments, and of a returned pointer, through a
-//!   small buffer in the library, keyed by an identifier of the callee (for a direct call), of the
-//!   trait method (for a call through `dyn`), or by the address of the function (for a call
-//!   through a function pointer). `black_box` returns its argument's tag.
+//! - Calls pass the tags of up to 8 pointers in their arguments, and of up to 4 in the returned
+//!   value, through a small buffer in the library, keyed by an identifier of the callee (for a
+//!   direct call), of the trait method (for a call through `dyn`), or by the address of the
+//!   function and a key of the function pointer type's signature (for a call through a function
+//!   pointer: a call at a type whose pointers lie differently from the callee's names no callee).
+//!   The intrinsic `black_box` is a copy with a retag: the references and `Box`es in its result
+//!   get child tags of its argument's.
 //! - A pointer written to memory (through a dereference, or to a local whose address is taken or
 //!   that holds pointers in an array) has its tag stored in CBMC's shadow memory, and a pointer
 //!   read from memory gets the tag stored there. Every other write to memory forgets the tags in
@@ -27,16 +35,17 @@
 //! Loop contracts and C functions write memory without instrumentation: where they may, every
 //! stored tag is forgotten.
 //!
-//! The library numbers the tags of all allocations in one tree, whose root, tag 0, is the root of
-//! every allocation, while Tree Borrows keeps a tree per allocation. Exposing a pointer
-//! (`expose_provenance`) therefore passes the pointer, and counts only if it belongs to the
-//! tracked object. A local declared in a loop is a new allocation in each iteration but one CBMC
-//! object: where its storage ends in a loop, an exposure of it with the unknown tag is recorded,
-//! so accesses to it through pointers created from integers stop being decided.
+//! The library gives every allocation the same root tag, 0, while Tree Borrows keeps a tree per
+//! allocation. Exposing a pointer (`expose_provenance`) therefore passes the pointer, and counts
+//! only if it belongs to the tracked object. A local declared in a loop is a new allocation in
+//! each iteration but one CBMC object: where its storage ends in a loop, an exposure of it with
+//! the unknown tag is recorded, so accesses to it through pointers created from integers stop
+//! being decided.
 //!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
-//! memory where no tag was stored, pointers returned by calls that the buffer cannot name (such as
-//! a call through a function pointer to a shim), and integer to pointer casts.
+//! memory where no tag was stored, pointers passed to or returned by calls that the buffer cannot
+//! name (a call through a function pointer to a shim, or at a type whose pointers lie differently
+//! from the function's own), and integer to pointer casts.
 //! An access through an unknown tag to the tracked byte fails as an unsupported construct, so
 //! that a harness never verifies because of what the checks could not see.
 //!
@@ -98,6 +107,12 @@ const ACCESS_UNKNOWN_TAG: u8 = 5;
 const ACCESS_UNKNOWN_EXPOSED: u8 = 6;
 const ACCESS_UNKNOWN_WILDCARD: u8 = 7;
 const ACCESS_PROTECTED_DEALLOC: u8 = 8;
+/// The watched-tag monitor's result when more tags of the tracked allocation were exposed than it
+/// follows (`WATCHED_UNKNOWN_MANY_EXPOSED` in `kani_aliasing_watched_monitor!`).
+const ACCESS_UNKNOWN_MANY_EXPOSED: u8 = 9;
+const MSG_UNKNOWN_MANY_EXPOSED: &str = "Kani's aliasing checks cannot check this access through \
+    pointers created from integers: more pointers into this allocation were exposed than the \
+    watched-tag monitor follows";
 const MAX_ARG_TAGS: usize = 8;
 const MAX_RET_TAGS: usize = 4;
 
@@ -180,8 +195,8 @@ const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a poi
 
 /// A loop with a contract: its head block, the local holding the entry snapshot of the monitor,
 /// the local holding the roots and the writers' ancestors the head used, the tag locals to reset
-/// at the head, and the blocks of the loop.
-type LoopInfo = (usize, Local, Local, Vec<(Local, TagValue)>, HashSet<usize>);
+/// at the head, the blocks of the loop, and its `usable` clauses (`loop_usable`).
+type LoopInfo = (usize, Local, Local, Vec<(Local, TagValue)>, HashSet<usize>, Vec<(Local, bool)>);
 
 /// Top-level pass for the aliasing checks.
 #[derive(Debug, Clone)]
@@ -201,6 +216,118 @@ pub struct AliasingPass {
     pub skip_panic_only: bool,
     /// The results of `PanicOnlyCheck`, by function and whether it must not return.
     pub panic_only_cache: HashMap<(Instance, bool), bool>,
+    /// Whether the watched-tag monitor runs (`watched_monitor`: unless the tag-table fallback is
+    /// asked for). Its models are then in `kani_functions` in place of the tag table's
+    /// (`select_monitor`).
+    pub watched: bool,
+}
+
+/// Whether the watched-tag monitor runs: the default, with `k` exposure slots and the slots'
+/// fields as masks. `KANI_ALIASING_MONITOR=table` runs the tag-table monitor instead, for
+/// comparison runs; `watched-bool` (a boolean per slot and field) and `watched-v1` (the two-slot
+/// version the Verus proof covers) select the watched monitor's other versions, which only a
+/// library built with `KANI_WATCHED_ALL=1` has.
+pub fn watched_monitor() -> bool {
+    std::env::var("KANI_ALIASING_MONITOR").map_or(true, |value| value != "table")
+}
+
+/// The default number of exposure slots of the watched-tag monitor.
+const DEFAULT_EXPOSE_SLOTS: u8 = 3;
+
+/// What the harness passes to the watched-tag monitor's initialization (`watched_aliasing_initialize`):
+/// `16 * version + k`, with version 1 for `KANI_ALIASING_MONITOR=watched-v1`, 2 for `watched-bool`
+/// and 3 for `watched` (also `watched-mask`), and `k` the number of exposure slots,
+/// `KANI_ALIASING_EXPOSE_SLOTS` (default 3, at most 4).
+fn watched_config() -> u8 {
+    let monitor = std::env::var("KANI_ALIASING_MONITOR").unwrap_or_default();
+    if monitor == "watched-v1" {
+        return 0x12;
+    }
+    let k = std::env::var("KANI_ALIASING_EXPOSE_SLOTS")
+        .ok()
+        .and_then(|value| value.parse::<u8>().ok())
+        .unwrap_or(DEFAULT_EXPOSE_SLOTS)
+        .min(4);
+    let version = if monitor == "watched-bool" { 0x20 } else { 0x30 };
+    version | k
+}
+
+/// Whether the watched-tag monitor's loops get `usable` clauses (`Action::LoopUsable`): only with
+/// `KANI_ALIASING_LOOP_USABLE=1`, for development. The clause's check where an iteration ends
+/// reports the access after the loop as soon as an iteration makes it fail, even when the loop's
+/// exit cannot reach it (`ok_loop_disabled_ref_dead_write_after`); without the clauses, that
+/// access is checked where it runs.
+fn loop_usable_enabled() -> bool {
+    std::env::var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")
+}
+
+/// The watched-tag monitor's cost options (`WATCHED_OPT_*` of `kani_aliasing_watched!`) that
+/// `KANI_ALIASING_COST_OPTS` turns on: `poison` (8). `WATCHED_OPT_TMUT` (2) is only sound when no
+/// pointer is created from an integer, so only `WatchedUnitPass` sets it.
+fn watched_opts() -> u32 {
+    [("poison", 8)].iter().filter(|(name, _)| cost_opt(name)).map(|(_, bit)| bit).sum()
+}
+
+/// The cost options the watched-tag monitor runs with unless `KANI_ALIASING_COST_OPTS` says
+/// otherwise, each described where it applies: `poison` (a "cannot check" result makes the
+/// monitor answer `OK` from then on instead of assuming), `noreach` and `nocheck` (codegen: the
+/// checks of the monitor's own code, see `is_watched_mask_model`) and `noexp` (`WatchedUnitPass`).
+const WATCHED_DEFAULT_COST_OPTS: [&str; 4] = ["poison", "noreach", "nocheck", "noexp"];
+
+/// Whether the cost option `name` is on: `KANI_ALIASING_COST_OPTS` is a comma-separated list of
+/// them (`none`, or any name that is not an option, turns them all off). Unset, the watched-tag
+/// monitor gets `WATCHED_DEFAULT_COST_OPTS` and the tag-table monitor none.
+pub fn cost_opt(name: &str) -> bool {
+    match std::env::var("KANI_ALIASING_COST_OPTS") {
+        Ok(value) => value.split(',').any(|item| item.trim() == name),
+        Err(_) => watched_monitor() && WATCHED_DEFAULT_COST_OPTS.contains(&name),
+    }
+}
+
+/// The models of the watched-tag monitor that replace the tag-table monitor's
+/// (`kani_core::kani_aliasing_watched!`). The others are shared.
+const WATCHED_MODELS: [(KaniModel, KaniModel); 23] = [
+    (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
+    (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
+    (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
+    (KaniModel::AliasingAccessUnsized, KaniModel::WatchedAccessUnsized),
+    (KaniModel::AliasingDealloc, KaniModel::WatchedDealloc),
+    (KaniModel::AliasingDropTag, KaniModel::WatchedDropTag),
+    (KaniModel::AliasingEndProtector, KaniModel::WatchedEndProtector),
+    (KaniModel::AliasingExpose, KaniModel::WatchedExpose),
+    (KaniModel::AliasingFrameEnter, KaniModel::WatchedFrameEnter),
+    (KaniModel::AliasingInitialize, KaniModel::WatchedInitialize),
+    (KaniModel::AliasingLoopEntry, KaniModel::WatchedLoopEntry),
+    (KaniModel::AliasingLoopHead, KaniModel::WatchedLoopHead),
+    (KaniModel::AliasingLoopLatch, KaniModel::WatchedLoopLatch),
+    (KaniModel::AliasingLoopRootObject, KaniModel::WatchedLoopRootObject),
+    (KaniModel::AliasingLoopRootTag, KaniModel::WatchedLoopRootTag),
+    (KaniModel::AliasingLoopRoots, KaniModel::WatchedLoopRoots),
+    (KaniModel::AliasingNewBorrow, KaniModel::WatchedNewBorrow),
+    (KaniModel::AliasingNewBorrowBytes, KaniModel::WatchedNewBorrowBytes),
+    (KaniModel::AliasingNewBorrowUnsized, KaniModel::WatchedNewBorrowUnsized),
+    (KaniModel::AliasingNoteExposed, KaniModel::WatchedNoteExposed),
+    (KaniModel::AliasingReadOutsideCells, KaniModel::WatchedReadOutsideCells),
+    (KaniModel::AliasingReturn, KaniModel::WatchedReturn),
+    (KaniModel::AliasingStoreTag, KaniModel::WatchedStoreTag),
+];
+
+/// The Kani functions the instrumentation calls: with `watched`, each model of the tag-table
+/// monitor is mapped to its watched-tag counterpart, so that the instrumentation itself is the
+/// same for both monitors.
+pub fn select_monitor(
+    mut functions: HashMap<KaniFunction, FnDef>,
+    watched: bool,
+) -> HashMap<KaniFunction, FnDef> {
+    if watched {
+        for (table, watched) in WATCHED_MODELS {
+            let def = *functions
+                .get(&KaniFunction::Model(watched))
+                .unwrap_or_else(|| panic!("the Kani library lacks the model {watched:?}"));
+            functions.insert(KaniFunction::Model(table), def);
+        }
+    }
+    functions
 }
 
 impl TransformPass for AliasingPass {
@@ -490,6 +617,17 @@ enum Action {
     /// the tags no write is local to that were Reserved there are Reserved or Disabled, which
     /// the state at the head assumes (`aliasing_loop_latch`).
     LoopLatch { snapshot: Local, common: Local },
+    /// The watched-tag monitor's `usable` clause (only with `KANI_ALIASING_LOOP_USABLE=1`, see
+    /// `loop_usable_enabled`) for the pointer tagged by `tag_local`, which the loop does not
+    /// reassign and which code after the loop accesses (a write if `is_write`): if the access was
+    /// allowed where the loop started (`snapshot`), it is allowed at the head (assumed, `check`
+    /// false) and where each iteration ends (checked, `check` true). A failed check is reported
+    /// as the undefined behavior the access after the loop would have: the permissions that make
+    /// it fail never come back, so the access fails if it runs once the loop exits, but the
+    /// loop's exit may not reach it, which makes the report a false alarm. The clause replaces,
+    /// at the head, the states in which the access is no longer allowed but that no iteration
+    /// reaches.
+    LoopUsable { snapshot: Local, tag_local: Local, is_write: bool, check: bool },
     /// The roots of a loop, for `LoopHead`: the tags it accesses memory through descendants of,
     /// which it does not change, the locals it accesses directly, and the global allocations
     /// (statics, constants) that the functions it runs access directly, given by constant
@@ -572,6 +710,14 @@ struct Instrumenter<'a, 'tcx> {
     ret_owned: bool,
     /// The locals of the original body, for the types of the places it uses.
     locals: Vec<rustc_public::mir::LocalDecl>,
+    /// The tag locals that may hold the tag of a pointer created from an integer
+    /// (`EXPOSED_TAG`), for the watched-tag monitor's hint (`Instrumenter::may_wild`); `None`
+    /// until `run` computes them, which makes every tag local such a tag.
+    may_exposed: Option<HashSet<Local>>,
+    /// While the function's entry retags are inserted, their tag locals: they still hold the
+    /// caller's tags, which may be `EXPOSED_TAG` even where `may_exposed` says the retag's
+    /// result never is.
+    entry_parents: HashSet<Local>,
 }
 
 impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
@@ -614,6 +760,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             owned_temps: HashSet::new(),
             ret_owned: false,
             locals: body.locals().to_vec(),
+            may_exposed: None,
+            entry_parents: HashSet::new(),
         }
     }
 
@@ -903,13 +1051,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let u64_ty = Ty::unsigned_ty(UintTy::U64);
                 let common =
                     body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
-                let in_loop = strongly_connected(&blocks, *head);
+                let in_loop = natural_loop(&blocks, *head);
                 // The head assumes what the check at this latch establishes, so every iteration
                 // must end here. The loop contract transformation redirects the loop's jumps and
                 // switches to the head here; any other back edge to the head (from a block that
                 // only the head leads to, such as a call or a drop that returns to it) fails as
                 // unsupported. The edges from blocks the entry reaches without the head enter
-                // the loop (an outer loop's blocks, which `in_loop` also has, enter an inner one).
+                // the loop (an outer loop's blocks enter an inner one: `in_loop` is the natural
+                // loop, without them, so they record the inner loop's snapshot).
                 let outside = reachable_avoiding(&blocks, *head);
                 for (pred, block) in blocks.iter().enumerate() {
                     if pred != bb
@@ -964,14 +1113,30 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // Where the iteration ends, before the invariant is evaluated: the roots that the
                 // head assumed only see the loop's own accesses must have kept their permissions.
                 before.push(Action::LoopLatch { snapshot, common });
-                loops.push((*head, snapshot, common, resets, in_loop));
+                // The watched-tag monitor's `usable` clauses: for each pointer that the loop does
+                // not reassign and that code after the loop accesses, checked where the iteration
+                // ends and assumed at the head (see `Action::LoopUsable`).
+                let usable = if self.pass.watched && loop_usable_enabled() {
+                    self.loop_usable(body, &blocks, &in_loop, &written)
+                } else {
+                    vec![]
+                };
+                for (tag_local, is_write) in &usable {
+                    before.push(Action::LoopUsable {
+                        snapshot,
+                        tag_local: *tag_local,
+                        is_write: *is_write,
+                        check: true,
+                    });
+                }
+                loops.push((*head, snapshot, common, resets, in_loop, usable));
             }
             if !before.is_empty() || !after.is_empty() {
                 work.push((SourceInstruction::Terminator { bb }, before, after));
             }
         }
         // The roots of each loop are known once the instrumentation of all its blocks is.
-        for (head, snapshot, common, resets, in_loop) in loops {
+        for (head, snapshot, common, resets, in_loop, usable) in loops {
             let mut callees = Reach::default();
             for bb in &in_loop {
                 callees.merge(self.callee_reach(body, &blocks[*bb]));
@@ -989,7 +1154,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     roots,
                     Action::LoopHead { snapshot, common },
                     Action::SetTags { assignments: resets },
-                ],
+                ]
+                .into_iter()
+                .chain(usable.into_iter().map(|(tag_local, is_write)| Action::LoopUsable {
+                    snapshot,
+                    tag_local,
+                    is_write,
+                    check: false,
+                }))
+                .collect(),
             ));
         }
         for (pred, snapshot) in entry_snapshots {
@@ -1006,6 +1179,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 SourceInstruction::Statement { idx: 0, bb: head }
             };
             work.push((source, actions, vec![]));
+        }
+        if self.pass.watched {
+            self.may_exposed = Some(self.exposed_tag_locals(body, &work, &entry_retags));
         }
         // Insert from the last instruction to the first (see above).
         work.sort_by_key(|(source, _, _)| match source {
@@ -1028,7 +1204,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         if is_harness {
             let init = self.model(KaniModel::AliasingInitialize, vec![]);
             let ret = unit_place(body, span);
-            body.insert_call(&init, &mut source, InsertPosition::Before, vec![], ret);
+            // The watched-tag monitor's version and number of exposure slots (`watched_config`),
+            // and its cost options (`watched_opts`).
+            let args = if self.pass.watched {
+                vec![
+                    body.new_uint_operand(watched_config() as u128, UintTy::U8, span),
+                    body.new_uint_operand(watched_opts() as u128, UintTy::U32, span),
+                ]
+            } else {
+                vec![]
+            };
+            body.insert_call(&init, &mut source, InsertPosition::Before, args, ret);
         }
         if let Some(frame_count) = self.frame_count {
             let frame_enter = self.model(KaniModel::AliasingFrameEnter, vec![]);
@@ -1093,12 +1279,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // The references and `Box`es in the arguments are retagged when the function starts: a
         // read through the caller's tag, then a child that stays protected until the function
         // returns (strongly for references).
+        // The retag reads the caller's tag, which may be `EXPOSED_TAG` (`entry_parents`).
         for (place, guard, kind, tag_local, protector) in entry_retags {
             let actions =
                 self.retag(body, &place, kind, TagValue::Local(tag_local), tag_local, true, guard);
+            self.entry_parents.insert(tag_local);
             for action in actions {
                 self.insert(body, action, &mut source, InsertPosition::Before);
             }
+            self.entry_parents.clear();
             self.insert(
                 body,
                 Action::SetTag { tag_local: protector, value: TagValue::Local(tag_local) },
@@ -3610,12 +3799,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ptr = self.address_of(body, place, source, position);
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let access = self.model(model, vec![ty]);
-                let args = vec![
+                let mut args = vec![
                     enabled,
-                    self.tag_operand(body, tag, source, position),
+                    self.tag_operand(body, tag.clone(), source, position),
                     Operand::Move(Place::from(ptr)),
                     bool_operand(is_write, span),
                 ];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
             }
@@ -3623,12 +3813,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ptr = self.raw_ptr_operand(body, ptr, elem, source, position);
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let access = self.model(KaniModel::AliasingAccessCount, vec![elem]);
-                let args = vec![
-                    self.tag_operand(body, tag, source, position),
+                let mut args = vec![
+                    self.tag_operand(body, tag.clone(), source, position),
                     ptr,
                     count,
                     bool_operand(is_write, span),
                 ];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
             }
@@ -3645,12 +3836,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 );
                 let code = body.new_local(elem, span, Mutability::Not);
                 let access = self.model(KaniModel::AliasingAccessCount, vec![elem]);
-                let args = vec![
-                    self.tag_operand(body, tag, source, position),
+                let mut args = vec![
+                    self.tag_operand(body, tag.clone(), source, position),
                     ptr,
                     Operand::Move(Place::from(count)),
                     bool_operand(false, span),
                 ];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, false, source, position);
             }
@@ -3661,12 +3853,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let elem = Ty::unsigned_ty(UintTy::U8);
                 let code = body.new_local(elem, span, Mutability::Not);
                 let access = self.model(KaniModel::AliasingAccessCount, vec![elem]);
-                let args = vec![
-                    self.tag_operand(body, tag, source, position),
+                let mut args = vec![
+                    self.tag_operand(body, tag.clone(), source, position),
                     Operand::Move(Place::from(ptr)),
                     body.new_uint_operand(size as u128, UintTy::Usize, span),
                     bool_operand(is_write, span),
                 ];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
             }
@@ -3729,7 +3922,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 };
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let dealloc = self.model(KaniModel::AliasingDealloc, vec![]);
-                let args = vec![self.tag_operand(body, tag, source, position), ptr, size];
+                let mut args =
+                    vec![self.tag_operand(body, tag.clone(), source, position), ptr, size];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&dealloc, source, position, args, Place::from(code));
                 // Deallocating writes through the pointer.
                 self.insert_access_checks(body, code, true, source, position);
@@ -3909,6 +4104,55 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     Place::from(common),
                 );
             }
+            Action::LoopUsable { snapshot, tag_local, is_write, check } => {
+                let model = self.model(KaniModel::WatchedLoopUsable, vec![]);
+                let ptr = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
+                    source,
+                    position,
+                );
+                let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![
+                        Operand::Move(Place::from(ptr)),
+                        Operand::Copy(Place::from(tag_local)),
+                        bool_operand(is_write, span),
+                        bool_operand(check, span),
+                    ],
+                    Place::from(code),
+                );
+                if check {
+                    self.insert_ne_check(
+                        body,
+                        code,
+                        ACCESS_INVALIDATED,
+                        MSG_INVALIDATED,
+                        source,
+                        position,
+                    );
+                    self.insert_ne_check(
+                        body,
+                        code,
+                        ACCESS_PROTECTOR,
+                        MSG_PROTECTOR,
+                        source,
+                        position,
+                    );
+                    if is_write {
+                        self.insert_ne_check(
+                            body,
+                            code,
+                            ACCESS_WRITE_FROZEN,
+                            MSG_WRITE_FROZEN,
+                            source,
+                            position,
+                        );
+                    }
+                }
+            }
             Action::LoopLatch { snapshot, common } => {
                 let model = self.model(KaniModel::AliasingLoopLatch, vec![]);
                 let ptr = body.insert_assignment(
@@ -3934,13 +4178,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ],
                     Place::from(ok),
                 );
-                body.insert_check(
-                    &self.pass.unknown_check_type,
-                    source,
-                    position,
-                    Some(ok),
-                    MSG_LOOP_ROOTS,
-                );
+                // With `poison`, a failed check makes the monitor answer `OK` from then on
+                // (`watched_aliasing_loop_latch`) instead of stopping the execution.
+                let check_type = if self.pass.watched && cost_opt("poison") {
+                    &self.pass.check_type
+                } else {
+                    &self.pass.unknown_check_type
+                };
+                body.insert_check(check_type, source, position, Some(ok), MSG_LOOP_ROOTS);
             }
             Action::EndProtector { tag_local } => {
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
@@ -4037,7 +4282,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let new_borrow = self.model(model, vec![ty]);
                 let mut args = vec![
                     enabled,
-                    self.tag_operand(body, parent, source, position),
+                    self.tag_operand(body, parent.clone(), source, position),
                     Operand::Move(Place::from(ptr)),
                 ];
                 if model == KaniModel::AliasingNewBorrow {
@@ -4047,8 +4292,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 args.push(bool_operand(is_shared, span));
                 args.push(bool_operand(is_protected, span));
                 args.push(bool_operand(is_strong, span));
+                self.push_wild_hint(&mut args, &parent, span);
                 body.insert_call(&new_borrow, source, position, args, Place::from(tag_local));
-                if is_protected {
+                // The watched-tag monitor has no bound on tags: it never returns `UNMODELED_TAG`.
+                if is_protected && !self.pass.watched {
                     // Out of tags, a protector that applies at the tracked byte is unsupported;
                     // the check's assumption keeps `UNMODELED_TAG` out of every tag local.
                     self.insert_decided_check(
@@ -4077,12 +4324,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ptr = self.address_of(body, place, source, position);
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let access = self.model(model, vec![ty]);
-                let args = vec![
+                // With `poison` (watched-tag monitor), the tag `UNMODELED_TAG`, which that monitor
+                // never produces and treats as an unknown tag: it tells the wrapper that this
+                // "cannot check" result does not stop the execution, so it must not make the
+                // monitor answer `OK` afterwards (`watched_aliasing_access_bytes`).
+                let tag = if self.pass.watched && cost_opt("poison") {
+                    UNMODELED_TAG
+                } else {
+                    UNKNOWN_TAG
+                };
+                let mut args = vec![
                     enabled,
-                    body.new_uint_operand(UNKNOWN_TAG as u128, UintTy::U8, span),
+                    body.new_uint_operand(tag as u128, UintTy::U8, span),
                     Operand::Move(Place::from(ptr)),
                     bool_operand(false, span),
                 ];
+                self.push_wild_hint(&mut args, &TagValue::Const(UNKNOWN_TAG), span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_decided_check(
                     body,
@@ -4100,12 +4357,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ptr = self.address_of(body, place, source, position);
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let read = self.model(KaniModel::AliasingReadOutsideCells, vec![ty]);
-                let args = vec![
+                let mut args = vec![
                     enabled,
-                    self.tag_operand(body, tag, source, position),
+                    self.tag_operand(body, tag.clone(), source, position),
                     Operand::Move(Place::from(ptr)),
                     body.new_uint_operand(cell_mask as u128, UintTy::U64, span),
                 ];
+                self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&read, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, false, source, position);
             }
@@ -4250,16 +4508,65 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             );
         }
         let span = source.span(body.blocks());
-        for (unknown, msg) in UNKNOWN_RESULTS {
-            let unknown = body.new_uint_operand(unknown as u128, UintTy::U8, span);
+        let watched = [(ACCESS_UNKNOWN_MANY_EXPOSED, MSG_UNKNOWN_MANY_EXPOSED)];
+        let extra: &[(u8, &str)] = if self.pass.watched { &watched } else { &[] };
+        // With `assume1`, each "cannot check" result is asserted without an assumption, and one
+        // assumption of their conjunction follows: the results exclude each other, so the same
+        // checks fail and the same executions go on. CBMC conjoins every assumption before an
+        // assertion into that assertion's formula (`convert_assertions`), so each assumption
+        // whose condition is not constant costs a clause in every later assertion.
+        // With `poison` (watched-tag monitor), no assumption at all: after a "cannot check" result
+        // the monitor answers `OK` to every later access of the run instead (`watched_poison`),
+        // which reports the same checks as the assumption would, see `watched_opts`.
+        let poison = self.pass.watched && cost_opt("poison");
+        let one_assume = cost_opt("assume1") && !poison;
+        let mut decided_all: Option<Local> = None;
+        for (unknown, msg) in UNKNOWN_RESULTS.iter().chain(extra).copied() {
+            let unknown_op = body.new_uint_operand(unknown as u128, UintTy::U8, span);
             let decided = body.insert_binary_op(
                 BinOp::Ne,
                 Operand::Copy(Place::from(code)),
-                unknown,
+                unknown_op,
                 source,
                 position,
             );
-            body.insert_check(&self.pass.unknown_check_type, source, position, Some(decided), msg);
+            if poison {
+                body.insert_check(&self.pass.check_type, source, position, Some(decided), msg);
+            } else if one_assume {
+                let unknown_op = body.new_uint_operand(unknown as u128, UintTy::U8, span);
+                let decided_copy = body.insert_binary_op(
+                    BinOp::Ne,
+                    Operand::Copy(Place::from(code)),
+                    unknown_op,
+                    source,
+                    position,
+                );
+                decided_all = Some(match decided_all {
+                    None => decided_copy,
+                    Some(previous) => body.insert_binary_op(
+                        BinOp::BitAnd,
+                        Operand::Copy(Place::from(previous)),
+                        Operand::Copy(Place::from(decided_copy)),
+                        source,
+                        position,
+                    ),
+                });
+                body.insert_check(&self.pass.check_type, source, position, Some(decided), msg);
+            } else {
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(decided),
+                    msg,
+                );
+            }
+        }
+        if let Some(all) = decided_all {
+            let def = self.pass.kani_functions[&KaniHook::Assume.into()];
+            let assume = Instance::resolve(def, &GenericArgs(vec![])).unwrap();
+            let ret = unit_place(body, span);
+            body.insert_call(&assume, source, position, vec![Operand::Move(Place::from(all))], ret);
         }
     }
 
@@ -4469,6 +4776,187 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 );
                 Operand::Move(Place::from(cast))
             }
+        }
+    }
+
+    /// The `usable` clauses of the loop made of the blocks `in_loop` (see `Action::LoopUsable`):
+    /// the tag locals of the pointers that the loop does not reassign (`written`) and that the
+    /// blocks reachable from the loop's exits, before the loop runs again, access through, each
+    /// with whether one of those accesses may write. An access is an assignment to, a read of,
+    /// a reborrow of, or a drop of a place behind the pointer; creating a raw pointer is not.
+    fn loop_usable(
+        &self,
+        body: &MutableBody,
+        blocks: &[rustc_public::mir::BasicBlock],
+        in_loop: &HashSet<usize>,
+        written: &HashSet<Local>,
+    ) -> Vec<(Local, bool)> {
+        struct Uses<'b, 'a, 'tcx> {
+            this: &'b Instrumenter<'a, 'tcx>,
+            body: &'b MutableBody,
+            written: &'b HashSet<Local>,
+            found: Vec<(Local, bool)>,
+        }
+        impl MirVisitor for Uses<'_, '_, '_> {
+            fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+                if matches!(
+                    stmt.kind,
+                    StatementKind::FakeRead(..)
+                        | StatementKind::PlaceMention(_)
+                        | StatementKind::AscribeUserType { .. }
+                ) {
+                    return;
+                }
+                self.super_statement(stmt, location)
+            }
+            fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+                if matches!(rvalue, Rvalue::AddressOf(..)) {
+                    return;
+                }
+                self.super_rvalue(rvalue, location)
+            }
+            fn visit_place(&mut self, place: &Place, ptx: PlaceContext, _location: Location) {
+                if !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+                    || self.written.contains(&place.local)
+                    || self.this.spec_locals.contains(&place.local)
+                {
+                    return;
+                }
+                if let Some(TagValue::Local(tag)) = self.this.place_tag(self.body, place) {
+                    match self.found.iter_mut().find(|(known, _)| *known == tag) {
+                        Some((_, write)) => *write |= ptx.is_mutating(),
+                        None => self.found.push((tag, ptx.is_mutating())),
+                    }
+                }
+            }
+        }
+        let mut after = HashSet::new();
+        let mut stack: Vec<usize> = in_loop
+            .iter()
+            .flat_map(|bb| blocks[*bb].terminator.successors())
+            .filter(|bb| !in_loop.contains(bb))
+            .collect();
+        while let Some(bb) = stack.pop() {
+            if !in_loop.contains(&bb) && after.insert(bb) {
+                stack.extend(blocks[bb].terminator.successors());
+            }
+        }
+        let mut uses = Uses { this: self, body, written, found: vec![] };
+        let mut after: Vec<usize> = after.into_iter().collect();
+        after.sort();
+        for bb in after {
+            uses.visit_basic_block(&blocks[bb]);
+        }
+        uses.found.sort();
+        uses.found
+    }
+
+    /// The tag locals that may hold `EXPOSED_TAG`, the tag of a pointer created from an
+    /// integer: a least fixpoint over every definition of each tag local in `work` and at the
+    /// function's entry, regardless of order. A retag's result (`NewBorrow`) never is; a constant
+    /// is if it is `EXPOSED_TAG`; a copy is if its source is; a tag the callee returned
+    /// (`TakeRets`), the caller passed for an argument the entry does not retag (raw pointers),
+    /// or memory holds (`Load`) may be. The watched-tag monitor tests for that tag only where
+    /// this says it may be (`may_wild`); elsewhere `EXPOSED_TAG` is an unknown tag to it, so a
+    /// mistake here makes an access fail closed, never decides it.
+    fn exposed_tag_locals(
+        &self,
+        body: &MutableBody,
+        work: &[(SourceInstruction, Vec<Action>, Vec<Action>)],
+        entry_retags: &[(Place, Guard, RetagKind, Local, Local)],
+    ) -> HashSet<Local> {
+        // For each tag local, its definitions: `Ok(source)` a copy of another tag local,
+        // `Err(true)` a tag that may be `EXPOSED_TAG`, `Err(false)` one that cannot.
+        let mut defs: HashMap<Local, Vec<Result<Local, bool>>> = HashMap::new();
+        let value = |tag: &TagValue| match tag {
+            TagValue::Const(c) => Err(*c == EXPOSED_TAG),
+            TagValue::Local(local) => Ok(*local),
+            TagValue::Load(_) => Err(true),
+        };
+        for (_, before, after) in work {
+            for action in before.iter().chain(after.iter()) {
+                match action {
+                    Action::NewBorrow { tag_local, .. } => {
+                        defs.entry(*tag_local).or_default().push(Err(false))
+                    }
+                    Action::SetTag { tag_local, value: tag } => {
+                        defs.entry(*tag_local).or_default().push(value(tag))
+                    }
+                    Action::SetTags { assignments } => {
+                        for (tag_local, tag) in assignments {
+                            defs.entry(*tag_local).or_default().push(value(tag));
+                        }
+                    }
+                    Action::TakeRets { targets, .. } => {
+                        for (_, tag_local) in targets {
+                            defs.entry(*tag_local).or_default().push(Err(true));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // The function's entry: the arguments' tag locals get the caller's tags, then the
+        // references and `Box`es among them are retagged; an unguarded retag replaces the
+        // caller's tag, which only the retag itself reads (`entry_parents`). The other tag
+        // locals get the unknown tag.
+        let retagged: HashSet<Local> = entry_retags
+            .iter()
+            .filter(|(_, guard, ..)| guard.is_empty())
+            .map(|(.., tag_local, _)| *tag_local)
+            .collect();
+        for ((local, _), tag_local) in &self.tags {
+            let entry = if *local >= 1 && *local <= body.arg_count() {
+                !retagged.contains(tag_local)
+            } else {
+                false
+            };
+            defs.entry(*tag_local).or_default().push(Err(entry));
+        }
+        for (.., tag_local, protector) in entry_retags {
+            defs.entry(*tag_local).or_default().push(Err(false));
+            defs.entry(*protector).or_default().push(Ok(*tag_local));
+        }
+        let mut exposed: HashSet<Local> = HashSet::new();
+        loop {
+            let mut changed = false;
+            for (tag_local, sources) in &defs {
+                if !exposed.contains(tag_local)
+                    && sources.iter().any(|source| match source {
+                        Err(maybe) => *maybe,
+                        Ok(local) => exposed.contains(local),
+                    })
+                {
+                    exposed.insert(*tag_local);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break exposed;
+            }
+        }
+    }
+
+    /// Whether `tag` may be `EXPOSED_TAG` (`exposed_tag_locals`), passed to the watched-tag
+    /// monitor's accesses and retags as a constant: where it is false, the monitor never tests
+    /// the tag for it, so symbolic execution does not run its accesses through pointers created
+    /// from integers for every symbolic tag once such a pointer exists.
+    fn may_wild(&self, tag: &TagValue) -> bool {
+        match tag {
+            TagValue::Const(c) => *c == EXPOSED_TAG,
+            TagValue::Local(local) => {
+                self.entry_parents.contains(local)
+                    || self.may_exposed.as_ref().is_none_or(|exposed| exposed.contains(local))
+            }
+            TagValue::Load(_) => true,
+        }
+    }
+
+    /// The hint `may_wild` as an operand, appended to the arguments of the watched-tag
+    /// monitor's models (the tag-table monitor's take none).
+    fn push_wild_hint(&self, args: &mut Vec<Operand>, tag: &TagValue, span: Span) {
+        if self.pass.watched {
+            args.push(bool_operand(self.may_wild(tag), span));
         }
     }
 
@@ -5265,6 +5753,35 @@ fn reachable_avoiding(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> 
     seen
 }
 
+/// The blocks of the loop at `head` (its natural loop): `head` and the blocks that reach one of
+/// its back edges, the edges into `head` from blocks it dominates, without going through `head`.
+/// For a loop inside another one, `strongly_connected` also has the outer loop's blocks, which
+/// reach the inner head again through the outer loop's back edge; they are not in the inner loop,
+/// and their edges into the inner head enter it.
+fn natural_loop(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> HashSet<usize> {
+    let mut predecessors = vec![Vec::new(); blocks.len()];
+    for (bb, block) in blocks.iter().enumerate() {
+        for succ in block.terminator.successors() {
+            predecessors[succ].push(bb);
+        }
+    }
+    let cycle = strongly_connected(blocks, head);
+    let outside = reachable_avoiding(blocks, head);
+    let mut stack: Vec<usize> = predecessors[head]
+        .iter()
+        .copied()
+        .filter(|pred| cycle.contains(pred) && !outside.contains(pred))
+        .collect();
+    let mut seen: HashSet<usize> = HashSet::from([head]);
+    while let Some(bb) = stack.pop() {
+        if seen.insert(bb) {
+            stack.extend(predecessors[bb].iter().copied());
+        }
+    }
+    seen.retain(|bb| cycle.contains(bb));
+    seen
+}
+
 /// For each loop with a contract in `body`, by the instance of the function its latch calls to
 /// register the contract: the locals at or after `first_ghost` (the ones the checks added) that
 /// the loop writes. They are ghost state (the tags of pointers and the checks' temporaries), which
@@ -5277,8 +5794,10 @@ fn loop_ghost_locals(
 ) -> Vec<(Instance, Vec<Local>)> {
     let blocks = body.blocks();
     let mut result = vec![];
-    for (latch, block) in blocks.iter().enumerate() {
-        let TerminatorKind::Call { func, .. } = &block.terminator.kind else { continue };
+    for block in blocks.iter() {
+        let TerminatorKind::Call { func, target: Some(head), .. } = &block.terminator.kind else {
+            continue;
+        };
         let Some((def, args)) = fn_def(body, func) else { continue };
         if KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker()
             != Some(Symbol::intern("kani_register_loop_contract"))
@@ -5286,9 +5805,12 @@ fn loop_ghost_locals(
             continue;
         }
         let Ok(register_fn) = Instance::resolve(def, &args) else { continue };
-        // The loop: the blocks reachable from the block that registers the contract (the loop
-        // head, which every iteration runs) that also reach it back.
-        let in_loop = strongly_connected(blocks, latch);
+        // The loop: the natural loop of the head that the block registering the contract (the
+        // loop's latch) jumps to. With the blocks that reach the head back through an outer
+        // loop, an inner loop's write set would have the outer loop's ghost locals, and CBMC
+        // would havoc them at the inner head: the outer loop's roots (`common`), which its latch
+        // reads, among them.
+        let in_loop = natural_loop(blocks, *head);
         let mut written: Vec<Local> = in_loop
             .iter()
             .flat_map(|bb| {
@@ -5835,10 +6357,29 @@ pub fn goto_function_name(instance: Instance, aliasing_checks: bool) -> String {
     }
 }
 
+/// Whether `instance` is a function of the watched-tag monitor's mask code (the module `watched_m`
+/// of the aliasing model, `kani_aliasing_watched_monitor_m!`). The Verus proof covers every one of
+/// them (`library/kani_core/verus/watched_impl_m.rs`), including that none of their arithmetic
+/// overflows and no index is out of bounds, so the cost option `nocheck` drops Kani's checks of
+/// those operations there.
+pub fn is_watched_mask_model(instance: Instance) -> bool {
+    if !is_aliasing_model(instance) {
+        return false;
+    }
+    rustc_middle::ty::tls::with(|tcx| {
+        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+        tcx.def_path(def_id)
+            .data
+            .iter()
+            .any(|item| item.data.get_opt_name().is_some_and(|name| name.as_str() == "watched_m"))
+    })
+}
+
 /// Whether `instance` is a function of the aliasing model (its helpers and the monitor), which the
 /// checks do not instrument. The model is identified by its definition, never by a name an
-/// ordinary crate can also use: `instance` must be a function item defined directly in the module
-/// that `kani_core::kani_aliasing!` generates (`is_aliasing_model_module`). Everything else is
+/// ordinary crate can also use: `instance` must be a function item defined in the module that
+/// `kani_core::kani_aliasing!` generates (`is_aliasing_model_module`), directly or in a module
+/// nested in it (the watched-tag monitors of `kani_aliasing_watched!`). Everything else is
 /// instrumented: a user module that is also named `kani::aliasing` (it used to be skipped, a false
 /// VERIFIED), a shim, or another function whose generic arguments name the model's types.
 pub fn is_aliasing_model(instance: Instance) -> bool {
@@ -5850,8 +6391,20 @@ pub fn is_aliasing_model(instance: Instance) -> bool {
     // passes and codegen run inside rustc's global context, so `tls::with` has one.
     rustc_middle::ty::tls::with(|tcx| {
         let def_id = rustc_internal::internal(tcx, instance.def.def_id());
-        tcx.def_kind(def_id) == DefKind::Fn
-            && tcx.opt_parent(def_id).is_some_and(|module| is_aliasing_model_module(tcx, module))
+        if tcx.def_kind(def_id) != DefKind::Fn {
+            return false;
+        }
+        let mut parent = tcx.opt_parent(def_id);
+        while let Some(module) = parent {
+            if tcx.def_kind(module) != DefKind::Mod {
+                return false;
+            }
+            if is_aliasing_model_module(tcx, module) {
+                return true;
+            }
+            parent = tcx.opt_parent(module);
+        }
+        false
     })
 }
 
@@ -6263,4 +6816,73 @@ fn bool_operand(value: bool, span: Span) -> Operand {
 
 fn unit_place(body: &mut MutableBody, span: Span) -> Place {
     Place::from(body.new_local(Ty::new_tuple(&[]), span, Mutability::Not))
+}
+
+/// A pass over the whole codegen unit for the watched-tag monitor (cost option `noexp`). If no
+/// reachable function creates a pointer from an integer (the model `WatchedNoteExposed`, which
+/// the instrumentation calls at every such cast, is not reachable), no tag is ever
+/// `EXPOSED_TAG`: no access is a wildcard access, no wildcard tree exists, and the exposure slots
+/// only change what wildcard accesses read. The harness's initialization then gets no exposure
+/// slots (`k = 0`) and `WATCHED_OPT_TMUT` (`T` only at protected retags of mutable references: a
+/// shared reference's protector end is a read, which changes no other slot in a run without an
+/// earlier violation).
+#[derive(Debug, Clone)]
+pub struct WatchedUnitPass {
+    pub kani_functions: HashMap<KaniFunction, FnDef>,
+}
+
+impl crate::kani_middle::transform::GlobalPass for WatchedUnitPass {
+    fn is_enabled(&self, query_db: &QueryDb) -> bool {
+        query_db.args().ub_check.contains(&ExtraChecks::Aliasing)
+            && watched_monitor()
+            && cost_opt("noexp")
+    }
+
+    fn transform(
+        &mut self,
+        tcx: TyCtxt,
+        _call_graph: &crate::kani_middle::reachability::CallGraph,
+        starting_items: &[rustc_public::mir::mono::MonoItem],
+        instances: Vec<Instance>,
+        transformer: &mut crate::kani_middle::transform::BodyTransformation,
+    ) -> bool {
+        let Some(note) = self.kani_functions.get(&KaniModel::WatchedNoteExposed.into()) else {
+            return false;
+        };
+        if instances.iter().any(|instance| instance.def.def_id() == note.def_id()) {
+            return false;
+        }
+        let init = self.kani_functions[&KaniModel::WatchedInitialize.into()];
+        for item in starting_items {
+            let rustc_public::mir::mono::MonoItem::Fn(instance) = item else { continue };
+            let mut body = MutableBody::from(transformer.body(tcx, *instance));
+            let mut changed = false;
+            for bb in 0..body.blocks().len() {
+                let mut terminator = body.blocks()[bb].terminator.clone();
+                let TerminatorKind::Call { func, args, .. } = &mut terminator.kind else {
+                    continue;
+                };
+                let Ok(func_ty) = func.ty(body.locals()) else { continue };
+                let TyKind::RigidTy(RigidTy::FnDef(def, _)) = func_ty.kind() else { continue };
+                if def != init || args.len() != 2 {
+                    continue;
+                }
+                let span = terminator.source_info.span;
+                // `16 * version + k`: keep the version, no exposure slots.
+                let config = watched_config() & 0xF0;
+                let opts = watched_opts() | 2;
+                args[0] = body.new_uint_operand(config as u128, UintTy::U8, span);
+                args[1] = body.new_uint_operand(opts as u128, UintTy::U32, span);
+                body.replace_terminator(&SourceInstruction::Terminator { bb }, terminator);
+                changed = true;
+            }
+            if changed {
+                transformer.cache.insert(
+                    *instance,
+                    crate::kani_middle::transform::TransformationResult(body.into(), true),
+                );
+            }
+        }
+        false
+    }
 }

@@ -1,0 +1,963 @@
+// Copyright Kani Contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Runtime model of the aliasing checks with the watched-tag monitor, the monitor that
+//! `-Z aliasing-checks` runs (see `kani_aliasing_watched_monitor!`).
+//!
+//! The compiler calls these functions instead of their counterparts in `kani_aliasing!` unless
+//! `KANI_ALIASING_MONITOR=table` asks for the tag-table monitor (`select_monitor` in
+//! `kani_middle/transform/check_aliasing.rs`): the instrumentation is the same, but the tag a
+//! pointer carries, in its tag local and in shadow memory, is the watched-tag monitor's (the slots
+//! above it) instead of a tag number. The functions that only pass tags along (calls, shadow
+//! memory loads, specifications) are shared.
+//!
+//! Three versions of the monitor are compiled, each in its own module, and the harness chooses one
+//! when it starts (`watched_aliasing_initialize`, from the compiler's `watched_config`):
+//!
+//! - `watched_m` (the default, also `KANI_ALIASING_MONITOR=watched`): `k` exposure slots, at
+//!   most four (`KANI_ALIASING_EXPOSE_SLOTS`, default 3), the slots' fields as masks,
+//!   `kani_aliasing_watched_monitor_m!`;
+//! - `watched_k` (`KANI_ALIASING_MONITOR=watched-bool`): the same monitor with a boolean per slot
+//!   and field, `kani_aliasing_watched_monitor_k!`;
+//! - `watched_v1` (`KANI_ALIASING_MONITOR=watched-v1`): two exposure slots and the tag layout the
+//!   Verus proof covers (`kani_aliasing_watched_monitor!`, `verus/watched_*.rs`).
+//!
+//! The version is a constant of the run, so symbolic execution keeps only one of them. Only the
+//! mask monitor is compiled by default: the code of the others would be in every goto model, which
+//! costs CBMC about a second of start-up and 20 MB on a small program. A library built with
+//! `KANI_WATCHED_ALL=1` (`cfg(kani_watched_all)`) has the three; without it, asking for another
+//! version fails at the harness's start.
+//!
+//! The accesses, retags and deallocations get one more argument than the tag-table monitor's,
+//! `may_wild`: whether the tag may be `EXPOSED_TAG`, the tag of a pointer created from an
+//! integer, as far as the compiler can tell (`Instrumenter::may_wild`). The mask monitor tests the
+//! tag for it only then; the two others ignore the hint.
+//!
+//! The macro is expanded in the same module as `kani_aliasing!`, after it, and uses its items.
+
+#[macro_export]
+#[allow(clippy::crate_in_macro_def)]
+macro_rules! kani_aliasing_watched {
+    ($core:tt) => {
+        /// The watched-tag monitor that the Verus proof covers: two exposure slots.
+        // A Verus proof input: it writes ranges as comparisons, since `contains` is instrumented.
+        #[cfg(kani_watched_all)]
+        #[allow(clippy::manual_range_contains)]
+        pub mod watched_v1 {
+            kani_core::kani_aliasing_watched_monitor!();
+        }
+
+        /// The watched-tag monitor with `k` exposure slots.
+        // A Verus proof input: it writes ranges as comparisons, since `contains` is instrumented.
+        #[cfg(kani_watched_all)]
+        #[allow(clippy::manual_range_contains)]
+        pub mod watched_k {
+            kani_core::kani_aliasing_watched_monitor_k!();
+        }
+
+        /// The watched-tag monitor with `k` exposure slots, the slots' fields as masks.
+        // A Verus proof input: it writes ranges as comparisons, since `contains` is instrumented.
+        #[allow(clippy::manual_range_contains)]
+        pub mod watched_m {
+            kani_core::kani_aliasing_watched_monitor_m!();
+        }
+
+        /// `WATCHED_VERSION`: which monitor runs.
+        const WATCHED_VERSION_V1: u8 = 1;
+        const WATCHED_VERSION_M: u8 = 3;
+
+        /// The state of each monitor for the tracked byte; only the one `WATCHED_VERSION` names is
+        /// used. A snapshot (loops with a contract) holds the three.
+        pub struct WatchedStates {
+            #[cfg(kani_watched_all)]
+            pub v1: watched_v1::WatchedState,
+            #[cfg(kani_watched_all)]
+            pub k: watched_k::WatchedState,
+            pub m: watched_m::WatchedState,
+            /// `WATCHED_POISON` where the loop started (`WATCHED_OPT_POISON`).
+            pub poison: bool,
+            /// `WATCHED_V1_LOST` where the loop started.
+            #[cfg(kani_watched_all)]
+            pub v1_lost: bool,
+        }
+
+        // The monitors' states, one static each: symbolic execution handles a static of one
+        // monitor's state about twice as fast per step as one static holding the three.
+        // Contracts' `modifies` checks must let the instrumentation write them, and contract
+        // harnesses must not havoc them; the compiler finds them by this marker.
+        #[cfg(kani_watched_all)]
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_V1: watched_v1::WatchedState = watched_v1::watched_new();
+        #[cfg(kani_watched_all)]
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_K: watched_k::WatchedState = watched_k::watched_new();
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_M: watched_m::WatchedState = watched_m::watched_new();
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_VERSION: u8 = 0;
+        /// The cost options of the run (`KANI_ALIASING_COST_OPTS`, see `WATCHED_DEFAULT_COST_OPTS`
+        /// in the compiler), from the compiler, a constant of the run: symbolic execution keeps
+        /// only the code of the options that are on. They live in the wrappers, so the monitor's
+        /// functions, which the Verus proof covers, are unchanged.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_OPTS: u32 = 0;
+        /// `T` only at protected retags of mutable references and `Box`es (`tmut`; the compiler
+        /// turns it on only when no pointer is created from an integer, `WatchedUnitPass`).
+        const WATCHED_OPT_TMUT: u32 = 2;
+        /// A "cannot check" result makes the monitor answer `OK` to everything after it in the
+        /// run, instead of the instrumentation assuming that no access is undecided (`poison`).
+        const WATCHED_OPT_POISON: u32 = 8;
+        /// With `WATCHED_OPT_POISON`: whether this run had a "cannot check" result.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_POISON: bool = false;
+        /// Whether `watched_v1` lost a protected reference: one created from a pointer made from
+        /// an integer as the root of a wildcard tree past the last one the monitor has room for.
+        /// It gets the unknown tag, so no slot can watch it, and a write that its protector makes
+        /// undefined behavior would go unreported. `watched_m` and `watched_k` keep this flag in
+        /// their state (`lost`); `watched_v1`, whose code its Verus proof covers as it is, does
+        /// not, so the wrappers keep it for it: once it is set, the accesses, deallocations and
+        /// protector ends of that monitor answer `WATCHED_UNKNOWN`, as the other two do.
+        #[cfg(kani_watched_all)]
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_V1_LOST: bool = false;
+        macro_rules! wopts {
+            () => {
+                unsafe { *(&raw const WATCHED_OPTS) }
+            };
+        }
+
+
+        macro_rules! wversion {
+            () => {
+                unsafe { *(&raw const WATCHED_VERSION) }
+            };
+        }
+        #[cfg(kani_watched_all)]
+        macro_rules! wv1 {
+            () => {
+                unsafe { &mut *(&raw mut WATCHED_V1) }
+            };
+        }
+        #[cfg(kani_watched_all)]
+        macro_rules! wk {
+            () => {
+                unsafe { &mut *(&raw mut WATCHED_K) }
+            };
+        }
+        macro_rules! wm {
+            () => {
+                unsafe { &mut *(&raw mut WATCHED_M) }
+            };
+        }
+
+        /// `$body` with `$m` the module of the monitor that runs and `$s` its state.
+        #[cfg(kani_watched_all)]
+        macro_rules! wrun {
+            ($m:ident, $s:ident, $body:block) => {
+                if wversion!() == WATCHED_VERSION_V1 {
+                    #[allow(unused_imports)]
+                    use watched_v1 as $m;
+                    let $s = wv1!();
+                    $body
+                } else if wversion!() == WATCHED_VERSION_M {
+                    #[allow(unused_imports)]
+                    use watched_m as $m;
+                    let $s = wm!();
+                    $body
+                } else {
+                    #[allow(unused_imports)]
+                    use watched_k as $m;
+                    let $s = wk!();
+                    $body
+                }
+            };
+        }
+        #[cfg(not(kani_watched_all))]
+        macro_rules! wrun {
+            ($m:ident, $s:ident, $body:block) => {{
+                #[allow(unused_imports)]
+                use watched_m as $m;
+                let $s = wm!();
+                $body
+            }};
+        }
+        /// `$m` for the version that runs, in the loop functions, which name the snapshot's field.
+        #[cfg(kani_watched_all)]
+        macro_rules! wselect {
+            ($v1:expr, $k:expr, $mm:expr) => {
+                if wversion!() == WATCHED_VERSION_V1 {
+                    $v1
+                } else if wversion!() == WATCHED_VERSION_M {
+                    $mm
+                } else {
+                    $k
+                }
+            };
+        }
+        #[cfg(not(kani_watched_all))]
+        macro_rules! wselect {
+            ($v1:expr, $k:expr, $mm:expr) => {
+                $mm
+            };
+        }
+
+        /// Whether the tracked byte is in the `size` bytes at `offset` of `obj` and inside an
+        /// `UnsafeCell` of the referent: bit `i` of `cell_mask` is byte `i` of the referent.
+        macro_rules! win_cell {
+            ($m:ident, $s:ident, $obj:expr, $offset:expr, $size:expr, $cell_mask:expr) => {
+                $cell_mask != 0 && $m::watched_covers($s, $obj, $offset, $size) && {
+                    let index = $s.tracked_offset - $offset;
+                    index < 64 && ($cell_mask >> index) & 1 != 0
+                }
+            };
+        }
+
+        macro_rules! wcalls {
+            () => {
+                unsafe { &mut *(&raw mut CALL_STATE) }
+            };
+        }
+
+        macro_rules! wunknown_size {
+            () => {
+                super::unsupported(
+                    "Kani's aliasing checks do not support an access to, or a reference to, an \
+                     unsized place whose size they cannot compute (invalid metadata or an \
+                     `extern type`)",
+                )
+            };
+        }
+
+        /// The tags every version shares.
+        const WATCHED_UNKNOWN: u8 = u8::MAX;
+        const WATCHED_RESULT_OK: u8 = 0;
+
+        /// Choose the tracked byte and the monitor: `config` is `16 * version + k`, with
+        /// `version` 1 for `watched_v1`, 2 for `watched_k` and 3 for `watched_m`, with `k` exposure
+        /// slots.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedInitializeModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_initialize")]
+        fn watched_aliasing_initialize(config: u8, opts: u32) {
+            shadow_decl();
+            let obj = super::any_raw();
+            let offset = super::any_raw();
+            let version = config >> 4;
+            unsafe { *(&raw mut WATCHED_VERSION) = version };
+            #[cfg(not(kani_watched_all))]
+            if version != WATCHED_VERSION_M {
+                super::unsupported(
+                    "this Kani library has only the default watched-tag monitor: \
+                     KANI_ALIASING_MONITOR=watched-v1 and watched-bool need one built with \
+                     KANI_WATCHED_ALL=1",
+                );
+            }
+            wselect!(
+                watched_v1::watched_initialize(wv1!(), obj, offset),
+                watched_k::watched_initialize(wk!(), obj, offset, config & 15),
+                watched_m::watched_initialize(wm!(), obj, offset, config & 15)
+            );
+            // The cost options, constants of the run.
+            unsafe { *(&raw mut WATCHED_OPTS) = opts };
+            unsafe { *(&raw mut WATCHED_POISON) = false };
+            #[cfg(kani_watched_all)]
+            unsafe {
+                *(&raw mut WATCHED_V1_LOST) = false
+            };
+            wcalls!().call_callee = 0;
+            wcalls!().call_sig = 0;
+            wcalls!().ret_callee = 0;
+            wcalls!().ret_addr = 0;
+            wcalls!().ret_sig = 0;
+            wcalls!().generation = 0;
+            wcalls!().spec = 0;
+            wcalls!().tracked_exposed = 0;
+        }
+
+        /// Access `size` bytes at offset `offset` of object `obj` through `tag`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedAccessBytesModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_access_bytes")]
+        fn watched_aliasing_access_bytes(
+            tag: u8,
+            obj: usize,
+            offset: usize,
+            size: usize,
+            is_write: bool,
+            may_wild: bool,
+        ) -> u8 {
+            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
+            if wcalls!().spec != 0 {
+                return WATCHED_RESULT_OK;
+            }
+            let code = wrun!(m, s, {
+                if !m::watched_covers(s, obj, offset, size) {
+                    return WATCHED_RESULT_OK;
+                }
+                m::watched_access_hint(s, tag, is_write, may_wild)
+            });
+            #[cfg(kani_watched_all)]
+            let code = watched_v1_lost(code);
+            // `UNMODELED_TAG` (0xFD, never produced by this monitor, an unknown tag to it): the
+            // check of a shared reference whose `UnsafeCell` bytes are unknown, whose "cannot
+            // check" result does not stop the execution (`Action::UnmodeledRetag`), so it does not
+            // poison the run either.
+            if tag == 0xFD {
+                let poisoned = (wopts!() & WATCHED_OPT_POISON != 0)
+                    & unsafe { *(&raw const WATCHED_POISON) };
+                return if poisoned { WATCHED_RESULT_OK } else { code };
+            }
+            watched_poison(code)
+        }
+
+        /// `code`, or `WATCHED_UNKNOWN` if `watched_v1` runs and lost a protected reference
+        /// (`WATCHED_V1_LOST`).
+        #[cfg(kani_watched_all)]
+        fn watched_v1_lost(code: u8) -> u8 {
+            if (wversion!() == WATCHED_VERSION_V1) & unsafe { *(&raw const WATCHED_V1_LOST) } {
+                watched_v1::WATCHED_UNKNOWN
+            } else {
+                code
+            }
+        }
+
+        /// With `WATCHED_OPT_POISON`, the result the instrumentation sees: `OK` once the run had a
+        /// "cannot check" result (`ACCESS_UNKNOWN_TAG`, `_EXPOSED`, `_WILDCARD`, `_MANY_EXPOSED`),
+        /// and `code` otherwise. The instrumentation then asserts the "cannot check" results
+        /// without assuming them. The same checks fail as with the assumptions: in a run, the
+        /// first such result fails its check either way, and everything after it is cut off by
+        /// the assumption or answered `OK` here, so no later aliasing check of that run fails.
+        /// Checks that are not the aliasing checks' are reached by the same program paths: the
+        /// monitor never changes the program's values, and the run that tracks a byte no access
+        /// touches has no undecided result on any path.
+        fn watched_poison(code: u8) -> u8 {
+            if wopts!() & WATCHED_OPT_POISON == 0 {
+                return code;
+            }
+            let poisoned = unsafe { *(&raw const WATCHED_POISON) };
+            let out = if poisoned { WATCHED_RESULT_OK } else { code };
+            let unknown = (out == 5) | (out == 6) | (out == 7) | (out == 9);
+            unsafe { *(&raw mut WATCHED_POISON) = poisoned | unknown };
+            out
+        }
+
+        /// Access the `size_of::<T>()` bytes at `ptr` through `tag`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedAccessModel"]
+        fn watched_aliasing_access<T>(
+            enabled: bool,
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            may_wild: bool,
+        ) -> u8 {
+            if !enabled {
+                return WATCHED_RESULT_OK;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            watched_aliasing_access_bytes(tag, obj, offset, size_of::<T>(), is_write, may_wild)
+        }
+
+        /// Read the `size_of::<T>()` bytes at `ptr` through `tag`, except the bytes in
+        /// `cell_mask`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedReadOutsideCellsModel"]
+        fn watched_aliasing_read_outside_cells<T>(
+            enabled: bool,
+            tag: u8,
+            ptr: *const T,
+            cell_mask: u64,
+            may_wild: bool,
+        ) -> u8 {
+            if !enabled {
+                return WATCHED_RESULT_OK;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            let in_cell = wrun!(m, s, { win_cell!(m, s, obj, offset, size_of::<T>(), cell_mask) });
+            if in_cell {
+                return WATCHED_RESULT_OK;
+            }
+            watched_aliasing_access_bytes(tag, obj, offset, size_of::<T>(), false, may_wild)
+        }
+
+        /// Access the `size_of_val(ptr)` bytes at `ptr` through `tag`, for an unsized `T`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedAccessUnsizedModel"]
+        fn watched_aliasing_access_unsized<T: MetaSized>(
+            enabled: bool,
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            may_wild: bool,
+        ) -> u8 {
+            if !enabled {
+                return WATCHED_RESULT_OK;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if wcalls!().spec != 0 => return WATCHED_RESULT_OK,
+                None => wunknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            watched_aliasing_access_bytes(tag, obj, offset, size, is_write, may_wild)
+        }
+
+        /// Access `count` values of type `T` at `ptr` through `tag`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedAccessCountModel"]
+        fn watched_aliasing_access_count<T>(
+            tag: u8,
+            ptr: *const T,
+            count: usize,
+            is_write: bool,
+            may_wild: bool,
+        ) -> u8 {
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            let size = count.saturating_mul(size_of::<T>());
+            watched_aliasing_access_bytes(tag, obj, offset, size, is_write, may_wild)
+        }
+
+        /// Create a reference to `size` bytes at offset `offset` of object `obj` from a pointer
+        /// tagged `parent`, and return its tag. The slot the new tag fills, if any, is chosen
+        /// here.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedNewBorrowBytesModel"]
+        #[allow(clippy::too_many_arguments)]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_new_borrow_bytes")]
+        fn watched_aliasing_new_borrow_bytes(
+            parent: u8,
+            obj: usize,
+            offset: usize,
+            size: usize,
+            cell_mask: u64,
+            freeze: bool,
+            is_shared: bool,
+            is_protected: bool,
+            is_strong: bool,
+            may_wild: bool,
+        ) -> u8 {
+            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
+            if wcalls!().spec != 0 {
+                return WATCHED_UNKNOWN;
+            }
+            let opts = wopts!();
+            // `watched_v1` loses a protected reference that is not a `Cell` and would start a
+            // wildcard tree past the last one (see `WATCHED_V1_LOST`); tested before the retag,
+            // which may start the last tree.
+            #[cfg(kani_watched_all)]
+            if wversion!() == WATCHED_VERSION_V1 {
+                let s = wv1!();
+                let covers = watched_v1::watched_covers(s, obj, offset, size);
+                let in_cell = win_cell!(watched_v1, s, obj, offset, size, cell_mask);
+                let is_cell = is_shared & (if covers { in_cell } else { !freeze });
+                let tree_full = s.exposed_values
+                    & (parent == watched_v1::WATCHED_EXPOSED_TAG)
+                    & (s.tree_count >= watched_v1::WATCHED_MAX_TREES);
+                let lost = tree_full & is_protected & !is_cell;
+                let was = unsafe { *(&raw const WATCHED_V1_LOST) };
+                unsafe { *(&raw mut WATCHED_V1_LOST) = was | lost };
+            }
+            wrun!(m, s, {
+                let covers = m::watched_covers(s, obj, offset, size);
+                let cell = win_cell!(m, s, obj, offset, size, cell_mask);
+                let in_object = s.tracked_object_id == obj;
+                // `any_raw` is a hook, which the checks do not instrument.
+                let choice: u8 = super::any_raw();
+                // `tmut`: a shared reference never fills `T` (slot 1). Its protector end is a
+                // read, which changes no other slot in a run without an earlier violation when
+                // no pointer is created from an integer, so no instance needs it there.
+                let choice = if (opts & WATCHED_OPT_TMUT != 0) & is_shared & (choice == 1) {
+                    6
+                } else {
+                    choice
+                };
+                m::watched_new_borrow_hint(
+                    s,
+                    parent,
+                    in_object,
+                    covers,
+                    cell,
+                    freeze,
+                    is_shared,
+                    is_protected,
+                    is_strong,
+                    choice,
+                    may_wild,
+                )
+            })
+        }
+
+        /// `watched_aliasing_new_borrow_bytes` for a reference to the `size_of::<T>()` bytes at
+        /// `ptr`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedNewBorrowModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn watched_aliasing_new_borrow<T>(
+            enabled: bool,
+            parent: u8,
+            ptr: *const T,
+            cell_mask: u64,
+            freeze: bool,
+            is_shared: bool,
+            is_protected: bool,
+            is_strong: bool,
+            may_wild: bool,
+        ) -> u8 {
+            // The pointer is in an enum variant that is not the active one.
+            if !enabled {
+                return WATCHED_UNKNOWN;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            watched_aliasing_new_borrow_bytes(
+                parent,
+                obj,
+                offset,
+                size_of::<T>(),
+                cell_mask,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+                may_wild,
+            )
+        }
+
+        /// `watched_aliasing_new_borrow_bytes` for a reference to the `size_of_val(ptr)` bytes at
+        /// `ptr`, for an unsized `T`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedNewBorrowUnsizedModel"]
+        // The instrumentation passes each property of the new reference as its own argument.
+        #[allow(clippy::too_many_arguments)]
+        fn watched_aliasing_new_borrow_unsized<T: MetaSized>(
+            enabled: bool,
+            parent: u8,
+            ptr: *const T,
+            freeze: bool,
+            is_shared: bool,
+            is_protected: bool,
+            is_strong: bool,
+            may_wild: bool,
+        ) -> u8 {
+            if !enabled {
+                return WATCHED_UNKNOWN;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if wcalls!().spec != 0 => return WATCHED_UNKNOWN,
+                None => wunknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            watched_aliasing_new_borrow_bytes(
+                parent,
+                obj,
+                offset,
+                size,
+                0,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+                may_wild,
+            )
+        }
+
+        /// Deallocate `size` bytes at `ptr`, tagged `tag`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedDeallocModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_dealloc")]
+        fn watched_aliasing_dealloc(tag: u8, ptr: *const u8, size: usize, may_wild: bool) -> u8 {
+            if wcalls!().spec != 0 {
+                return WATCHED_RESULT_OK;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            let code = wrun!(m, s, {
+                if !m::watched_covers(s, obj, offset, size) {
+                    return WATCHED_RESULT_OK;
+                }
+                m::watched_dealloc_hint(s, tag, may_wild)
+            });
+            #[cfg(kani_watched_all)]
+            let code = watched_v1_lost(code);
+            watched_poison(code)
+        }
+
+        /// Record that the pointer `ptr`, tagged `tag`, was exposed. Only the exposures of
+        /// pointers into the tracked allocation count: Miri exposes a tag in the tree of its
+        /// allocation. A run whose slots cannot follow every exposed tag while another run's
+        /// can stops here (see `watched_expose`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedExposeModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_expose")]
+        fn watched_aliasing_expose(tag: u8, ptr: *const u8) {
+            if wcalls!().spec != 0 {
+                return;
+            }
+            let object = super::mem::pointer_object(ptr);
+            let go = wrun!(m, s, {
+                let tracked = object == s.tracked_object_id;
+                m::watched_expose(s, tag, tracked)
+            });
+            if !go {
+                super::assume(false);
+            }
+        }
+
+        /// A pointer created from an integer now exists.
+        #[kanitool::fn_marker = "WatchedNoteExposedModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_note_exposed")]
+        fn watched_aliasing_note_exposed() {
+            if wcalls!().spec != 0 {
+                return;
+            }
+            wrun!(m, s, { m::watched_note_exposed(s) })
+        }
+
+        /// The protector of the argument tagged `tag` ends, before the function returns.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedEndProtectorModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_end_protector")]
+        fn watched_aliasing_end_protector(tag: u8) -> u8 {
+            if wcalls!().spec != 0 {
+                return WATCHED_RESULT_OK;
+            }
+            let code = wrun!(m, s, { m::watched_end_protector(s, tag) });
+            #[cfg(kani_watched_all)]
+            let code = watched_v1_lost(code);
+            watched_poison(code)
+        }
+
+        /// Record `tag` as the tag of the pointer just stored at `slot`, if `enabled`: as
+        /// `aliasing_store_tag`, without the tag-table monitor's record of stored tags (the
+        /// watched-tag monitor drops no tag).
+        #[kanitool::fn_marker = "WatchedStoreTagModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_store_tag")]
+        fn watched_aliasing_store_tag(enabled: bool, slot: *const u8, tag: u8, _outlives: bool) {
+            if wcalls!().spec != 0 {
+                return;
+            }
+            if !enabled {
+                return;
+            }
+            let slot = slot as *const Word;
+            let epoch = epoch_of(slot);
+            if tag == WATCHED_UNKNOWN || epoch == SATURATED_EPOCH {
+                shadow_set(slot, FIELD_TAG_INV, u8::MAX);
+                return;
+            }
+            let stored = tag.wrapping_add(1);
+            shadow_set(slot, FIELD_TAG, stored);
+            shadow_set(slot, FIELD_TAG_INV, !stored);
+            shadow_set(slot, FIELD_EPOCH_AT, epoch);
+            shadow_set(slot, FIELD_EPOCH_AT_INV, !epoch);
+        }
+
+        /// The watched-tag monitor keeps no count of tags: the frame count is not used.
+        #[kanitool::fn_marker = "WatchedFrameEnterModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_frame_enter")]
+        fn watched_aliasing_frame_enter() -> u8 {
+            0
+        }
+
+        /// Record the tags of the pointers in the value `callee` returns, with the names of
+        /// `callee` that its callers use (see `aliasing_return`): the trait method it implements,
+        /// and its address and the key of its signature, for calls through function pointers. The
+        /// watched-tag monitor drops no tag: a tag that no pointer can reach is never accessed
+        /// through, and its protector ended with `watched_aliasing_end_protector`.
+        #[kanitool::fn_marker = "WatchedReturnModel"]
+        #[allow(clippy::too_many_arguments)]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_return")]
+        fn watched_aliasing_return(
+            callee: u64,
+            method: u64,
+            addr: u64,
+            sig: u64,
+            _frame_count: u8,
+            tag0: u8,
+            tag1: u8,
+            tag2: u8,
+            tag3: u8,
+            _fresh0: bool,
+            _fresh1: bool,
+            _fresh2: bool,
+            _fresh3: bool,
+        ) {
+            if wcalls!().spec != 0 {
+                return;
+            }
+            let c = wcalls!();
+            c.ret_callee = callee;
+            c.ret_method = method;
+            c.ret_addr = addr;
+            c.ret_sig = sig;
+            c.ret_tags = [tag0, tag1, tag2, tag3];
+        }
+
+        /// The watched-tag monitor drops no tag.
+        #[kanitool::fn_marker = "WatchedDropTagModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_drop_tag")]
+        fn watched_aliasing_drop_tag(_tag: u8) {}
+
+        // Loops with a contract. The instrumentation is the tag-table monitor's
+        // (`aliasing_loop_entry` and the functions after it): the blocks that enter the loop
+        // record the state in a snapshot; at the head, after CBMC havocked the loop's write set,
+        // the compiler's account of what the loop accesses (its roots) gives the slots that only
+        // see local accesses (`loop_common`), the slots that only see local writes
+        // (`loop_writers`), and the slots a write may be local to (`loop_actives`), as masks of
+        // slots in `CALL_STATE`; the state becomes any one that iterations can reach from the
+        // snapshot (`watched_loop_head`); and where each iteration ends, the check that the
+        // roots kept what the head assumed (`watched_loop_latch`) fails as undecided when they
+        // did not. The tags of the pointers the loop writes are unknown at the head, and the
+        // tags stored in memory are forgotten there (the compiler's `SetTags` and `ForgetAll`).
+
+        /// Record in `snapshot` the state where a loop with a contract starts.
+        #[kanitool::fn_marker = "WatchedLoopEntryModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_entry")]
+        fn watched_aliasing_loop_entry(snapshot: *mut WatchedStates) {
+            if wcalls!().spec != 0 {
+                return;
+            }
+            // SAFETY: the compiler passes a ghost local of the instrumented function.
+            let e = unsafe { &mut *snapshot };
+            wselect!(
+                e.v1 = watched_v1::watched_copy(wv1!()),
+                e.k = watched_k::watched_copy(wk!()),
+                e.m = watched_m::watched_copy(wm!())
+            );
+            e.poison = unsafe { *(&raw const WATCHED_POISON) };
+            #[cfg(kani_watched_all)]
+            {
+                e.v1_lost = unsafe { *(&raw const WATCHED_V1_LOST) };
+            }
+        }
+
+        /// Start computing the roots of a loop (see `aliasing_loop_roots`): `all` if the
+        /// compiler cannot tell them, so that no slot keeps its permission.
+        #[kanitool::fn_marker = "WatchedLoopRootsModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_roots")]
+        fn watched_aliasing_loop_roots(all: bool) {
+            let every = wrun!(m, _s, { m::WATCHED_ALL_SLOTS }) as u64;
+            wcalls!().loop_common = if all { 0 } else { every };
+            wcalls!().loop_writers = if all { 0 } else { every };
+            wcalls!().loop_actives = if all { every } else { 0 };
+        }
+
+        /// The loop accesses memory through descendants of the pointer tagged `tag`, which it
+        /// does not change, and may write through them if `is_write` (see
+        /// `aliasing_loop_root_tag`). Its accesses are local to the slots of its `below`, and
+        /// foreign to the others; a write through a descendant may be local to the descendants
+        /// of those slots. An access through the unknown tag stops the execution, and one through
+        /// a reference into another allocation never reaches the tracked byte, so they add
+        /// nothing; one through a pointer created from an integer, or a reference of a wildcard
+        /// tree, may be foreign to any slot.
+        #[kanitool::fn_marker = "WatchedLoopRootTagModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_root_tag")]
+        fn watched_aliasing_loop_root_tag(tag: u8, is_write: bool) {
+            let (below, every, actives) = wrun!(m, s, {
+                if tag == m::WATCHED_UNKNOWN_TAG || tag == m::WATCHED_OTHER_TAG {
+                    return;
+                }
+                let below = m::watched_loop_root_below(s, tag);
+                // A write through the root tag (direct accesses, and the statics a callee may
+                // access) may be local to any tag in the tag-table monitor, which this follows; so
+                // may one through a `Cell` of the root (`WATCHED_ROOT_CELL_TAG`), whose alias
+                // there is the root.
+                let actives = if tag == m::WATCHED_ROOT_TAG || tag == m::WATCHED_ROOT_CELL_TAG {
+                    m::WATCHED_ALL_SLOTS
+                } else {
+                    m::watched_holders(s, below)
+                };
+                (below, m::WATCHED_ALL_SLOTS, actives)
+            });
+            let c = wcalls!();
+            if below > every {
+                c.loop_common = 0;
+                c.loop_writers = 0;
+                c.loop_actives = every as u64;
+                return;
+            }
+            c.loop_common &= below as u64;
+            if is_write {
+                c.loop_writers &= below as u64;
+                c.loop_actives |= actives as u64;
+            }
+        }
+
+        /// The loop accesses the `size` bytes at `ptr` directly, through the root tag, and may
+        /// write them if `is_write` (see `aliasing_loop_root_object`): if they contain the
+        /// tracked byte, every slot sees a foreign access, and, for a write, may be written
+        /// locally in the tag-table monitor, which this follows.
+        #[kanitool::fn_marker = "WatchedLoopRootObjectModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_root_object")]
+        fn watched_aliasing_loop_root_object(ptr: *const u8, size: usize, is_write: bool) {
+            let obj = super::mem::pointer_object(ptr);
+            let offset = super::mem::pointer_offset(ptr);
+            let (covers, every) =
+                wrun!(m, s, { (m::watched_covers(s, obj, offset, size), m::WATCHED_ALL_SLOTS) });
+            if covers {
+                wcalls!().loop_common = 0;
+                if is_write {
+                    wcalls!().loop_writers = 0;
+                    wcalls!().loop_actives = every as u64;
+                }
+            }
+        }
+
+        /// Where an iteration of a loop with a contract starts, after CBMC havocked the loop's
+        /// write set: let the state be any state that some number of iterations can reach from
+        /// `snapshot`, the state where the loop started (`watched_loop_head`). Returns the roots
+        /// it used, which `watched_aliasing_loop_latch` checks where the iteration ends.
+        #[kanitool::fn_marker = "WatchedLoopHeadModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_head")]
+        fn watched_aliasing_loop_head(snapshot: *const WatchedStates) -> (u64, u64, u64) {
+            if wcalls!().spec != 0 {
+                return (0, 0, 0);
+            }
+            // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
+            // wrote.
+            let e = unsafe { &*snapshot };
+            let c = wcalls!();
+            let (common, writers, actives) = (c.loop_common, c.loop_writers, c.loop_actives);
+            let (v_valid, v_active, v_frozen, v_conflicted, v_initialized): (u8, u8, u8, u8, u8) = (
+                super::any_raw(),
+                super::any_raw(),
+                super::any_raw(),
+                super::any_raw(),
+                super::any_raw(),
+            );
+            let v_unknown_exposed = super::any_raw::<u8>() & 1 == 1;
+            let ok = wselect!(
+                watched_v1::watched_loop_head(
+                    wv1!(),
+                    &e.v1,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    v_valid,
+                    v_active,
+                    v_frozen,
+                    v_conflicted,
+                    v_initialized,
+                    v_unknown_exposed,
+                ),
+                watched_k::watched_loop_head(
+                    wk!(),
+                    &e.k,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    v_valid,
+                    v_active,
+                    v_frozen,
+                    v_conflicted,
+                    v_initialized,
+                    v_unknown_exposed,
+                ),
+                watched_m::watched_loop_head(
+                    wm!(),
+                    &e.m,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    v_valid,
+                    v_active,
+                    v_frozen,
+                    v_conflicted,
+                    v_initialized,
+                    v_unknown_exposed,
+                )
+            );
+            super::assume(ok);
+            // `WATCHED_OPT_POISON`: CBMC havocs the flag with the loop's write set; at the head it
+            // is what it was where the loop started. An iteration with a "cannot check" result
+            // ends at its latch (or leaves the loop) poisoned; without `poison` its execution
+            // would have stopped there, so no iteration reaching the head again had one.
+            unsafe { *(&raw mut WATCHED_POISON) = e.poison };
+            // `WATCHED_V1_LOST` too; an iteration that sets it fails its latch.
+            #[cfg(kani_watched_all)]
+            unsafe {
+                *(&raw mut WATCHED_V1_LOST) = e.v1_lost
+            };
+            (common, writers, actives)
+        }
+
+        /// The `usable` clause of a loop with a contract for the pointer tagged `tag`, which the
+        /// loop does not reassign and which code after the loop accesses (a write if
+        /// `is_write`): at the head (`check` false), assume that the access is allowed if it was
+        /// where the loop started (`snapshot`); where an iteration ends (`check` true), return
+        /// the result the access would have if it was allowed where the loop started and is not
+        /// anymore (`watched_loop_usable`).
+        #[kanitool::fn_marker = "WatchedLoopUsableModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_usable")]
+        fn watched_aliasing_loop_usable(
+            snapshot: *const WatchedStates,
+            tag: u8,
+            is_write: bool,
+            check: bool,
+        ) -> u8 {
+            if wcalls!().spec != 0 {
+                return WATCHED_RESULT_OK;
+            }
+            // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
+            // wrote.
+            let e = unsafe { &*snapshot };
+            let code = wselect!(
+                watched_v1::watched_loop_usable(wv1!(), &e.v1, tag, is_write),
+                watched_k::watched_loop_usable(wk!(), &e.k, tag, is_write),
+                watched_m::watched_loop_usable(wm!(), &e.m, tag, is_write)
+            );
+            if check {
+                // `WATCHED_OPT_POISON`: no result after a "cannot check" one.
+                if (wopts!() & WATCHED_OPT_POISON != 0) & unsafe { *(&raw const WATCHED_POISON) } {
+                    WATCHED_RESULT_OK
+                } else {
+                    code
+                }
+            } else {
+                super::assume(code == WATCHED_RESULT_OK);
+                WATCHED_RESULT_OK
+            }
+        }
+
+        /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
+        /// whether the slots kept what the head assumed of them, given the roots it used
+        /// (`watched_loop_latch`). The caller fails as undecided when they did not.
+        #[kanitool::fn_marker = "WatchedLoopLatchModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_latch")]
+        fn watched_aliasing_loop_latch(
+            snapshot: *const WatchedStates,
+            common: u64,
+            writers: u64,
+            actives: u64,
+        ) -> bool {
+            if wcalls!().spec != 0 {
+                return true;
+            }
+            // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
+            // wrote.
+            let e = unsafe { &*snapshot };
+            let ok = wselect!(
+                watched_v1::watched_loop_latch(wv1!(), &e.v1, common as u8, writers as u8, actives as u8)
+                    & (e.v1_lost | !unsafe { *(&raw const WATCHED_V1_LOST) }),
+                watched_k::watched_loop_latch(wk!(), &e.k, common as u8, writers as u8, actives as u8),
+                watched_m::watched_loop_latch(wm!(), &e.m, common as u8, writers as u8, actives as u8)
+            );
+            // `WATCHED_OPT_POISON`: a failed latch check is a "cannot check" result.
+            if wopts!() & WATCHED_OPT_POISON != 0 {
+                let poisoned = unsafe { *(&raw const WATCHED_POISON) };
+                unsafe { *(&raw mut WATCHED_POISON) = poisoned | !ok };
+                ok | poisoned
+            } else {
+                ok
+            }
+        }
+    };
+}

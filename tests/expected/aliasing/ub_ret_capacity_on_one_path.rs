@@ -1,13 +1,12 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! On one path `deep` reborrows its argument until all 64 tags are in use and returns the last
-//! reborrow; on the other it returns its caller's raw pointer. The paths meet at the return with
-//! 64 tags and with a few.
-//! The read through the returned pointer after its parent's write is UB on the path that
-//! returns the last tag. With 60 reborrows the chain itself runs out of tags: a reborrow gets the
-//! unknown tag and the access through it fails as unsupported (as in TB0), never passes.
-//! `ub_ret_capacity_exact_on_one_path` uses exactly the last tag.
+//! On one path `deep` reborrows its argument 60 times and returns the last reborrow; on the other
+//! it returns its caller's raw pointer. The read through the returned pointer after its parent's
+//! write is UB on the path that returns the last reborrow, and the checks report it. The
+//! tag-table fallback (`KANI_ALIASING_MONITOR=table`) runs out of its 64 tags inside the chain: a
+//! reborrow gets the unknown tag and the access through it fails as unsupported, never passes.
+//! `ub_ret_capacity_exact_on_one_path` uses exactly the table's last tag.
 
 macro_rules! chain {
     ($p:ident;) => {};

@@ -170,10 +170,14 @@ impl BodyTransformation {
                 check_type: CheckType::new_safety_check_assert_no_assume(queries),
                 unsupported_check_type: unsupported_check_type.clone(),
                 unknown_check_type: CheckType::new_safety_check_assert_assume(queries),
-                kani_functions: queries.kani_functions().clone(),
+                kani_functions: check_aliasing::select_monitor(
+                    queries.kani_functions().clone(),
+                    check_aliasing::watched_monitor(),
+                ),
                 loop_ghost_locals: vec![],
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
                 panic_only_cache: HashMap::new(),
+                watched: check_aliasing::watched_monitor(),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
@@ -351,6 +355,10 @@ impl GlobalPasses {
                 CheckType::new_unsupported_check_assert_assume_false(queries),
                 queries,
             ),
+        );
+        global_passes.add_global_pass(
+            queries,
+            check_aliasing::WatchedUnitPass { kani_functions: queries.kani_functions().clone() },
         );
         global_passes.add_global_pass(queries, DumpMirPass::new(tcx));
         global_passes

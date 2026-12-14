@@ -4,8 +4,10 @@
 //! Control (Miri accepts): four exposures through `Cell::as_ptr`, each of which exposes a new
 //! `Cell` tag (the retags of `as_ptr`'s and `UnsafeCell::get`'s `&self`), then a write through a
 //! pointer created from the last address. With exposed `Cell`s as tags of their own, the
-//! watched-tag monitor needs an exposure slot per exposed `Cell`: with its default three, the
-//! fourth makes the write undecided; the tag table follows them all.
+//! watched-tag monitor would need an exposure slot per exposed `Cell`, and with its default three
+//! the fourth would make the write undecided. It records each exposure on what the `Cell` was
+//! reborrowed from instead, here the root, since no wildcard tree was created after it (the age
+//! rule for exposed `Cell`s), and verifies the harness. The tag-table fallback follows them all.
 
 use std::cell::Cell;
 

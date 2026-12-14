@@ -67,16 +67,18 @@ impl GotocCtx<'_, '_> {
             .filter_map(|item| {
                 let MonoItem::Static(static_item) = item else { return None };
                 let marker = crate::kani_middle::attributes::fn_marker(*static_item)?;
-                matches!(marker.as_str(), "KaniAliasingState" | "KaniAliasingCallState").then(
-                    || {
-                        let loc = self.codegen_span_stable(static_item.span());
-                        format!(
-                            "{}:{}",
-                            loc.filename().expect("static should have a file name"),
-                            crate::kani_middle::strip_local_crate_prefix(static_item.name()),
-                        )
-                    },
+                matches!(
+                    marker.as_str(),
+                    "KaniAliasingState" | "KaniAliasingCallState" | "KaniAliasingWatchedState"
                 )
+                .then(|| {
+                    let loc = self.codegen_span_stable(static_item.span());
+                    format!(
+                        "{}:{}",
+                        loc.filename().expect("static should have a file name"),
+                        crate::kani_middle::strip_local_crate_prefix(static_item.name()),
+                    )
+                })
             })
             .collect()
     }
@@ -191,6 +193,7 @@ impl GotocCtx<'_, '_> {
                                 | "KaniUntypedWriteState"
                                 | "KaniAliasingState"
                                 | "KaniAliasingCallState"
+                                | "KaniAliasingWatchedState"
                         )
                     )
                 })

@@ -34,6 +34,17 @@ These checks are on by default but can be individually disabled with `--no-XXX-c
 - **Uninitialized memory** (`-Z uninit-checks`): Checks that memory is
   initialized before being read through pointers. This is an unstable feature
   that may change.
+- **Pointer aliasing violations** (`-Z aliasing-checks`): Checks memory accesses
+  against Rust's aliasing rules as Tree Borrows defines them, the aliasing model
+  that Miri implements (`-Zmiri-tree-borrows`). This covers reads, writes and
+  deallocations through references, `Box`es and raw pointers, the creation of
+  references, the protection of references passed to a function, and accesses
+  through pointers created from integers. Programs that only Stacked Borrows
+  rejects pass. Like `-Z uninit-checks`, this tracks one byte chosen
+  nondeterministically per harness. Where the checks cannot decide an access,
+  they report an inconclusive failure ("cannot check"), never a success. See
+  [Aliasing Checks](./reference/experimental/aliasing-checks.md). This is an
+  unstable feature that may change.
 
 ## What Kani Does NOT Check
 
@@ -41,12 +52,15 @@ The following classes of undefined behavior are **not detected** by Kani:
 
 - **Data races**: Kani verifies sequential code only. Concurrent programs are
   not supported.
-- **Pointer aliasing violations** (Stacked Borrows / Tree Borrows): Kani does
-  not track reference lifetimes or enforce Rust's aliasing rules. If aliasing
-  violations cause a memory safety or assertion failure, Kani will detect the
-  symptom but not the root cause.
-- **Mutation of immutable data**: Same as aliasing — detected only if it causes
-  an observable failure.
+- **Pointer aliasing violations** (Stacked Borrows / Tree Borrows): By default,
+  Kani does not track reference lifetimes or enforce Rust's aliasing rules. If
+  aliasing violations cause a memory safety or assertion failure, Kani will
+  detect the symptom but not the root cause. The unstable `-Z aliasing-checks`
+  flag detects them under Tree Borrows (see above).
+- **Mutation of immutable data**: As with aliasing, detected only if it causes
+  an observable failure, unless `-Z aliasing-checks` is enabled: it reports a
+  write through a pointer derived from a shared reference, outside an
+  `UnsafeCell`.
 - **Incorrect use of inline assembly**: Kani does not support inline assembly.
   Global assembly (`global_asm!`) is ignored with a warning.
 - **ABI violations**: Kani relies on `rustc` for ABI checking.

@@ -6,6 +6,8 @@
 //! tag without failing: only accesses through them could be affected, and there are none. (A
 //! reborrow of a reference created at capacity reads through the unknown tag, and fails as
 //! unsupported, so the references here are direct borrows of locals.)
+//! The capacity is the tag-table fallback's (`KANI_ALIASING_MONITOR=table`); the watched-tag
+//! monitor has no bound on the number of tags and verifies the harness too.
 use std::cell::Cell;
 
 #[inline(never)]

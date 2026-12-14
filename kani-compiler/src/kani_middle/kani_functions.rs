@@ -129,6 +129,54 @@ pub enum KaniModel {
     AliasingSpec,
     #[strum(serialize = "AliasingStoreTagModel")]
     AliasingStoreTag,
+    #[strum(serialize = "WatchedAccessModel")]
+    WatchedAccess,
+    #[strum(serialize = "WatchedAccessBytesModel")]
+    WatchedAccessBytes,
+    #[strum(serialize = "WatchedAccessCountModel")]
+    WatchedAccessCount,
+    #[strum(serialize = "WatchedAccessUnsizedModel")]
+    WatchedAccessUnsized,
+    #[strum(serialize = "WatchedDeallocModel")]
+    WatchedDealloc,
+    #[strum(serialize = "WatchedDropTagModel")]
+    WatchedDropTag,
+    #[strum(serialize = "WatchedEndProtectorModel")]
+    WatchedEndProtector,
+    #[strum(serialize = "WatchedExposeModel")]
+    WatchedExpose,
+    #[strum(serialize = "WatchedFrameEnterModel")]
+    WatchedFrameEnter,
+    #[strum(serialize = "WatchedInitializeModel")]
+    WatchedInitialize,
+    #[strum(serialize = "WatchedLoopEntryModel")]
+    WatchedLoopEntry,
+    #[strum(serialize = "WatchedLoopHeadModel")]
+    WatchedLoopHead,
+    #[strum(serialize = "WatchedLoopLatchModel")]
+    WatchedLoopLatch,
+    #[strum(serialize = "WatchedLoopRootObjectModel")]
+    WatchedLoopRootObject,
+    #[strum(serialize = "WatchedLoopRootTagModel")]
+    WatchedLoopRootTag,
+    #[strum(serialize = "WatchedLoopRootsModel")]
+    WatchedLoopRoots,
+    #[strum(serialize = "WatchedLoopUsableModel")]
+    WatchedLoopUsable,
+    #[strum(serialize = "WatchedNewBorrowModel")]
+    WatchedNewBorrow,
+    #[strum(serialize = "WatchedNewBorrowBytesModel")]
+    WatchedNewBorrowBytes,
+    #[strum(serialize = "WatchedNewBorrowUnsizedModel")]
+    WatchedNewBorrowUnsized,
+    #[strum(serialize = "WatchedNoteExposedModel")]
+    WatchedNoteExposed,
+    #[strum(serialize = "WatchedReadOutsideCellsModel")]
+    WatchedReadOutsideCells,
+    #[strum(serialize = "WatchedReturnModel")]
+    WatchedReturn,
+    #[strum(serialize = "WatchedStoreTagModel")]
+    WatchedStoreTag,
     #[strum(serialize = "AlignOfDynObjectModel")]
     AlignOfDynObject,
     #[strum(serialize = "NondetFn0Model")]

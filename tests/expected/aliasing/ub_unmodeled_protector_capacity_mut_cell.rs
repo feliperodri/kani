@@ -1,17 +1,19 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! With 64 tags alive, the function-entry retag of a `&mut Cell<u8>` argument gets the unknown
-//! tag. Tree Borrows protects a mutable reference inside its cells too (protected `&mut` to an
+//! Tree Borrows protects a `&mut Cell<u8>` argument inside its cells too (a protected `&mut` to an
 //! `UnsafeCell` is Reserved without interior mutability), so the write through the pointer it
-//! comes from is undefined behavior even though the argument is never used: its retag must fail
-//! as unsupported rather than lose the protector. (Only shared references are exempt inside
-//! cells; see `ok_capacity_unprotected`.)
+//! comes from is undefined behavior even though the argument is never used. With 58 borrows of `y`
+//! alive when the function starts, the checks track the protector and report the write. (Only
+//! shared references are exempt inside cells; see `ok_capacity_unprotected`.)
 //!
-//! The count is exact: with 58 borrows of `y`, the caller's reborrow of `r` for the call takes
-//! the 64th tag and the callee's protected retag is the first one past capacity. With 57 borrows
-//! the protector is tracked and the write is reported as undefined behavior; with 59, the reborrow
-//! at the call gets the unknown tag and the entry retag's read fails as unsupported first.
+//! With the tag-table fallback (`KANI_ALIASING_MONITOR=table`), which has 64 tags, the
+//! function-entry retag gets the unknown tag, and the retag must fail as unsupported rather than
+//! lose the protector. The count is exact for it: with 58 borrows of `y`, the caller's reborrow
+//! of `r` for the call takes the 64th tag and the callee's protected retag is the first one past
+//! capacity. With 57 borrows the table tracks the protector and reports the write; with 59, the
+//! reborrow at the call gets the unknown tag and the entry retag's read fails as unsupported
+//! first.
 use std::cell::Cell;
 
 #[inline(never)]

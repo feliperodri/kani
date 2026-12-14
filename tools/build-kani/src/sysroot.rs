@@ -156,6 +156,11 @@ fn build_kani_lib(
         "embed-metadata=yes",
     ];
     rustc_args.extend_from_slice(extra_rustc_args);
+    // The aliasing checks' watched-tag monitor: with `KANI_WATCHED_ALL=1`, the library has its
+    // three versions (`kani_aliasing_watched!`), to compare them; otherwise only the default one.
+    if std::env::var("KANI_WATCHED_ALL").is_ok_and(|value| value == "1") {
+        rustc_args.push("--cfg=kani_watched_all");
+    }
     let mut cmd = Command::new("cargo")
         .env("CARGO_ENCODED_RUSTFLAGS", rustc_args.join("\x1f"))
         .env("RUSTC", compiler_path)

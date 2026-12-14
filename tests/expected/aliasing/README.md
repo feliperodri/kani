@@ -14,8 +14,21 @@ name says what Miri reports (the directories hold tests with several files, name
   `ub_`, `sb_only_` and `unsupported_` say what Miri reports as above; for the others the test's
   comment says.
 - `unsupported_*`: no undefined behavior under either model, but beyond what the checks can
-  model (for example more live tags than they have). They fail as unsupported and must never
-  verify.
+  model (for example more exposed pointers than they have exposure slots). They fail as
+  unsupported and must never verify.
+
+One test does not match its name under Stacked Borrows: `ok_black_box_intrinsic_no_copy` is
+undefined behavior under Stacked Borrows only, so by the names above it is an `sb_only_` test.
+Its `black_box` call retags `r` as a unique reborrow, which pops `raw`, and `raw` writes afterwards.
+Tree Borrows accepts it, and Kani verifies it.
+
+The expected results are those of the watched-tag monitor, the monitor `-Z aliasing-checks`
+runs: it follows the tracked byte's tags in slots (the watched tag, a protected tag and `k`
+exposure slots, three by default, `KANI_ALIASING_EXPOSE_SLOTS`), with no bound on the number of
+tags. With the tag-table monitor, kept for comparison runs (`KANI_ALIASING_MONITOR=table`), the
+tests that need more than its 64 tags fail as unsupported: `ok_ret_capacity_on_one_path`,
+`ub_ret_capacity_on_one_path`, `ub_unmodeled_protector_capacity`,
+`ub_unmodeled_protector_capacity_mut_cell` and `ok_unpin_reborrow_loop_capacity`.
 
 Where Kani cannot follow a pointer's provenance, the `.expected` file records the inconclusive
 "Kani's aliasing checks do not know which reference this pointer was derived from" failure.

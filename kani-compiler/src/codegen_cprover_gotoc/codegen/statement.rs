@@ -580,8 +580,27 @@ impl GotocCtx<'_, '_> {
                     }
                 };
 
-                let (msg_str, reach_stmt) =
-                    self.codegen_reachability_check(msg.to_owned(), term.source_info.span);
+                // A check inside the aliasing checks' model (an overflow or bounds check of the
+                // monitor's own code) gets no reachability assertion with the cost option
+                // `noreach`: its reachability is never reported to the user, and on a symbolic
+                // path each such assertion costs the solver a conjunction of every assumption
+                // before it.
+                let current = self.current_fn().instance_stable();
+                // With the cost option `nocheck`, a check of the watched-tag monitor's mask code
+                // is dropped altogether, assertion and assumption: the Verus proof shows that
+                // none of them fails (`is_watched_mask_model`).
+                if crate::kani_middle::transform::check_aliasing::cost_opt("nocheck")
+                    && crate::kani_middle::transform::check_aliasing::is_watched_mask_model(current)
+                {
+                    return Stmt::goto(bb_label(*target), loc);
+                }
+                let skip_reach = crate::kani_middle::transform::check_aliasing::cost_opt("noreach")
+                    && crate::kani_middle::transform::check_aliasing::is_aliasing_model(current);
+                let (msg_str, reach_stmt) = if skip_reach {
+                    (msg.to_owned(), Stmt::skip(loc))
+                } else {
+                    self.codegen_reachability_check(msg.to_owned(), term.source_info.span)
+                };
 
                 Stmt::block(
                     vec![

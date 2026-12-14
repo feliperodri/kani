@@ -20,6 +20,10 @@
 
 mod aliasing;
 mod aliasing_monitor;
+mod aliasing_watched;
+mod aliasing_watched_monitor;
+mod aliasing_watched_monitor_k;
+mod aliasing_watched_monitor_m;
 mod arbitrary;
 mod bounded_arbitrary;
 mod float;
@@ -75,6 +79,7 @@ macro_rules! kani_lib {
             #[allow(clippy::assign_op_pattern)]
             mod aliasing {
                 kani_core::kani_aliasing!(core);
+                kani_core::kani_aliasing_watched!(core);
             }
         }
     };
@@ -162,6 +167,7 @@ macro_rules! kani_lib {
             //! Runtime model of the aliasing checks (`-Z aliasing-checks`). See the documentation
             //! of `kani_core::kani_aliasing`.
             kani_core::kani_aliasing!(std);
+            kani_core::kani_aliasing_watched!(std);
         }
     };
 }

@@ -67,8 +67,8 @@
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum UnstableFeature {
-    /// Automatically check accesses against a model of Rust's aliasing rules (the rules that
-    /// Stacked Borrows and Tree Borrows share).
+    /// Automatically check accesses against Tree Borrows, the model of Rust's aliasing rules that
+    /// Miri runs with `-Zmiri-tree-borrows`.
     AliasingChecks,
     /// Enable Kani's unstable async library.
     AsyncLib,

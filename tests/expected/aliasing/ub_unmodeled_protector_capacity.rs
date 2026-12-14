@@ -1,16 +1,17 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! With 64 tags alive, the function-entry retag of a reference argument gets the unknown tag.
-//! The argument is protected while the function runs, so the write through the pointer it comes
-//! from is undefined behavior even though the argument is never used: its retag must fail as
-//! unsupported rather than lose the protector.
+//! A reference argument is protected while the function runs, so the write through the pointer it
+//! comes from is undefined behavior even though the argument is never used. With 59 borrows of `y`
+//! alive when the function starts, the checks track the protector and report the write.
 //!
-//! The count is exact: with 59 borrows of `y`, the caller's reborrow of `r` for the call takes
-//! the 64th tag and the callee's protected retag is the first one past capacity. With 58 borrows
-//! the protector is tracked and the write is reported as undefined behavior; with 60, the reborrow
-//! at the call gets the unknown tag and the entry retag's read fails as unsupported first. Either
-//! way this test fails rather than passes.
+//! With the tag-table fallback (`KANI_ALIASING_MONITOR=table`), which has 64 tags, the
+//! function-entry retag gets the unknown tag, and the retag must fail as unsupported rather than
+//! lose the protector. The count is exact for it: with 59 borrows of `y`, the caller's reborrow
+//! of `r` for the call takes the 64th tag and the callee's protected retag is the first one past
+//! capacity. With 58 borrows the table tracks the protector and reports the write; with 60, the
+//! reborrow at the call gets the unknown tag and the entry retag's read fails as unsupported
+//! first. Either way the test fails rather than passes.
 
 #[inline(never)]
 fn f(_r: &u8, p: *mut u8) {

@@ -1,13 +1,14 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! On one path `deep` reborrows its argument until all 64 tags are in use (29 steps of two tags,
-//! as in `ub_ret_capacity_exact_on_one_path`) and returns the last reborrow; on the other it
-//! returns its caller's raw pointer. The paths meet at the return with 64 tags and with a few.
-//! After the return and a read through the returned pointer, the path that kept the 64th tag has
-//! no free tag: the reference created then gets the unknown tag, and the write through it fails
-//! as unsupported. Miri accepts the program on both paths (the read comes before the write that
-//! would disable the returned pointer).
+//! On one path `deep` reborrows its argument 29 times (two tags each, as in
+//! `ub_ret_capacity_exact_on_one_path`) and returns the last reborrow; on the other it returns its
+//! caller's raw pointer. After the return, a read through the returned pointer, then a write
+//! through a new reference from the caller's pointer. Miri accepts the program on both paths (the
+//! read comes before the write that would disable the returned pointer), and the checks verify
+//! it. The tag-table fallback (`KANI_ALIASING_MONITOR=table`) has 64 tags, all in use on the path
+//! that kept the 64th: the new reference gets the unknown tag there, and the write through it
+//! fails as unsupported.
 
 macro_rules! chain {
     ($p:ident;) => {};

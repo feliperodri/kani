@@ -21,6 +21,225 @@ verus library/kani_core/verus/aliasing_monitor.rs
 Expected: `verification results:: 198 verified, 0 errors`. Nothing in the proof is assumed, admitted or
 `external_body`.
 
+## The watched-tag monitor
+
+`watched_monitor.rs` is a second crate. It includes `aliasing_monitor.rs` as a module, unchanged,
+and proves that the watched-tag monitor (one byte, one tag `w`, one protected tag `t`, two bits
+per pointer, `w` and `t` chosen lazily behind latches) rejects a run exactly when the tree
+semantics of `AbsState` does:
+
+- `theorem_no_false_alarm`: for every choice of `w` and `t`, if the tree accepts a run, the
+  watched monitor reports no undefined behavior;
+- `theorem_complete`: if the watched monitor accepts a run for every choice, the tree accepts it;
+- `theorem_exact`, `theorem_same_event`: when no pointer is exposed, both reject at the same
+  event with the same verdict. With exposure, the watched monitor fails closed on accesses
+  through pointers created from integers.
+
+Its Part 8 shows that the results `kani_aliasing_monitor!` decides are those of that semantics.
+
+```
+verus library/kani_core/verus/watched_monitor.rs --verify-root   # 100 verified, 0 errors
+```
+
+Nothing in it is assumed, admitted or `external_body`.
+
+### The Rust watched-tag monitor
+
+`watched_impl.rs` and `watched_compose.rs` prove that the Rust watched-tag monitor
+(`kani_aliasing_watched_monitor!` in `../src/aliasing_watched_monitor.rs`) implements this
+monitor. They rely on the `verus_spec` attributes and `proof!` blocks of that file, behind
+`verus_keep_ghost` like the tree monitor's.
+
+- Part A (`watched_impl.rs`): every transition function computes a spec function.
+- Part B (`watched_compose.rs`): a slot's fields encode a tree node, and `watched_slot_check`,
+  `watched_slot_step`, `watched_slot_fill` and `watched_slot_unprotect` are Miri's transitions
+  of that node.
+- Part C (`watched_compose.rs`), in runs without pointers created from integers (pointers may
+  be exposed):
+  - `theorem_code_follows`: on every prefix the tree accepts, the code reported `OK` at every
+    event; its view of the slots `W` and `T` is the watched monitor that watches `W`'s tag as
+    `w` and `T`'s as `t` (with the code's choices), its view of `T` and `W` the monitor that
+    watches them the other way round; at the next event the code reports what the first
+    monitor reports.
+  - `theorem_code_no_false_alarm` and `theorem_code_same_event`: if the tree accepts a prefix,
+    the code reports `OK` on it, whatever its choices; at the next event, the code reports
+    undefined behavior only if the tree does, and unsupported only if the tree does.
+  - `theorem_instr`: the same, for the calls an instrumentation makes, under the
+    instrumentation's assumptions A1 to A4 as preconditions (`a1_retag`, `a2_end`, `a3_tags`,
+    `a4_expose`).
+  - `theorem_exact_noint` (spec level): in such runs the watched monitor of Part 2 accepts every
+    run the tree accepts, for every choice, even with exposed pointers.
+
+### Pointers created from integers
+
+`watched_wild.rs` (Part D) proves facts of the tree semantics that the watched-tag monitor's
+handling of wildcard accesses relies on, for any number of exposure slots:
+
+- `lemma_ti_run`, `lemma_root_run`: the invariants hold on every accepted run, wildcard accesses
+  included; the root stays Active and above the allocation's tree.
+- `theorem_facts`: in the allocation's tree, no tag unrelated to a protected initialized tag is
+  Active, and no tag unrelated to a protected Active tag is initialized unless Disabled or an
+  interior-mutable Reserved.
+- `theorem_skipped_end`: so a skipped protector end changes an unrelated tag of that tree only
+  by disabling it while not initialized, or by making a protected Reserved conflicted.
+- `a5_frames`, `lemma_a5_unprotected`: the instrumentation's frame discipline, and its
+  consequence.
+- `theorem_wild_slots`: for any set of watched tags holding every exposed tag but the root, the
+  wildcard decision computed from them is the tree's on them.
+- `theorem_tw`: watching `t = w` rejects as undefined behavior what watching no `t` does.
+
+That the code's slots compute that decision is `watched_kwild.rs` (below, theorems 14 and 15).
+
+### The monitor with `k` exposure slots and its mask code (Kani's default)
+
+- `watched_kspec.rs`: the monitor with `k` exposure slots (six slots `W`, `T`, `E1` .. `E4`, and
+  the code tags: the mask of the slots above for a tag no slot holds, `0x40 | anc` for a slot's
+  own reference, `0x80 | anc` for a `Cell` below one and `0x80` for a `Cell` below the root,
+  `0xC0 + i` for wildcard tree `i`) as spec functions on one state, `KState`, whose slots have
+  Part A's type `WatchedSlot`, so Part B's slot lemmas apply to each.
+- `watched_kcompose.rs` (Part C for `KState`): `theorem_kcode_follows`,
+  `theorem_kcode_no_false_alarm`, `theorem_kcode_same_event`, theorems 5 to 7 for any `k`.
+- `watched_impl_m.rs` (Part A for the mask code, `kani_aliasing_watched_monitor_m!`): every
+  function computes a transcription spec function; each transcription is the `KState` function
+  on the view that reads bit `j` of every mask as slot `j`; a run of the mask code's entry
+  points (with any hints) is a run of the `KState` monitor on the view. So
+  `theorem_mcode_follows`, `theorem_mcode_no_false_alarm` and `theorem_mcode_same_event` hold
+  for the code Kani runs. It needs the `verus_spec` attributes in
+  `../src/aliasing_watched_monitor_m.rs` and `_k.rs`.
+- `watched_kloop.rs`: the per-slot steps of the loop-contract argument (the snapshot is a head
+  state; a slot the latch accepts is a head slot; a failing `usable` check stays failing), and
+  `theorem_khead_cover` (theorem 21, code level): if the latch check passes (with the `lost`
+  condition), the state where an iteration ends has a head state that passes the head's check
+  and stands for it.
+- `watched_kloopr.rs`: `theorem_kloop_cover` (theorem 21 along runs): in any run, at every end
+  of an iteration whose latch check passes, on a prefix the tree accepts, the head covers the
+  state; the slots filled at entry move forward by the code's steps alone (`lemma_kfw_run`).
+- `watched_kcontract.rs`: one event of a loop's contract run against the unrolled run, without
+  exposure slots (`k = 0`) and without pointers created from integers. The contract run's code
+  runs from the head state, with the tags earlier iterations created unknown and any pointer
+  possibly reset to the unknown tag (`cstep`); `lemma_csim_step`: if the contract run reports
+  `OK` at an event, so does the unrolled run, and the relation `crel` (the same known tags, the
+  same slots up to `ksim`, a slot holding a tag the contract run does not know free in it and
+  unprotected or not initialized in the unrolled run) holds after the event.
+- `watched_kcontractr.rs`: the same along runs: `lemma_cseg` (a segment), `lemma_chead` (the
+  head, from theorem 21 along runs), `lemma_clatch` (the latch check), `lemma_crun_exists`, and
+  `theorem_kcontract` (theorem 22): some instance reports the tree's violation (theorem 20) and
+  Kani's contract check catches it: before the loop; or every contract run from the head of its
+  iteration reports at it or before it; or the contract run of the iteration whose latch check
+  fails first reports in it or fails that check.
+- `watched_kcontract6.rs`: one event of a contract run with exposure slots (`k >= 1`): the
+  relation `crel6` is `crel` but for the exposure slots, which are filled alike, and when filled
+  hold the same tag, known to the contract run, with the same ancestors and exposure (their
+  permission bits may differ: without pointers created from integers no verdict reads them);
+  `lemma_csim_step6`; an exposure the contract run makes through the unknown tag, against no
+  event of the unrolled run, keeps the relation (`lemma_csim_mixed6`).
+- `watched_kvirt.rs`: the virtual run `cvirt`: the run with some exposures replaced by no event
+  (the protector end of a tag that does not exist); its tree is the run's but for exposure flags
+  (`tsim`, `lemma_tsim_run`).
+- `watched_kwt.rs`: two instances whose choices agree on `W` and `T`, one on the run and one on a
+  virtual run, have the same `W`, `T` and `any_write` and the same verdicts (`lemma_cwt_run`).
+- `watched_kcontract6r.rs`: `theorem_kcontract6` (theorem 23, any `k`). For each iteration and
+  resets, the virtual run keeps the exposures before the loop and those the iteration's contract
+  run can see (of tags it knows, through pointers it did not reset); theorem 19's instance on
+  it, with the `W` and `T` targets of the `k = 0` instance, has the exposure slots the contract
+  check needs, keeps them unchanged from the entry to the head (`lemma_cv_still`), and reports
+  where the `k = 0` instance does. The head takes `W` and `T` from that instance and the exposure
+  slots from the snapshot (`chead6`, `lemma_chead6`); the contract run is built step by step
+  (`crun_st`) and stays related while it reports `OK` (`lemma_cseg6_step`). The check has the
+  loop's `usable` clauses (`Action::LoopUsable`, the watched monitor's default): the head
+  assumes them and the latch checks them (`klatch_u`); the two instances have the same `W` and
+  the same `W` bit in every code (`lemma_cwbit_run`), so they agree on them. Conclusion
+  (`ccaught6`): Kani's contract check has a path that reports: the run before the loop; or, for
+  any resets, a path through the head of the violation's iteration that reports at it or before
+  it; or one through the iteration whose latch check (with the `usable` clauses) fails first
+  that reports in it or fails that check.
+- `watched_kframes.rs`: the frame model, the run's calls (`Frame`: entry, body, return) as the
+  instrumentation makes them (`frames_ok`): calls nest; only an entry retag protects; a return
+  ends the protector of every tag of its frame's entry that is still protected, and a protector
+  ends only there. A loop's heads are in one frame's own code (`fheads`). From it follow A5
+  (`lemma_frames_a5`) and the hypotheses of theorems 22 and 23 on the loop, L2 (no event of the
+  loop ends the protector of a tag older than its entry, `lemma_frames_cl2`) and L4 (at each
+  head, the tags created since the entry are unprotected, `lemma_frames_cl4`). Theorems 18, 19,
+  20, 22 and 23 hold with the frame model in their place (`theorem_kno_false_alarm_frames`,
+  `theorem_kcomplete_frames`, `theorem_kcomplete_noexp_frames`, `theorem_kcontract_frames`,
+  `theorem_kcontract6_frames`). `lemma_frames_example`: a run with a protected call has frames.
+- `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
+  is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
+  set.
+- `watched_kwild.rs` (Part E, phase 1), in runs with pointers created from integers, against
+  the tree semantics (`xtrace`: the code's run, with the code's tag of every tag the tree
+  creates):
+  - `theorem_kstruct` (theorem 14): on every prefix the tree accepts, for any choices, each
+    filled slot holds a tag of the tree; its `anc` bits are its ancestors among the slots; its
+    `tree` is its tag's tree; `tree_older` records which slots are older than each wildcard
+    tree's root; every exposed tag but the root is a slot's, a `Cell` below a slot's tag
+    (`cexposed`) or below the root (`root_exposed`), or `many_exposed` or `unknown_exposed` is
+    set; a slot holds a `Cell` exactly when its `cell` bit is set, never in `W` or `T`; every
+    tag of the tree has its code tag.
+  - `theorem_kwild` (theorem 15): in such a state, if the code does not give up and the exposed
+    slots outside the source tree have the tree's candidacy, `watched_wildcard`'s decision is
+    the tree's (theorem 11 on the slots' tags), and each slot is local, foreign or neither as its
+    tag is.
+- `watched_kperm.rs` (Part E, phase 2), in the same runs, when they follow Kani's frames (A5,
+  `a5_frames`):
+  - `theorem_fact3`: in a run the tree accepts, of two unrelated tags of the allocation's tree,
+    a protected initialized one is older than a protected unconflicted Reserved one.
+  - `theorem_kperm` (theorem 16): on every prefix the tree and the code accept, for any choices,
+    every slot's permission, protector and initialization are its tag's (`xprel`), except in
+    three recorded ways: with `maybe_disabled`, a tag of the allocation's tree may be Disabled
+    and not initialized (a skipped write end) and a tag of a wildcard tree more
+    damaged (`dmg_le`); and a conflict a skipped read end gives a protected Reserved slot is
+    pending until the slot's own end in the same return, never at an event that is not a
+    protector end. The skipped-end flags (`since_write`, `after_write`) have their invariants.
+  - `theorem_kwild_run` (theorem 17): at a wildcard access of such a prefix where the code does
+    not give up, theorem 15's premise holds, so the code's decision is the tree's: candidacy
+    exact or flagged.
+- `watched_kalarm.rs` (Part E, phase 3): `theorem_kno_false_alarm` (theorem 18): in such runs,
+  for any choices, at an event the tree accepts after verdicts that were all `WATCHED_OK`, the
+  code reports `WATCHED_OK` or a fail-closed code (`kgiveup`), never undefined behavior the tree
+  does not see. `lemma_write_end_ancestors`: no theorem needs an order of the protector ends of
+  one return.
+- `watched_kcomplete.rs` and `watched_kinst.rs` (Part E, phase 4): `theorem_kcomplete`
+  (theorem 19, no missed failure): for events that follow Kani's frames, which the tree accepts
+  up to the last one and rejects at the last one, some choice of the slots gives a run of the
+  code that exists and reports `WATCHED_OK` before some event at or before the last, and not
+  `WATCHED_OK` at it (undefined behavior or a fail-closed code). The choice: `W` at the
+  violating tag, `T` at the failing end's tag or at the last protector end that changed `W`'s
+  tag, the exposure slots at the first exposed tags in creation order. Its pieces: per-slot
+  failures and exactness (`xexact`), the lost-tag invariant (`xukn_inv`), the slot holdings
+  (`xhold_inv`, `xe_inv`), the code's bookkeeping from the events alone (`theorem_xsh`),
+  feasibility at exposures (`lemma_xfeas`), the run's existence (`lemma_xbuild`) and the final
+  case assembly (`lemma_xselect`, `lemma_xfinal`).
+- `watched_mcomplete.rs` (with `--cfg watched_annot`): `theorem_mcomplete` (theorem 19m): for
+  that choice, every run of the mask code's entry points with right hints reports the same
+  (`lemma_mxtrace_view`, `lemma_xtrace_unique`); `theorem_mcomplete_noexp` (theorem 20m), the
+  same for theorem 20.
+- `watched_knoexp.rs`: `theorem_kcomplete_noexp` (theorem 20, `noexp`'s remainder): in runs without pointers created from integers, theorem 19 holds with `T`
+  never filled at a retag of a shared reference, for any `k`, `k = 0` included. `T` is at the
+  last write end that changed `W`'s tag; the read ends after it only give `W`'s tag a pending
+  conflict (`lemma_read_end_change`), gone before the next event that is not a protector end
+  (A5), so `W` is exact at the failing event (`lemma_xwexact_at_r`); a shared reference is
+  Frozen and never Active (`lemma_fd_run`).
+
+The `KState` spec includes, in the wildcard access, the wildcard-read rule (a read through a
+wildcard tree keeps `maybe_disabled` on the slots a skipped protector end may have changed), and
+a sticky `lost` flag, set by a protected reference that would start a wildcard tree past the
+13th, after which accesses and protector ends give up and a loop latch fails. It has the `Cell`
+rules of the exposure fix: exposure marks the exposed tag itself; an exposed `Cell` is a
+wildcard candidate whatever its permission; exposure slots may hold `Cell`s (the `cell` mask),
+which no access or protector end changes; exposing a `Cell` below a slot or below the root sets
+that slot's `cexposed` bit or `root_exposed`.
+
+```
+verus library/kani_core/verus/watched_monitor.rs
+```
+
+Expected: `1966 verified, 0 errors`, and `1976 verified, 0 errors` with `--cfg watched_annot`,
+which adds `watched_mcomplete.rs` (theorems 19m and 20m). The sources are the ones Kani runs
+(with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
+so the mask code (`watched_impl_m.rs`) and the boolean `k`-slot code (`watched_impl_k.rs`), whose
+per-slot functions have specifications, are verified by default.
+
 ## What is proved
 
 The abstract state (`AbsState`) is the set of trees of tags at the tracked location: the
@@ -175,5 +394,23 @@ the theorems leave to the instrumentation and to tests:
 - That dropping the tags of a returning function is sound: it relies on the instrumentation
   recording, with `monitor_store`, every tag it stores in shadow memory, and giving the other
   pointers read from memory the unknown tag.
+- That Kani's events follow its frames (`frames_ok` in `watched_kframes.rs`): calls nest; only the
+  entry retags of a function's reference and `Box` arguments protect (`entry_retags` in
+  `check_aliasing.rs`, the only retags with `is_protected`), and the entry code runs before the
+  function's other instrumented instructions; a protector ends only at the `Return` terminator,
+  which ends the protectors of `protector_tags` (one per entry retag) right before the return.
+  No order of the ends of one return is assumed. A5 (`a5_frames` in `watched_wild.rs`: after a
+  protector end, every tag created later and still protected has its own end before the next
+  event that is not a protector end) follows from it; Part E's theorems 16 to 23 assume A5, and
+  their `_frames` versions the frame model.
+- That a loop's heads are in one frame's own code (`fheads`): the start block has no
+  predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
+  follow from it and the frame model. Theorems 22 and 23 cover one loop, not nested in another:
+  the instrumentation handles several and nested loops, the theorems do not.
+- That the compiler's `may_wild` hint is set at every site whose pointer may be one created from
+  an integer (theorem 19m assumes it: `mx_hints_ok`). A wrong hint at an access or a
+  deallocation fails closed, but at a retag it drops the new tag without a verdict.
+- That a run of the mask code exists for theorem 19m's choice: its entry points are total
+  functions without preconditions, and its exposures pass exactly when the `k`-slot run's do.
 - Verus, its Z3 back end, and the arithmetic semantics they assume for the monitor's `u64`/`u8`
   operations, which Kani executes through CBMC.
