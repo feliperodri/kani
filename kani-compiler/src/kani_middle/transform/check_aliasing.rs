@@ -151,6 +151,22 @@ const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this func
 const MSG_UNTRACKED_COPY_RETAG: &str = "Kani's aliasing checks cannot check this copy: a \
     reference or Box in the copied value is nested too deeply or comes after too many pointers \
     for them to track its tag, so they cannot perform the retag that the copy performs on it";
+/// The same for a value that an aggregate, a repeat, a cast or a reborrow rvalue writes, which
+/// Miri retags too (see `default_mode_retags`).
+const MSG_UNTRACKED_VALUE_RETAG: &str = "Kani's aliasing checks cannot check this value: a \
+    reference or Box in it is nested too deeply or comes after too many pointers for them to \
+    track its tag, so they cannot perform the retag that Miri performs once the value is written";
+/// The same for the returned value, which Miri retags when it copies it into the caller's place
+/// (see `return_retags`).
+const MSG_UNTRACKED_RETURN_RETAG: &str = "Kani's aliasing checks cannot check this return: a \
+    reference or Box in the returned value is nested too deeply or comes after too many pointers \
+    for them to track its tag, so they cannot perform the retag that Miri performs when it \
+    copies the value into the caller's place";
+/// A transmute whose source type holds references or `Box`es that the checks cannot match with the
+/// destination's pointers (see `source_view_retag`).
+const MSG_UNMODELED_TRANSMUTE: &str = "Kani's aliasing checks cannot check this transmute: Miri \
+    also retags the references and Boxes of the value at its source type, and the checks cannot \
+    match them with the pointers of the destination type";
 /// The result of the check where an iteration of a loop with a contract ends (`LoopLatch`).
 const MSG_LOOP_ROOTS: &str = "Kani's aliasing checks cannot check this loop with a contract: an \
     iteration changed the permission of a reference or pointer that the state at the loop head \
@@ -240,6 +256,7 @@ impl TransformPass for AliasingPass {
         instrumenter.dead_after_call = dead_after_call;
         instrumenter.dead_at_storage_dead = dead_at_storage_dead;
         instrumenter.spec_locals = loop_invariant_locals(tcx, body.blocks(), body.locals());
+        instrumenter.modifies_bindings = loop_modifies_bindings(&body);
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -287,7 +304,7 @@ const MAX_PATHS_PER_LOCAL: usize = 16;
 /// many pointers function entry enumerates in each such part to fail in their own enum variants.
 const MAX_RETAG_SEARCH_DEPTH: usize = 32;
 const MAX_CUT_PATHS: usize = 64;
-/// How many levels below a `Box` its pointer is: `Box.0: Unique`, `Unique.0: NonNull`,
+/// How many levels below a `Box` its pointer is: `Box.0: BoxRaw`, `BoxRaw.0: NonNull`,
 /// `NonNull.0: pattern type`, field 0 of which is the pointer (the path that `retag_kind` takes for
 /// the pointer of a `Box`).
 const BOX_POINTER_DEPTH: usize = 4;
@@ -307,12 +324,42 @@ enum ArgLayout {
     EnvOnly,
 }
 
-/// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box`, which is
-/// retagged like a mutable reference but only weakly protected.
+/// How Miri retags the pointer at a path: a reference, or the pointer inside a `Box` with the
+/// global allocator, which is retagged like a mutable reference but only weakly protected.
 #[derive(Debug, Clone, Copy)]
 struct RetagKind {
     is_shared: bool,
     is_box: bool,
+}
+
+/// The retags that Miri's validation of a transmuted value at its source type performs
+/// (`copy_op_allow_transmute` validates the destination's bytes at the source type, then at the
+/// destination type, both with the retag mode in force).
+#[derive(Debug, Clone)]
+enum SourceView {
+    /// The source and the destination each hold one pointer, at `path` in the destination, which
+    /// Miri retags like this first, as the source type's pointer: a retag of a pointer to
+    /// `pointee` (the source's pointee type) at the destination pointer's address, if that is not
+    /// the destination's pointee type (`RetagSite::pointee`).
+    Retag { path: Vec<PathElem>, kind: RetagKind, pointee: Option<Ty> },
+    /// The destination holds no pointer (integers, say): the tags of Miri's retags at the source
+    /// type are stripped by the validation at the destination type, so the retags only read
+    /// through the source's references and `Box`es, at `paths` of the source operand, each with
+    /// its kind (`source_reads`).
+    ReadSource { paths: Vec<(Vec<PathElem>, RetagKind)> },
+    /// The source holds references or `Box`es that the checks cannot match with the destination's
+    /// pointers: the transmute fails as unsupported.
+    Unmodeled,
+}
+
+/// One retag that Miri performs on a pointer of a value written under the default retag mode: its
+/// kind, and the type of the referent it covers if that is not the pointer's own pointee type (a
+/// transmute's source type, or the sized source of an unsizing cast, which is the dynamic type
+/// Miri retags with), reached through a pointer cast to that type (`Action::CastPtr`).
+#[derive(Debug, Clone, Copy)]
+struct RetagSite {
+    kind: RetagKind,
+    pointee: Option<Ty>,
 }
 
 /// Where the tag of a pointer comes from.
@@ -391,6 +438,9 @@ enum Action {
     /// A construct the checks do not support, in the enum variants of `guard`: fail, and stop
     /// the execution, if reached with every place of `guard` in its variant.
     UnsupportedIf { guard: Guard, msg: String },
+    /// Set `dest`, a raw pointer to `pointee`, to the address (and metadata) of the pointer at
+    /// `ptr`: the referent of a retag at another type than the pointer's (`RetagSite::pointee`).
+    CastPtr { dest: Local, ptr: Place, pointee: Ty },
     /// Set a tag local.
     SetTag { tag_local: Local, value: TagValue },
     /// Set several tag locals at once: all values are read before any is written.
@@ -512,6 +562,14 @@ struct Instrumenter<'a, 'tcx> {
     dead_at_storage_dead: HashSet<Local>,
     /// The locals of loop invariants (`loop_invariant_locals`), which are not instrumented.
     spec_locals: HashSet<Local>,
+    /// The bindings of loop modifies clauses (`loop_modifies_bindings`), whose values are not
+    /// retagged.
+    modifies_bindings: HashSet<Local>,
+    /// Compiler temporaries whose tags no other pointer holds (`owned_tag_locals`).
+    owned_temps: HashSet<Local>,
+    /// Whether no other pointer holds the tags of the returned value where the function returns
+    /// (`owned_tag_locals`).
+    ret_owned: bool,
     /// The locals of the original body, for the types of the places it uses.
     locals: Vec<rustc_public::mir::LocalDecl>,
 }
@@ -552,6 +610,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             dead_after_call: HashSet::new(),
             dead_at_storage_dead: HashSet::new(),
             spec_locals: HashSet::new(),
+            modifies_bindings: HashSet::new(),
+            owned_temps: HashSet::new(),
+            ret_owned: false,
             locals: body.locals().to_vec(),
         }
     }
@@ -584,6 +645,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let tag_local = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
             self.tags.insert(key, tag_local);
         }
+        (self.owned_temps, self.ret_owned) = self.owned_tag_locals(body);
         // The pointers in arguments whose address is taken get their tags in locals at entry,
         // which are then stored in shadow memory.
         let mut entry_tags: HashMap<PathKey, Local> = HashMap::new();
@@ -654,7 +716,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
         }
         self.protector_tags = entry_retags.iter().map(|(.., protector)| *protector).collect();
+        // The copy of the returned value into the caller's place retags it (`return_retags`).
         let may_create_tags = !entry_retags.is_empty()
+            || self.may_hold_retag(body.locals()[0].ty, MAX_RETAG_SEARCH_DEPTH)
             || body.blocks().iter().any(|block| {
                 // A drop creates the tag of the reference it passes to the drop glue.
                 matches!(
@@ -719,6 +783,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // one the function created is computed instead on each edge into the return block, where
         // it is still the constant of its path, and passed to `aliasing_return`, which checks it.
         // Only for return blocks that do not write the returned value.
+        //
+        // The retags of the returned value (`return_retags`) come before, on the same edges, so
+        // that what is computed is whether the tags they create may be the function's; in the
+        // other return blocks they come where the block returns, before its protectors end.
+        let return_retags = self.return_retags(body);
+        let mut retagged_on_edges: HashSet<usize> = HashSet::new();
         let ret_paths = self.flat_paths(body.locals()[0].ty).len().min(MAX_RET_TAGS);
         if self.frame_count.is_some() && ret_paths > 0 {
             let returns: Vec<usize> = body
@@ -749,14 +819,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .map(|path| self.place_ptr_tag(&Place::from(0), &path))
                     .collect();
                 for ret in returns {
+                    retagged_on_edges.insert(ret);
                     for edge in body.split_edges_to(ret) {
-                        let action =
-                            Action::RetFresh { fresh: self.ret_fresh.clone(), tags: tags.clone() };
-                        work.push((
-                            SourceInstruction::Terminator { bb: edge },
-                            vec![action],
-                            vec![],
-                        ));
+                        let mut actions = return_retags.clone();
+                        actions.push(Action::RetFresh {
+                            fresh: self.ret_fresh.clone(),
+                            tags: tags.clone(),
+                        });
+                        work.push((SourceInstruction::Terminator { bb: edge }, actions, vec![]));
                     }
                 }
             }
@@ -797,6 +867,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
             }
             let (mut before, mut after) = self.terminator_actions(body, &block.terminator.kind);
+            // The retags of the returned value, before the protectors end (`return_retags`).
+            if matches!(block.terminator.kind, TerminatorKind::Return)
+                && !retagged_on_edges.contains(&bb)
+            {
+                before.splice(0..0, return_retags.iter().cloned());
+            }
             // `untracked_deref` (a hook) records no returned tags: its result gets the tags of
             // the place it copies (see `terminator_actions`), which taking returned tags would
             // overwrite.
@@ -1168,11 +1244,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             out.push(prefix);
             return;
         }
-        // Only the type of a `Box` says that Miri retags the pointer inside it (`retag_kind`): the
-        // types in between hold a raw pointer, for which `may_hold_retag` is false. A depth bound
-        // that falls inside a `Box` would therefore drop its retag silently, so such a `Box` is cut
-        // as a whole. The walk below still visits its fields, which keeps `out` unchanged.
-        if ty.kind().is_box() && depth < BOX_POINTER_DEPTH {
+        // Only the type of a `Box` with the global allocator says that Miri retags the pointer
+        // inside it (`retag_kind`): the types in between hold a raw pointer, for which
+        // `may_hold_retag` is false. A depth bound that falls inside such a `Box` would therefore
+        // drop its retag silently, so the `Box` is cut as a whole. The walk below still visits its
+        // fields, which keeps `out` unchanged. Miri does not retag the pointer of a `Box` with
+        // another allocator, and the walk cuts the references in its allocator like those of any
+        // other field.
+        if self.is_box_global(ty) && depth < BOX_POINTER_DEPTH {
             cut.push(prefix.clone());
         }
         let internal = rustc_internal::internal(self.tcx, ty);
@@ -1239,15 +1318,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// Whether a value of type `ty` may hold a pointer that Miri retags when it is a function
-    /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box`, outside unions,
-    /// `MaybeDangling`, `ManuallyDrop` and coroutines (see `retag_kind`). `true` for a type
-    /// nested more than `depth` levels deep, which this does not inspect, and for a trait object,
-    /// whose value may have any type.
+    /// argument: a reference (a mutable one only to an `Unpin` type), or a `Box` with the global
+    /// allocator, outside unions, `MaybeDangling`, `ManuallyDrop` and coroutines (see
+    /// `retag_kind`). `true` for a type nested more than `depth` levels deep, which this does not
+    /// inspect, and for a trait object, whose value may have any type.
     fn may_hold_retag(&self, ty: Ty, depth: usize) -> bool {
         if let Some(pointee) = ty.kind().is_ref().then(|| ty.kind().builtin_deref(true)).flatten() {
             return pointee.mutability == Mutability::Not || self.is_unpin(pointee.ty);
         }
-        if ty.kind().is_box() {
+        // A `Box` with another allocator holds a raw pointer, which Miri does not retag, and its
+        // allocator, whose fields Miri visits like those of a struct: the fields are inspected
+        // below.
+        if self.is_box_global(ty) {
             return true;
         }
         let internal = rustc_internal::internal(self.tcx, ty);
@@ -1359,6 +1441,379 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         (paths, untracked)
     }
 
+    /// The retags of the validation at the source type that Miri performs for `rvalue`, written to
+    /// a place of type `lhs_ty`, before those at the destination type: a transmute, and a shared
+    /// reborrow rvalue into another type (both `copy_op_allow_transmute`). `None` if there are
+    /// none: the types are equal, or the source holds no reference or `Box` Miri retags.
+    fn source_view_retag(
+        &self,
+        body: &MutableBody,
+        rvalue: &Rvalue,
+        lhs_ty: Ty,
+    ) -> Option<SourceView> {
+        let src_ty = match rvalue {
+            Rvalue::Cast(CastKind::Transmute, operand, _) => operand.ty(body.locals()).ok()?,
+            Rvalue::Reborrow(_, Mutability::Not, place) => place.ty(body.locals()).ok()?,
+            _ => return None,
+        };
+        if src_ty == lhs_ty || !self.may_hold_retag(src_ty, MAX_RETAG_SEARCH_DEPTH) {
+            return None;
+        }
+        let mut src_paths = vec![];
+        let mut cut = vec![];
+        self.pointer_paths(
+            src_ty,
+            vec![],
+            MAX_PATH_DEPTH,
+            MAX_PATHS_PER_LOCAL,
+            &mut src_paths,
+            &mut cut,
+        );
+        let mut dst_paths = vec![];
+        let mut dst_cut = vec![];
+        self.pointer_paths(
+            lhs_ty,
+            vec![],
+            MAX_PATH_DEPTH,
+            MAX_PATHS_PER_LOCAL,
+            &mut dst_paths,
+            &mut dst_cut,
+        );
+        // No pointer in the destination: nothing to match, the retags only read.
+        if dst_paths.is_empty() && dst_cut.is_empty() && cut.is_empty() {
+            let paths = src_paths
+                .iter()
+                .filter_map(|path| self.retag_kind(src_ty, path).map(|kind| (path.clone(), kind)))
+                .collect();
+            return Some(SourceView::ReadSource { paths });
+        }
+        // One pointer on each side: the checks give the destination's pointer the tag of the
+        // source's (`rvalue_subtag`), so they take them to be the same bytes, and the retag at the
+        // source type is a retag of the destination's pointer with the source's kind, over the
+        // source's pointee type (`RetagSite::pointee`). That needs a pointer to it at the same
+        // address: one to a sized type, or to a slice or `str` (a slice keeps its length in the
+        // pointer). A trait object's vtable cannot stand for another's.
+        if let ([src], [dst]) = (src_paths.as_slice(), dst_paths.as_slice())
+            && cut.is_empty()
+        {
+            let kind = self.retag_kind(src_ty, src)?;
+            if let (Some(src_pointee), Some(dst_pointee)) =
+                (self.path_pointee(src_ty, src), self.path_pointee(lhs_ty, dst))
+            {
+                let slice =
+                    |ty: Ty| matches!(ty.kind(), TyKind::RigidTy(RigidTy::Slice(_) | RigidTy::Str));
+                if src_pointee == dst_pointee {
+                    return Some(SourceView::Retag { path: dst.clone(), kind, pointee: None });
+                }
+                if self.is_sized(src_pointee) || (slice(src_pointee) && slice(dst_pointee)) {
+                    return Some(SourceView::Retag {
+                        path: dst.clone(),
+                        kind,
+                        pointee: Some(src_pointee),
+                    });
+                }
+            }
+        }
+        Some(SourceView::Unmodeled)
+    }
+
+    /// The reads of Miri's retags at the source type of a transmute into a type that holds no
+    /// pointer (`SourceView::ReadSource`): a read through each of the source operand's references
+    /// and `Box`es, with its tag, as the retag's read, which creates no tag here because the
+    /// destination keeps none. The operand must be a place whose pointers have tag locals; for
+    /// any other one (a constant, a place in memory, a pointer past the bounds), the transmute
+    /// fails as unsupported.
+    fn source_reads(
+        &self,
+        body: &MutableBody,
+        rvalue: &Rvalue,
+        paths: &[(Vec<PathElem>, RetagKind)],
+    ) -> Vec<Action> {
+        let unmodeled = || vec![Action::Unsupported { msg: MSG_UNMODELED_TRANSMUTE.to_string() }];
+        let Rvalue::Cast(CastKind::Transmute, Operand::Copy(src) | Operand::Move(src), _) = rvalue
+        else {
+            return unmodeled();
+        };
+        let Ok(src_ty) = src.ty(body.locals()) else { return unmodeled() };
+        let Some((local, prefix)) = path_key(src).filter(|_| !self.is_memory(src)) else {
+            return unmodeled();
+        };
+        let mut actions = vec![];
+        for (path, kind) in paths {
+            let mut full = prefix.clone();
+            full.extend_from_slice(path);
+            let (Some(tag_local), Some((ptr, guard))) =
+                (self.tags.get(&(local, full)).copied(), self.path_place_from(src, src_ty, path))
+            else {
+                return unmodeled();
+            };
+            actions.extend(self.retag_read(body, &ptr, *kind, TagValue::Local(tag_local), guard));
+        }
+        actions
+    }
+
+    /// The pointee type of the pointer at `path` of a value of type `ty`.
+    fn path_pointee(&self, ty: Ty, path: &[PathElem]) -> Option<Ty> {
+        self.path_tys(ty, path)
+            .and_then(|tys| tys.last().copied())
+            .and_then(|leaf| leaf.kind().builtin_deref(true))
+            .map(|pointee| pointee.ty)
+    }
+
+    /// For an unsizing cast of a value holding one pointer, to a place of type `lhs_ty`: the path
+    /// of the destination's pointer and the source's pointee type, if it is sized. Miri retags the
+    /// result with the size and `UnsafeCell`s of its dynamic type, which is that type.
+    fn unsize_source(
+        &self,
+        body: &MutableBody,
+        rvalue: &Rvalue,
+        lhs_ty: Ty,
+    ) -> Option<(Vec<PathElem>, Ty)> {
+        let Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::Unsize), operand, _) = rvalue
+        else {
+            return None;
+        };
+        let src_ty = operand.ty(body.locals()).ok()?;
+        let (src_paths, dst_paths) = (self.flat_paths(src_ty), self.flat_paths(lhs_ty));
+        let ([src], [dst]) = (src_paths.as_slice(), dst_paths.as_slice()) else { return None };
+        let pointee = self.path_pointee(src_ty, src)?;
+        (self.is_sized(pointee) && Some(pointee) != self.path_pointee(lhs_ty, dst))
+            .then(|| (dst.clone(), pointee))
+    }
+
+    /// The retags Miri performs, in order, on the pointer at `path` of a value of type `ty` written
+    /// under the default retag mode: the one at the source type of a transmute (`source_view`),
+    /// then the one at the destination type, over the source's pointee for an unsizing cast
+    /// (`unsize`).
+    fn default_retag_sites(
+        &self,
+        ty: Ty,
+        path: &[PathElem],
+        source_view: &Option<SourceView>,
+        unsize: &Option<(Vec<PathElem>, Ty)>,
+    ) -> Vec<RetagSite> {
+        let mut sites = vec![];
+        if let Some(SourceView::Retag { path: src_path, kind, pointee }) = source_view
+            && src_path.as_slice() == path
+        {
+            sites.push(RetagSite { kind: *kind, pointee: *pointee });
+        }
+        if let Some(kind) = self.retag_kind(ty, path) {
+            let pointee = unsize
+                .as_ref()
+                .and_then(|(dst, pointee)| (dst.as_slice() == path).then_some(*pointee));
+            sites.push(RetagSite { kind, pointee });
+        }
+        sites
+    }
+
+    /// The pointer through which a retag at `site` of the pointer at `ptr` reaches its referent:
+    /// `ptr` itself, or a new raw pointer to the site's pointee type with its address, set by an
+    /// action pushed to `actions` (`Action::CastPtr`).
+    fn retag_pointer(
+        &self,
+        body: &mut MutableBody,
+        ptr: &Place,
+        site: RetagSite,
+        actions: &mut Vec<Action>,
+    ) -> Place {
+        let Some(pointee) = site.pointee else { return ptr.clone() };
+        let span = body.blocks()[0].terminator.source_info.span;
+        let dest = body.new_local(Ty::new_ptr(pointee, Mutability::Not), span, Mutability::Mut);
+        actions.push(Action::CastPtr { dest, ptr: ptr.clone(), pointee });
+        Place::from(dest)
+    }
+
+    /// The locals of the body whose tags no pointer outside them holds, for which a retag without
+    /// a protector that moves them creates a tag that only repeats its parent (see
+    /// `retag_parent_owned`):
+    ///
+    /// - compiler temporaries, neither address-taken nor in memory, assigned once (as a whole) by
+    ///   a reference that creates a tag or a statement with default-mode retags (a copy with a
+    ///   retag, an aggregate, a transmute, ...), each of which gives every reference and global
+    ///   Box of the value a tag of its own (an aggregate's are its operands' when those are such
+    ///   temporaries), and used once, by the statement that moves them;
+    /// - the returned value, if every write to it is such a statement or a direct call of an
+    ///   instrumented function (whose returned tags are again its own), nothing reads or borrows
+    ///   it, and it is not in memory (the second result).
+    fn owned_tag_locals(&self, body: &MutableBody) -> (HashSet<Local>, bool) {
+        /// Mentions of each local, outside storage markers and debug information, and its
+        /// non-mutating ones.
+        struct Uses {
+            all: Vec<usize>,
+            reads: Vec<usize>,
+        }
+        impl MirVisitor for Uses {
+            fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+                if !matches!(
+                    stmt.kind,
+                    StatementKind::StorageLive(_) | StatementKind::StorageDead(_)
+                ) {
+                    self.super_statement(stmt, location);
+                }
+            }
+            fn visit_var_debug_info(&mut self, _: &rustc_public::mir::VarDebugInfo) {}
+            fn visit_local(&mut self, local: &Local, ptx: PlaceContext, _: Location) {
+                self.all[*local] += 1;
+                if !ptx.is_mutating() {
+                    self.reads[*local] += 1;
+                }
+            }
+        }
+        let n = body.locals().len();
+        let mut uses = Uses { all: vec![0; n], reads: vec![0; n] };
+        for block in body.blocks() {
+            uses.visit_basic_block(block);
+        }
+        // A statement that retags the references and `Box`es it writes under the default retag
+        // mode gives each a tag of its own: a child of its source's (`default_mode_retags`), or,
+        // for an aggregate's operand that is such a temporary, the operand's own.
+        let fresh = |rvalue: &Rvalue| match rvalue {
+            Rvalue::Ref(_, kind, place) => self.ref_creates_tag(body, kind, place),
+            _ => default_mode_retags(rvalue),
+        };
+        let mut defs = vec![0usize; n];
+        let mut fresh_defs = vec![true; n];
+        let mut ret_fresh_writes = true;
+        let mut returns = 0;
+        for block in body.blocks() {
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign(place, rvalue) if place.local == 0 => {
+                        ret_fresh_writes &= fresh(rvalue);
+                    }
+                    StatementKind::Assign(place, rvalue) if place.projection.is_empty() => {
+                        defs[place.local] += 1;
+                        fresh_defs[place.local] &= fresh(rvalue);
+                    }
+                    StatementKind::Assign(place, _) => defs[place.local] += 2,
+                    _ => {}
+                }
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Call { func, destination, .. } if destination.local == 0 => {
+                    ret_fresh_writes &= direct_callee(body, func).is_some_and(|instance| {
+                        is_instrumented(instance) && KaniFunction::try_from(instance).is_err()
+                    });
+                }
+                TerminatorKind::Call { destination, .. } => defs[destination.local] += 2,
+                TerminatorKind::Return => returns += 1,
+                _ => {}
+            }
+        }
+        let unshared =
+            |local: Local| !self.address_taken.contains(&local) && !self.in_memory.contains(&local);
+        let temps = (1..n)
+            .filter(|local| defs[*local] == 1 && fresh_defs[*local] && uses.all[*local] == 2)
+            .filter(|local| unshared(*local))
+            .collect();
+        // `Return` mentions the returned value without mutating it.
+        let ret = ret_fresh_writes && uses.reads[0] == returns && unshared(0);
+        (temps, ret)
+    }
+
+    /// The retag of the pointer at `ptr` of kind `kind` and tag `parent`, without the new tag,
+    /// when the parent's tag is held by nothing but the value retagged: a child without protector
+    /// of a tag nothing else reaches allows and forbids the same accesses as its parent, since
+    /// every access is then local to both or foreign to both, and the child starts with the
+    /// permission of a fresh reference, which forbids nothing its parent allows. Only the read
+    /// remains, which can still be undefined behavior.
+    fn retag_read(
+        &self,
+        body: &MutableBody,
+        ptr: &Place,
+        kind: RetagKind,
+        parent: TagValue,
+        guard: Guard,
+    ) -> Vec<Action> {
+        let mut referent = ptr.clone();
+        referent.projection.push(ProjectionElem::Deref);
+        self.reborrow(body, &referent, parent, None, kind.is_shared, false, !kind.is_box, guard)
+    }
+
+    /// Whether the retag Miri performs at `path` of the value of `rvalue` repeats a parent that
+    /// nothing else holds (`retag_read`): an aggregate whose operand there is a temporary of
+    /// `owned_temps`, moved or copied as a whole.
+    fn retag_parent_owned(&self, rvalue: &Rvalue, path: &[PathElem]) -> bool {
+        let Rvalue::Aggregate(kind, operands) = rvalue else { return false };
+        matches!(
+            aggregate_operand(kind, operands, path),
+            Some(Operand::Copy(place) | Operand::Move(place))
+                if place.projection.is_empty() && self.owned_temps.contains(&place.local)
+        )
+    }
+
+    /// The retags of the copy of the returned value into the caller's place, which Miri performs
+    /// under the default retag mode once the function's frame is popped and before its protectors
+    /// end (`return_from_current_stack_frame`, `copy_op_allow_transmute`): each reference and
+    /// `Box` with the global allocator in `_0` gets a child of its tag, after a read through it.
+    /// The function returns the new tags. A pointer the tracked paths leave out fails as
+    /// unsupported where Miri retags it, as for a copy.
+    fn return_retags(&self, body: &mut MutableBody) -> Vec<Action> {
+        let place = Place::from(0);
+        let ty = body.locals()[0].ty;
+        let mut actions = vec![];
+        if !self.is_sized(ty) || !self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) {
+            return actions;
+        }
+        let span = body.blocks()[0].terminator.source_info.span;
+        let (paths, mut untracked) = self.copy_retag_paths(&place, ty);
+        if self.is_memory(&place) {
+            // The tags are in shadow memory: read them all, retag, and store them back.
+            let mut tags = vec![];
+            let mut retagged = false;
+            for suffix in paths {
+                let Some((ptr, guard)) = self.path_place_from(&place, ty, &suffix) else {
+                    if self.retag_kind(ty, &suffix).is_some() {
+                        untracked.push(vec![]);
+                    }
+                    continue;
+                };
+                let tag = self.read_tag_before(body, TagValue::Load(ptr.clone()), &mut actions);
+                match self.retag_kind(ty, &suffix) {
+                    Some(kind) => {
+                        let new_tag =
+                            body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
+                        actions.extend(self.retag(body, &ptr, kind, tag, new_tag, false, guard));
+                        tags.push((suffix, TagValue::Local(new_tag)));
+                        retagged = true;
+                    }
+                    None => tags.push((suffix, tag)),
+                }
+            }
+            if retagged {
+                self.store_tags(&place, ty, tags, &mut actions);
+            }
+        } else {
+            for suffix in paths {
+                let Some(kind) = self.retag_kind(ty, &suffix) else { continue };
+                match (
+                    self.tags.get(&(0, suffix.clone())).copied(),
+                    self.path_place_from(&place, ty, &suffix),
+                ) {
+                    // Nothing but the returned value holds its tags: the read is all that is
+                    // left of the retag (`retag_read`).
+                    (Some(tag_local), Some((ptr, guard))) if self.ret_owned => actions.extend(
+                        self.retag_read(body, &ptr, kind, TagValue::Local(tag_local), guard),
+                    ),
+                    (Some(tag_local), Some((ptr, guard))) => actions.extend(self.retag(
+                        body,
+                        &ptr,
+                        kind,
+                        TagValue::Local(tag_local),
+                        tag_local,
+                        false,
+                        guard,
+                    )),
+                    (None, Some((_, guard))) => untracked.push(guard),
+                    (_, None) => untracked.push(vec![]),
+                }
+            }
+        }
+        untracked_copy_retags(untracked, MSG_UNTRACKED_RETURN_RETAG, &mut actions);
+        actions
+    }
+
     /// The type of field `field` of variant `variant` (`None` for a struct, tuple, closure or
     /// pattern type) of `ty`.
     fn field_ty(&self, ty: Ty, variant: Option<usize>, field: usize) -> Option<Ty> {
@@ -1456,8 +1911,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// How the pointer at `path` inside a value of type `ty` is retagged, if it is: references,
-    /// and the pointer inside a `Box`, whose pointee type is not pinned (Miri does not retag
-    /// mutable references and `Box`es to types that are not `Unpin`).
+    /// and the pointer inside a `Box` with the global allocator, whose pointee type is not pinned
+    /// (Miri does not retag mutable references and `Box`es to types that are not `Unpin`). Miri
+    /// treats the pointer of a `Box` with any other allocator like a raw pointer: no new tag, no
+    /// read and no protector, at function entry or at a copy. It keeps the tag of the pointer it
+    /// was built from.
     fn retag_kind(&self, ty: Ty, path: &[PathElem]) -> Option<RetagKind> {
         let tys = self.path_tys(ty, path)?;
         // Miri does not retag inside `MaybeDangling`, `ManuallyDrop` or a coroutine.
@@ -1474,10 +1932,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let is_shared = pointee.mutability == Mutability::Not;
             (pointee.ty, RetagKind { is_shared, is_box: false })
         } else {
-            // The raw pointer inside a `Box`: `Box.0: Unique`, `Unique.0: NonNull`,
-            // `NonNull.0: pattern type`, field 0 of which is the pointer.
+            // The raw pointer inside a `Box` with the global allocator: `Box.0: BoxRaw`,
+            // `BoxRaw.0: NonNull`, `NonNull.0: pattern type`, field 0 of which is the pointer.
+            // (The allocator `Global` has no fields, so no other raw pointer is four levels below
+            // such a `Box`.)
             let n = tys.len();
-            if n < 5 || !tys[n - 5].kind().is_box() || !leaf.kind().is_raw_ptr() {
+            if n < 5 || !self.is_box_global(tys[n - 5]) || !leaf.kind().is_raw_ptr() {
                 return None;
             }
             let pointee = leaf.kind().builtin_deref(true)?.ty;
@@ -2084,6 +2544,55 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// The default-mode retags of the value of a sized type that the pointer `ptr` points to, in
+    /// memory, where its tags are in shadow memory: read each tag, retag, and store the new tags.
+    /// A pointer the tracked paths leave out fails as unsupported where Miri retags it, and so does
+    /// the whole value if `ptr` is not a place.
+    fn retag_pointee_in_memory(
+        &self,
+        body: &mut MutableBody,
+        ptr: &Operand,
+        after: &mut Vec<Action>,
+    ) {
+        let (Operand::Copy(ptr_place) | Operand::Move(ptr_place)) = ptr else { return };
+        let Some(ty) = ptr_place
+            .ty(body.locals())
+            .ok()
+            .and_then(|ty| ty.kind().builtin_deref(true))
+            .map(|pointee| pointee.ty)
+        else {
+            return;
+        };
+        if !self.is_sized(ty) || !self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) {
+            return;
+        }
+        let mut place = ptr_place.clone();
+        place.projection.push(ProjectionElem::Deref);
+        let span = body.blocks()[0].terminator.source_info.span;
+        let (paths, mut untracked) = self.copy_retag_paths(&place, ty);
+        let mut tags = vec![];
+        for suffix in paths {
+            let Some((ptr, guard)) = self.path_place_from(&place, ty, &suffix) else {
+                if self.retag_kind(ty, &suffix).is_some() {
+                    untracked.push(vec![]);
+                }
+                continue;
+            };
+            let tag = self.read_tag_before(body, TagValue::Load(ptr.clone()), after);
+            match self.retag_kind(ty, &suffix) {
+                Some(kind) => {
+                    let new_tag =
+                        body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
+                    after.extend(self.retag(body, &ptr, kind, tag, new_tag, false, guard));
+                    tags.push((suffix, TagValue::Local(new_tag)));
+                }
+                None => tags.push((suffix, tag)),
+            }
+        }
+        self.store_tags(&place, ty, tags, after);
+        untracked_copy_retags(untracked, MSG_UNTRACKED_COPY_RETAG, after);
+    }
+
     /// What the terminator of `block` may access, beyond what the instrumentation of this body
     /// lists among its accesses, before it returns: for a call or a drop (whose glue may run a
     /// `Drop` impl), whether or not it is passed pointers, the memory its callee may reach
@@ -2325,45 +2834,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             self.place_tag(body, place).unwrap_or(TagValue::Const(UNKNOWN_TAG)),
                         );
                     }
-                    Rvalue::Use(operand, with_retag) => {
+                    Rvalue::Use(operand, _) => {
                         self.read_operand(body, operand, &mut actions);
                         new_tag = Some(self.operand_tag(operand));
-                        // Miri retags the references and `Box`es in a value copied with a
-                        // retag, once it is in its place: here those of a destination whose
-                        // pointers have tag locals (one in memory is retagged with the tags it
-                        // stores, below). A pointer whose local's bounds give it no tag local,
-                        // and one the bounds of the destination's type leave out, cannot be
-                        // retagged: the copy fails as unsupported where Miri retags it.
-                        if matches!(with_retag, rustc_public::mir::WithRetag::Yes)
-                            && !self.is_memory(lhs)
-                            && let Some((local, prefix)) = path_key(lhs)
-                        {
-                            let (paths, mut untracked) = self.copy_retag_paths(lhs, lhs_ty);
-                            for suffix in paths {
-                                let Some(kind) = self.retag_kind(lhs_ty, &suffix) else {
-                                    continue;
-                                };
-                                let mut full = prefix.clone();
-                                full.extend_from_slice(&suffix);
-                                let tag_local = self.tags.get(&(local, full)).copied();
-                                match (tag_local, self.path_place_from(lhs, lhs_ty, &suffix)) {
-                                    (Some(tag_local), Some((ptr, guard))) => {
-                                        after.extend(self.retag(
-                                            body,
-                                            &ptr,
-                                            kind,
-                                            TagValue::Local(tag_local),
-                                            tag_local,
-                                            false,
-                                            guard,
-                                        ));
-                                    }
-                                    (None, Some((_, guard))) => untracked.push(guard),
-                                    (_, None) => untracked.push(vec![]),
-                                }
-                            }
-                            untracked_copy_retags(untracked, &mut after);
-                        }
                     }
                     Rvalue::Cast(cast_kind, operand, _) => {
                         self.read_operand(body, operand, &mut actions);
@@ -2492,17 +2965,92 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 if !assignments.is_empty() {
                     actions.push(Action::SetTags { assignments });
                 }
+                // Miri retags the references and `Box`es of a value that a typed copy writes under
+                // the default retag mode, once the value is in its place (`default_mode_retags`):
+                // a copy with a retag, an aggregate, a repeat, a transmute, an unsizing cast and a
+                // reborrow rvalue. Here those of a destination whose pointers have tag locals; one
+                // in memory is retagged with the tags it stores, below. A pointer whose local's
+                // bounds give it no tag local, and one the bounds of the destination's type leave
+                // out, cannot be retagged: the statement fails as unsupported where Miri retags
+                // it. The binding of a loop modifies clause holds no value to retag
+                // (`loop_modifies_bindings`).
+                let retags = default_mode_retags(rvalue)
+                    && !(lhs.projection.is_empty() && self.modifies_bindings.contains(&lhs.local));
+                let untracked_msg = if matches!(rvalue, Rvalue::Use(..)) {
+                    MSG_UNTRACKED_COPY_RETAG
+                } else {
+                    MSG_UNTRACKED_VALUE_RETAG
+                };
+                let source_view =
+                    if retags { self.source_view_retag(body, rvalue, lhs_ty) } else { None };
+                if let Some(SourceView::ReadSource { paths }) = &source_view {
+                    after.extend(self.source_reads(body, rvalue, paths));
+                }
+                let unsize = if retags { self.unsize_source(body, rvalue, lhs_ty) } else { None };
+                if retags
+                    && !self.is_memory(lhs)
+                    && let Some((local, prefix)) = path_key(lhs)
+                {
+                    let (paths, mut untracked) = self.copy_retag_paths(lhs, lhs_ty);
+                    if matches!(source_view, Some(SourceView::Unmodeled)) {
+                        after
+                            .push(Action::Unsupported { msg: MSG_UNMODELED_TRANSMUTE.to_string() });
+                    }
+                    for suffix in paths {
+                        let sites =
+                            self.default_retag_sites(lhs_ty, &suffix, &source_view, &unsize);
+                        if sites.is_empty() {
+                            continue;
+                        }
+                        let mut full = prefix.clone();
+                        full.extend_from_slice(&suffix);
+                        let tag_local = self.tags.get(&(local, full)).copied();
+                        let owned = self.retag_parent_owned(rvalue, &suffix);
+                        match (tag_local, self.path_place_from(lhs, lhs_ty, &suffix)) {
+                            (Some(tag_local), Some((ptr, guard))) => {
+                                for site in sites {
+                                    let ptr = self.retag_pointer(body, &ptr, site, &mut after);
+                                    let actions = if owned {
+                                        self.retag_read(
+                                            body,
+                                            &ptr,
+                                            site.kind,
+                                            TagValue::Local(tag_local),
+                                            guard.clone(),
+                                        )
+                                    } else {
+                                        self.retag(
+                                            body,
+                                            &ptr,
+                                            site.kind,
+                                            TagValue::Local(tag_local),
+                                            tag_local,
+                                            false,
+                                            guard.clone(),
+                                        )
+                                    };
+                                    after.extend(actions);
+                                }
+                            }
+                            (None, Some((_, guard))) => untracked.push(guard),
+                            (_, None) => untracked.push(vec![]),
+                        }
+                    }
+                    untracked_copy_retags(untracked, untracked_msg, &mut after);
+                }
                 if stores_tags {
-                    // Miri retags the references and `Box`es in a value copied with a retag: the
-                    // new tag is the one stored. The pointers the stored paths leave out have
-                    // no tag, and their retags fail as unsupported.
-                    let retags =
-                        matches!(rvalue, Rvalue::Use(_, rustc_public::mir::WithRetag::Yes));
+                    // The default-mode retags of a value written to memory (see above): the new
+                    // tag is the one stored. The pointers the stored paths leave out have no tag,
+                    // and their retags fail as unsupported.
                     let (paths, mut untracked) = if retags {
                         self.copy_retag_paths(lhs, lhs_ty)
                     } else {
                         (self.flat_paths(lhs_ty), vec![])
                     };
+                    if matches!(source_view, Some(SourceView::Unmodeled)) {
+                        after
+                            .push(Action::Unsupported { msg: MSG_UNMODELED_TRANSMUTE.to_string() });
+                    }
                     // The tags are read before the write, which may overwrite where they are.
                     let mut tags = vec![];
                     for suffix in paths {
@@ -2512,18 +3060,43 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             self.rvalue_subtag(rvalue, lhs_ty, &suffix)
                         };
                         let mut tag = self.read_tag_before(body, tag, &mut actions);
-                        if retags && let Some(kind) = self.retag_kind(lhs_ty, &suffix) {
+                        let sites = if retags {
+                            self.default_retag_sites(lhs_ty, &suffix, &source_view, &unsize)
+                        } else {
+                            vec![]
+                        };
+                        let owned = self.retag_parent_owned(rvalue, &suffix);
+                        if !sites.is_empty() {
                             match self.path_place_from(lhs, lhs_ty, &suffix) {
                                 Some((ptr, guard)) => {
-                                    let new_tag = body.new_local(
-                                        Ty::unsigned_ty(UintTy::U8),
-                                        span,
-                                        Mutability::Mut,
-                                    );
-                                    after.extend(
-                                        self.retag(body, &ptr, kind, tag, new_tag, false, guard),
-                                    );
-                                    tag = TagValue::Local(new_tag);
+                                    for site in sites {
+                                        let ptr = self.retag_pointer(body, &ptr, site, &mut after);
+                                        if owned {
+                                            after.extend(self.retag_read(
+                                                body,
+                                                &ptr,
+                                                site.kind,
+                                                tag.clone(),
+                                                guard.clone(),
+                                            ));
+                                            continue;
+                                        }
+                                        let new_tag = body.new_local(
+                                            Ty::unsigned_ty(UintTy::U8),
+                                            span,
+                                            Mutability::Mut,
+                                        );
+                                        after.extend(self.retag(
+                                            body,
+                                            &ptr,
+                                            site.kind,
+                                            tag,
+                                            new_tag,
+                                            false,
+                                            guard.clone(),
+                                        ));
+                                        tag = TagValue::Local(new_tag);
+                                    }
                                 }
                                 None => untracked.push(vec![]),
                             }
@@ -2531,7 +3104,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         tags.push((suffix, tag));
                     }
                     self.store_tags(lhs, lhs_ty, tags, &mut after);
-                    untracked_copy_retags(untracked, &mut after);
+                    untracked_copy_retags(untracked, untracked_msg, &mut after);
                 }
             }
             StatementKind::SetDiscriminant { place, variant_index } => {
@@ -2635,13 +3208,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             &mut before,
                             &mut after,
                         ),
-                        "typed_swap_nonoverlapping" => self.transfer_tags(
-                            body,
-                            &[(&args[0], &args[1]), (&args[1], &args[0])],
-                            None,
-                            &mut before,
-                            &mut after,
-                        ),
+                        "typed_swap_nonoverlapping" => {
+                            self.transfer_tags(
+                                body,
+                                &[(&args[0], &args[1]), (&args[1], &args[0])],
+                                None,
+                                &mut before,
+                                &mut after,
+                            );
+                            // Miri swaps with typed copies validated under the default retag
+                            // mode (`typed_swap_nonoverlapping_intrinsic`), which retag the
+                            // references and `Box`es of both values in their new places (the
+                            // value of the first one twice, through a temporary; the second retag
+                            // of a fresh tag changes nothing another access could see).
+                            for arg in &args[..2] {
+                                self.retag_pointee_in_memory(body, arg, &mut after);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -3086,6 +3669,33 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 ];
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
+            }
+            Action::CastPtr { dest, ptr, pointee } => {
+                // A raw pointer with the address and metadata of `ptr` (a reference, or the raw
+                // pointer of a `Box`), then a cast to the pointee type of the retag.
+                let ptr_ty = ptr.ty(body.locals()).unwrap();
+                let raw = if ptr_ty.kind().is_raw_ptr() {
+                    Operand::Copy(ptr)
+                } else {
+                    let referent = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                    let raw = body.insert_assignment(
+                        Rvalue::Cast(
+                            CastKind::Transmute,
+                            Operand::Copy(ptr),
+                            Ty::new_ptr(referent, Mutability::Not),
+                        ),
+                        source,
+                        position,
+                    );
+                    Operand::Move(Place::from(raw))
+                };
+                let cast = body.insert_ptr_cast(raw, pointee, Mutability::Not, source, position);
+                body.assign_to(
+                    Place::from(dest),
+                    Rvalue::Use(Operand::Move(Place::from(cast)), rustc_public::mir::WithRetag::No),
+                    source,
+                    position,
+                );
             }
             Action::Expose { tag, ptr } => {
                 let expose = self.model(KaniModel::AliasingExpose, vec![]);
@@ -3976,6 +4586,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     fn is_freeze(&self, ty: Ty) -> bool {
         rustc_internal::internal(self.tcx, ty).is_freeze(self.tcx, TypingEnv::fully_monomorphized())
     }
+
+    /// Whether `ty` is a `Box` with the global allocator: `Box<T>`, or `Box<T, A>` where `A` is
+    /// the `global_alloc_ty` lang item (`alloc::alloc::Global`). Miri retags only these `Box`es
+    /// (`tb_retag_ptr_value` and `sb_retag_ptr_value` test rustc's `Ty::is_box_global`, used
+    /// here too).
+    fn is_box_global(&self, ty: Ty) -> bool {
+        rustc_internal::internal(self.tcx, ty).is_box_global(self.tcx)
+    }
 }
 
 /// The offset and size of the tag of an enum of type `ty`, and its untagged variant if a niche
@@ -4067,10 +4685,54 @@ fn path_key(place: &Place) -> Option<PathKey> {
     Some((place.local, path))
 }
 
+/// The operand of an aggregate that holds the pointer at `path` of its value.
+fn aggregate_operand<'o>(
+    kind: &AggregateKind,
+    operands: &'o [Operand],
+    path: &[PathElem],
+) -> Option<&'o Operand> {
+    let rest = match (kind, path) {
+        (AggregateKind::Adt(def, variant, ..), [PathElem::Downcast(v), rest @ ..])
+            if def.kind() == AdtKind::Enum && variant.to_index() == *v =>
+        {
+            rest
+        }
+        (AggregateKind::Adt(def, ..), rest) if def.kind() == AdtKind::Struct => rest,
+        (AggregateKind::Tuple | AggregateKind::Closure(..), rest) => rest,
+        (AggregateKind::Array(_), [PathElem::Index(index), ..]) => return operands.get(*index),
+        _ => return None,
+    };
+    let [PathElem::Field(index), ..] = rest else { return None };
+    operands.get(*index)
+}
+
+/// Whether Miri writes the value of `rvalue` with a typed copy validated under the default retag
+/// mode, which retags the references and `Box`es with the global allocator it holds. The mode is
+/// `RetagMode::Default` outside the scopes of `Use`, `&`, `&raw` and argument passing
+/// (`borrow_tracker/mod.rs`), so besides a copy with a retag (`Use(_, WithRetag::Yes)`) this is
+/// the case of an aggregate (`write_aggregate` validates the destination), a repeat
+/// (`write_repeat`), a transmute or subtyping cast (`copy_op_allow_transmute`), an unsizing cast
+/// (`unsize_into`, then validation of the destination) and a reborrow rvalue (`copy_op`). A raw
+/// pointer built from its parts holds no reference.
+fn default_mode_retags(rvalue: &Rvalue) -> bool {
+    match rvalue {
+        Rvalue::Use(_, rustc_public::mir::WithRetag::Yes) => true,
+        Rvalue::Aggregate(kind, _) => !matches!(kind, AggregateKind::RawPtr(..)),
+        Rvalue::Repeat(..) | Rvalue::Reborrow(..) => true,
+        Rvalue::Cast(
+            CastKind::Transmute
+            | CastKind::Subtype
+            | CastKind::PointerCoercion(PointerCoercion::Unsize),
+            ..,
+        ) => true,
+        _ => false,
+    }
+}
+
 /// Fail as unsupported, in the enum variants of each of `guards`, for the retags of a copy that
 /// the checks cannot perform (see `copy_retag_paths`), once the value is in its place. An empty
 /// guard holds in every variant, so one check for it covers the others.
-fn untracked_copy_retags(guards: Vec<Guard>, after: &mut Vec<Action>) {
+fn untracked_copy_retags(guards: Vec<Guard>, msg: &str, after: &mut Vec<Action>) {
     let mut unique: Vec<Guard> = vec![];
     for guard in guards {
         if guard.is_empty() {
@@ -4082,7 +4744,7 @@ fn untracked_copy_retags(guards: Vec<Guard>, after: &mut Vec<Action>) {
         }
     }
     for guard in unique {
-        after.push(Action::UnsupportedIf { guard, msg: MSG_UNTRACKED_COPY_RETAG.to_string() });
+        after.push(Action::UnsupportedIf { guard, msg: msg.to_string() });
     }
 }
 
@@ -4906,7 +5568,8 @@ fn is_panic_sink(tcx: TyCtxt, def: FnDef) -> bool {
 }
 
 /// Whether the aliasing checks instrument `instance`: Kani functions are not instrumented, nor
-/// is any function of the aliasing model's module (its helpers and the monitor have no marker).
+/// is any function of the aliasing model's module (its helpers and the monitor have no marker),
+/// nor any function or method of the memory initialization checks' model (`is_mem_init_model`).
 /// The body of an automatic harness is: it is the harness, so it starts the monitor, and the
 /// references it passes to the function under verification need tags.
 /// Nor is the function that registers and evaluates a loop invariant: the invariant is a
@@ -4915,6 +5578,7 @@ pub fn is_instrumented(instance: Instance) -> bool {
     is_automatic_harness(instance)
         || (KaniFunction::try_from(instance).is_err()
             && !is_aliasing_model(instance)
+            && !is_mem_init_model(instance)
             && !is_loop_contract_register_fn(instance)
             && !is_loop_invariant_closure(instance))
 }
@@ -5047,6 +5711,19 @@ pub fn loop_invariant_locals(
     spec
 }
 
+/// The bindings of loop modifies clauses (`kani_loop_modifies`, see `loop_modifies_binding` in
+/// `kani_macros`): tuples of pointers to the targets of a clause, built right before its loop. They
+/// are not part of the program: codegen does not generate the assignment of the binding of a loop
+/// (`rvalue_to_assign_targets`), so the tuple holds no pointers to retag, and Miri, which runs the
+/// program without its loop contracts, never builds one.
+fn loop_modifies_bindings(body: &MutableBody) -> HashSet<Local> {
+    body.var_debug_info()
+        .iter()
+        .filter(|info| info.name == "kani_loop_modifies")
+        .filter_map(|info| info.local())
+        .collect()
+}
+
 /// Whether `instance` is the function that a loop head calls to register its contract.
 fn is_loop_contract_register_fn(instance: Instance) -> bool {
     let InstanceKind::Item = instance.kind else { return false };
@@ -5095,11 +5772,42 @@ pub fn is_aliasing_model(instance: Instance) -> bool {
     })
 }
 
+/// Whether `instance` is a function of the memory initialization checks' model, the module that
+/// `kani_core::kani_mem_init!` generates: a function defined directly in it, or a method of a type
+/// it defines (the tracked state's `get`, `set`, `copy`, ...). The aliasing checks do not
+/// instrument it: the model only reads and writes Kani's own state (the static marked
+/// `KaniMemoryInitializationState` and the argument buffer of unions), never the program's
+/// memory, and the program reaches it only through the instrumentation of `-Z uninit-checks`. Its
+/// accesses to that state go through references the model makes itself, which have no tags, so
+/// instrumenting it made every harness with both checks fail as unable to check them. The module
+/// is identified as the aliasing model's is (`is_kani_model_module`).
+pub fn is_mem_init_model(instance: Instance) -> bool {
+    use rustc_hir::def::DefKind;
+    if !matches!(instance.kind, InstanceKind::Item) {
+        return false;
+    }
+    rustc_middle::ty::tls::with(|tcx| {
+        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+        let module = match tcx.def_kind(def_id) {
+            DefKind::Fn => tcx.opt_parent(def_id),
+            DefKind::AssocFn => tcx
+                .opt_parent(def_id)
+                .filter(|parent| matches!(tcx.def_kind(*parent), DefKind::Impl { .. }))
+                .and_then(|implementation| tcx.opt_parent(implementation)),
+            _ => None,
+        };
+        module.is_some_and(|module| {
+            is_kani_model_module(tcx, module, "mem_init", "KaniMemoryInitializationState")
+        })
+    })
+}
+
 thread_local! {
-    /// `is_aliasing_model_module`'s answers, by the module's `DefPathHash` (a definition's identity
-    /// across sessions): codegen asks at every call of a model function.
-    static MODEL_MODULES: std::cell::RefCell<HashMap<rustc_span::def_id::DefPathHash, bool>> =
-        Default::default();
+    /// `is_kani_model_module`'s answers, by the module's `DefPathHash` (a definition's identity
+    /// across sessions) and the model's name: codegen asks at every call of a model function.
+    static MODEL_MODULES: std::cell::RefCell<
+        HashMap<(rustc_span::def_id::DefPathHash, &'static str), bool>,
+    > = Default::default();
 }
 
 /// Whether `module` is the module that `kani_core::kani_aliasing!` generates: `aliasing` at the
@@ -5108,22 +5816,36 @@ thread_local! {
 /// state, the static marked `KaniAliasingState`. A module of the same name in another crate, or one
 /// that does not define that state, is not.
 fn is_aliasing_model_module(tcx: TyCtxt, module: rustc_span::def_id::DefId) -> bool {
+    is_kani_model_module(tcx, module, "aliasing", "KaniAliasingState")
+}
+
+/// Whether `module` is the module `name` that one of Kani's library macros generates: `name` at the
+/// root of the Kani library (crate `kani`, `kani_lib!(kani)`), or `kani::name` at the root of
+/// `core` (`kani_lib!(core)`, when verifying the standard library), and it defines the model's
+/// state, the static marked `marker`. A module of the same name in another crate, or one that does
+/// not define that state, is not.
+fn is_kani_model_module(
+    tcx: TyCtxt,
+    module: rustc_span::def_id::DefId,
+    name: &'static str,
+    marker: &str,
+) -> bool {
     use rustc_hir::def::{DefKind, Res};
-    let key = tcx.def_path_hash(module);
+    let key = (tcx.def_path_hash(module), name);
     if let Some(known) = MODEL_MODULES.with(|cache| cache.borrow().get(&key).copied()) {
         return known;
     }
     let path: &[&str] = match tcx.crate_name(module.krate).as_str() {
-        "kani" => &["aliasing"],
-        "core" => &["kani", "aliasing"],
+        "kani" => &[name],
+        "core" => &["kani", name],
         _ => &[],
     };
     let def_path = tcx.def_path(module).data;
     let is_model = tcx.def_kind(module) == DefKind::Mod
         && !path.is_empty()
         && def_path.len() == path.len()
-        && def_path.iter().zip(path).all(|(segment, name)| {
-            segment.data.get_opt_name().is_some_and(|segment| segment.as_str() == *name)
+        && def_path.iter().zip(path).all(|(segment, expected)| {
+            segment.data.get_opt_name().is_some_and(|segment| segment.as_str() == *expected)
         })
         && {
             let children = match module.as_local() {
@@ -5134,8 +5856,7 @@ fn is_aliasing_model_module(tcx: TyCtxt, module: rustc_span::def_id::DefId) -> b
             children.iter().any(|child| match child.res {
                 Res::Def(DefKind::Static { .. }, id) if child.reexport_chain.is_empty() => {
                     let item = rustc_public::CrateItem(rustc_internal::stable(id));
-                    crate::kani_middle::attributes::fn_marker(item).as_deref()
-                        == Some("KaniAliasingState")
+                    crate::kani_middle::attributes::fn_marker(item).as_deref() == Some(marker)
                 }
                 _ => false,
             })

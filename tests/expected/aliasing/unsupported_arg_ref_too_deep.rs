@@ -4,6 +4,9 @@
 
 // The control of `ub_arg_ref_too_deep`: the write happens after the call. Miri accepts it, but the
 // checks still cannot protect the nested reference, so they are inconclusive.
+// Miri also retags the value where it is built (a struct or array literal, a typed write
+// validated under the default retag mode), and the checks cannot track the pointer there
+// either: they fail as unsupported where the value is built, before the call.
 struct W0<'a>(&'a mut i32);
 struct W1<'a>(W0<'a>);
 struct W2<'a>(W1<'a>);

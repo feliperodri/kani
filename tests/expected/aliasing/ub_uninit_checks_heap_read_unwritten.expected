@@ -1,0 +1,2 @@
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u16`
+VERIFICATION:- FAILED

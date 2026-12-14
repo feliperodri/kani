@@ -18,7 +18,7 @@ With Verus 0.2026.10.04.426d8b0 (Rust 1.98.1):
 verus library/kani_core/verus/aliasing_monitor.rs
 ```
 
-Expected: `verification results:: 167 verified, 0 errors`. Nothing in the proof is assumed, admitted or
+Expected: `verification results:: 198 verified, 0 errors`. Nothing in the proof is assumed, admitted or
 `external_body`.
 
 ## What is proved
@@ -59,8 +59,8 @@ All of them also preserve `monitor_wf`.
 ## The tracked byte and the wildcard settle guard
 
 The abstraction is about one location and does not contain it, so the theorems above say
-nothing about which byte is tracked. `monitor_covers` now has a contract (`covers_spec`: range
-membership of the tracked byte), and `monitor_new` one (`initial_fields`). `monitor_initialize`
+nothing about which byte is tracked. `monitor_covers` has a contract (`covers_spec`: range
+membership of the tracked byte), and so has `monitor_new` (`initial_fields`). `monitor_initialize`
 proves in its body that it records the object and offset it is given and clears
 `exposed_values` (`initial_tracking`). Its theorem is unchanged, so callers cannot use that
 fact. A theorem that states it would be a change to the frozen specification.
@@ -109,7 +109,8 @@ the executable code of `kani_aliasing_monitor!` (never to a `verus_spec` clause,
 or this crate): flipped bit operations, dropped mask terms, swapped `is_write`, skipped
 protector and initialized checks, changed comparisons, early or different results. Then it runs
 Verus on each mutant. The runner is a separate script,
-outside the repository. Of 210 mutants covering every function of the monitor, Verus
+outside the repository. It was run before `monitor_covers` and `monitor_new` had contracts. Of
+210 mutants covering every function of the monitor, Verus
 0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
 the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
 for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads, and for I09
@@ -119,11 +120,12 @@ default) was used for the unmutated proof and for some planted survivors, not fo
 catalogue. Seven survivors are equivalent to the original. The other 15 show what
 the theorems leave to the instrumentation and to tests:
 
-- `monitor_covers` and `monitor_new` have no contract, and `monitor_initialize`'s contract does
-  not state the tracked byte or `exposed_values`. A monitor whose `monitor_covers` is always
-  false passed Verus. The access and deallocation wrappers in `aliasing.rs` then return
-  `ACCESS_OK` before they reach the monitor, so those Tree Borrows checks are bypassed. Kani's
-  other checks are not affected.
+- `monitor_covers` and `monitor_new` had no contract then, and a monitor whose `monitor_covers`
+  is always false passed Verus: the access and deallocation wrappers in `aliasing.rs` then
+  return `ACCESS_OK` before they reach the monitor, so those Tree Borrows checks were bypassed.
+  Their contracts since (`covers_spec`, the exact range test, and `initial_fields`) rule that
+  mutant out. `monitor_initialize`'s contract still does not state the tracked byte or
+  `exposed_values`.
 - The theorems do not fix which code an undefined behavior returns. `apply_refines` accepts
   `ACCESS_WRITE_FROZEN` for a read, and the compiler checks that code only after writes
   (`insert_access_checks` in `check_aliasing.rs`). A monitor that reported a read through a
@@ -146,9 +148,11 @@ the theorems leave to the instrumentation and to tests:
 - The wrappers in `aliasing.rs` (pointer to object/offset, coverage of the tracked byte,
   `UnsafeCell` byte masks, passing tags across calls) and the compiler instrumentation in
   `kani-compiler/src/kani_middle/transform/check_aliasing.rs`.
-- The tracked byte: `monitor_covers` and `monitor_new` have no contract, and nothing proves that
-  `monitor_initialize` tracks the byte it is given. `monitor_new`'s state is meant never to be
-  used: `aliasing_initialize` must run first, at harness entry. `EXPOSED_TAG` must reach the
+- The tracked byte: `monitor_initialize`'s theorem does not state which byte it tracks (its body
+  proves that it records the object and offset it is given, `initial_tracking`, but callers
+  cannot use that), and nothing proves that the wrappers pass the right object and offset.
+  `monitor_new`'s state is meant never to be used: `aliasing_initialize` must run first, at
+  harness entry. `EXPOSED_TAG` must reach the
   monitor only after `monitor_note_exposed`.
 - That the instrumentation checks every code an undefined behavior can return after the access
   that returns it. The theorems allow any of `ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and

@@ -6,6 +6,9 @@
 // value. Miri retags every reference in it, the 17th too, which a foreign write through its
 // sibling `m` disabled: that retag reads through a disabled tag. The checks cannot perform it, so
 // they must fail as unsupported rather than pass.
+// Miri retags the value where the literal builds it too (a typed write validated under the
+// default retag mode), and the checks cannot track the pointer past the bound there either:
+// they fail as unsupported at the literal, before the copy.
 #[derive(Clone, Copy)]
 struct Four<'a>(&'a i32, &'a i32, &'a i32, &'a i32);
 struct S<'a>(Four<'a>, Four<'a>, Four<'a>, Four<'a>, &'a mut i32);
