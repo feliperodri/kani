@@ -30,6 +30,11 @@ tests that need more than its 64 tags fail as unsupported: `ok_ret_capacity_on_o
 `ub_ret_capacity_on_one_path`, `ub_unmodeled_protector_capacity`,
 `ub_unmodeled_protector_capacity_mut_cell` and `ok_unpin_reborrow_loop_capacity`.
 
+A few `ub_*` programs use Kani's internals to turn the checks off, which only Kani's own code may
+do: their `.expected` files record the compile error (a private function, a `kanitool` attribute
+written by hand) or the failure as unsupported (the clause guard called outside the contract
+macros).
+
 Where Kani cannot follow a pointer's provenance, the `.expected` file records the inconclusive
 "Kani's aliasing checks do not know which reference this pointer was derived from" failure.
 These change as the checks follow more pointers.

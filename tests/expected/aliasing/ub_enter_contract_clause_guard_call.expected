@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this program: it calls `kani::internal::enter_contract_clause_guard`, which only the contract macros may call, and which turns the checks off until the guard is dropped
+VERIFICATION:- FAILED
