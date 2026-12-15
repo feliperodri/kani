@@ -3254,7 +3254,9 @@ pub proof fn lemma_cfirst_fail_u(tr: Seq<XDrv>, ls: Seq<nat>, us: Seq<(nat, bool
 /// differ from theorem 22's in their choice of exposure slots: for each iteration and resets,
 /// the first `k` tags exposed before the loop and seen exposed in the iteration. The check has
 /// the loop's `usable` clauses `us` (pointers older than the loop, which code after it uses):
-/// the head assumes them and the latch checks them.
+/// the head assumes them and the latch checks them. A path starts the iteration from the run
+/// before the loop: CBMC's first iteration of the loop, which Kani's check runs before the
+/// checked one with the same slot choices, is not part of it.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn theorem_kcontract6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>,

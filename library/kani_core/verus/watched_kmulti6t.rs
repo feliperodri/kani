@@ -233,6 +233,9 @@ pub open spec fn ccatch6(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
 /// unknown tag); at the first initialization of a tag that a slot held at a loop's entry and the
 /// check does not know, through the unknown tag; or at a latch check that fails. The verdict of
 /// the unknown tag and a failed latch check fail closed: Kani reports them as undecided.
+///
+/// A path jumps from a loop's entry to the head it picks: CBMC's first iteration of each loop,
+/// which Kani's check runs first with the same slot choices, is not part of it.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn theorem_kcontract_multi6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,

@@ -110,6 +110,16 @@ macro_rules! kani_aliasing_watched {
         /// With `WATCHED_OPT_POISON`: whether this run had a "cannot check" result.
         #[kanitool::fn_marker = "KaniAliasingWatchedState"]
         static mut WATCHED_POISON: bool = false;
+        /// Whether this run passed the head of a loop with a contract. CBMC checks such a loop by
+        /// running its first iteration from the state where the loop starts, then the checked
+        /// iteration from the havocked state, both with the slot choices made before the loop;
+        /// the head resets the slots to the snapshot's, so the exposure slots that the first
+        /// iteration filled or exposed are free or unexposed again. After a head, an exposure
+        /// that the run's slots cannot follow marks the run instead of stopping it (see
+        /// `watched_aliasing_expose`): stopping there could stop every run that reaches a later
+        /// violation.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_PAST_LOOP_HEAD: bool = false;
         /// Whether `watched_v1` lost a protected reference: one created from a pointer made from
         /// an integer as the root of a wildcard tree past the last one the monitor has room for.
         /// It gets the unknown tag, so no slot can watch it, and a write that its protector makes
@@ -267,6 +277,7 @@ macro_rules! kani_aliasing_watched {
             // The cost options, constants of the run.
             unsafe { *(&raw mut WATCHED_OPTS) = opts };
             unsafe { *(&raw mut WATCHED_POISON) = false };
+            unsafe { *(&raw mut WATCHED_PAST_LOOP_HEAD) = false };
             #[cfg(kani_watched_all)]
             unsafe {
                 *(&raw mut WATCHED_V1_LOST) = false
@@ -600,7 +611,11 @@ macro_rules! kani_aliasing_watched {
         /// Record that the pointer `ptr`, tagged `tag`, was exposed. Only the exposures of
         /// pointers into the tracked allocation count: Miri exposes a tag in the tree of its
         /// allocation. A run whose slots cannot follow every exposed tag while another run's
-        /// can stops here (see `watched_expose`).
+        /// can stops here (see `watched_expose`), unless it passed the head of a loop with a
+        /// contract (`WATCHED_PAST_LOOP_HEAD`): then it sets `many_exposed`, so that every later
+        /// wildcard access is undecided, and goes on. The exposure changes nothing else in the
+        /// state, and only wildcard accesses and the protector ends of runs with a wildcard tree
+        /// read `many_exposed`, so the other verdicts are those of the run without the exposure.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_expose")]
@@ -614,7 +629,13 @@ macro_rules! kani_aliasing_watched {
                 m::watched_expose(s, tag, tracked)
             });
             if !go {
-                super::assume(false);
+                if unsafe { *(&raw const WATCHED_PAST_LOOP_HEAD) } {
+                    wrun!(m, s, {
+                        s.many_exposed = true;
+                    });
+                } else {
+                    super::assume(false);
+                }
             }
         }
 
@@ -895,6 +916,8 @@ macro_rules! kani_aliasing_watched {
                 )
             );
             super::assume(ok);
+            // The exposure slots are the snapshot's from here on (see `WATCHED_PAST_LOOP_HEAD`).
+            unsafe { *(&raw mut WATCHED_PAST_LOOP_HEAD) = true };
             // `WATCHED_OPT_POISON`: CBMC havocs the flag with the loop's write set; at the head it
             // is what it was where the loop started. An iteration with a "cannot check" result
             // ends at its latch (or leaves the loop) poisoned; without `poison` its execution

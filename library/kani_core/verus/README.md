@@ -152,7 +152,9 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   (`ccaught6`): Kani's contract check has a path that reports: the run before the loop; or, for
   any resets, a path through the head of the violation's iteration that reports at it or before
   it; or one through the iteration whose latch check (with the `usable` clauses) fails first
-  that reports in it or fails that check.
+  that reports in it or fails that check. A path starts the iteration from the run before the
+  loop: CBMC's first iteration, which Kani's check runs before it, is not part of it (see "What
+  is not proved").
 - `watched_kframes.rs`: the frame model, the run's calls (`Frame`: entry, body, return) as the
   instrumentation makes them (`frames_ok`): calls nest; only an entry retag protects; a return
   ends the protector of every tag of its frame's entry that is still protected, and a protector
@@ -248,7 +250,9 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   verdict that is not `OK`: at or before the `k = 0` instance's report, at the first
   initialization of a tag the check does not know (through the unknown tag), or at a failing
   latch check. The last two, and any verdict through the unknown tag, fail closed: Kani reports
-  them as undecided. `theorem_kcontract_multi6_frames`: the same with the frame model.
+  them as undecided. `theorem_kcontract_multi6_frames`: the same with the frame model. As in
+  theorem 23, a path jumps from a loop's entry to the head it picks: CBMC's first iteration of
+  each loop, which Kani's check runs first, is not part of it.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -489,6 +493,20 @@ the theorems leave to the instrumentation and to tests:
   protector end, every tag created later and still protected has its own end before the next
   event that is not a protector end) follows from it; Part E's theorems 16 to 23 assume A5, and
   their `_frames` versions the frame model.
+- That Kani's check of a loop with a contract runs the paths of theorems 22 to 26. CBMC checks
+  such a loop by running its first iteration from the state where the loop starts, and then the
+  checked iteration from the havocked state; the code after the loop is reached from the
+  latter. Both start from the slot choices made before the loop, and the theorems' paths leave
+  the first iteration out. The head resets the slots to the snapshot's, so the exposure slots
+  that the first iteration filled or exposed are free or unexposed again at the head. Stopping a
+  run at an exposure its slots cannot follow could then stop every run that reaches a later
+  violation, so after the head of a loop with a contract the wrappers mark such a run instead
+  (`watched_aliasing_expose` and `WATCHED_PAST_LOOP_HEAD` in `aliasing_watched.rs`: it sets
+  `many_exposed`, so every later wildcard access is undecided) and no exposure stops the first
+  iteration or a later one. Without exposure slots (`k = 0`, which Kani uses when no pointer is
+  created from an integer) no exposure ever stops a run. What remains assumed: that the first
+  iteration reports or reaches the checked one, and that the havoc can give the checked
+  iteration the run's values at the head it stands for.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,
