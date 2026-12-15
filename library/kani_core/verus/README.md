@@ -252,7 +252,7 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   latch check. The last two, and any verdict through the unknown tag, fail closed: Kani reports
   them as undecided. `theorem_kcontract_multi6_frames`: the same with the frame model. As in
   theorem 23, a path jumps from a loop's entry to the head it picks: CBMC's first iteration of
-  each loop, which Kani's check runs first, is not part of it.
+  each loop, which Kani's check runs first, is not part of it (theorem 29 adds it).
 - `watched_kdfcc.rs`: `theorem_kcontract_dfcc` (theorem 27, one loop, without exposure slots, as
   CBMC runs the check). CBMC checks a loop with a contract in two passes: the base pass runs the
   head and the first iteration from the state where the loop starts; after it, `STEP` havocs
@@ -288,6 +288,37 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   reset, some path of the check reports or fails a latch check. `lemma_khead_roots`,
   `lemma_klatch_roots`: the head and the latch read the roots only at the slots filled in the
   snapshot. `theorem_kcontract_multi_dfcc_frames`: the same with the frame model.
+- `watched_kbook.rs`: the exposure bookkeeping. `xbx` relates two states that are equal except
+  for which tags are marked exposed (each slot's `exposed` and `cexposed` bits, `root_exposed`,
+  `unknown_exposed` and `many_exposed`). Without wildcard trees and pointers created from
+  integers, every step but an exposure keeps it, with the same verdict (`lemma_cnext_bx`), and
+  so do the head, the latch check and the `usable` clauses. `xnext_w` is the step after the
+  head of a loop with a contract: an exposure that the slots cannot follow sets `many_exposed`
+  and passes, and every exposure keeps `xbx` with the state before it (`lemma_cnext_w`);
+  `crun_w` and `cst_w` are the contract runs with it.
+- `watched_kdfcc6m.rs`: the check's paths through several loops with exposure slots, as CBMC
+  runs it (`cfrom6d`): theorem 26's, where a path that takes a head `h >= 1` of an execution
+  first runs its base pass, as in theorem 28. In a base pass the steps are `xnext_w`'s, and the
+  executions inside it take their heads from a second plan (`bplan`), which a path reads only at
+  the executions it visits (`lemma_cfrom6d_bplan`).
+- `watched_kdfcc6b.rs`: the base pass of an execution whose head the plan picks after the first
+  runs over a part of the run where the path's virtual run keeps no exposure and the instance
+  gives no tag created there an exposure slot (`lemma_cregion6`). There the check's state is
+  related (`xbx`) to a shadow, the state of theorem 26's path that takes every exposure through
+  the unknown tag (`crho_x`), which is one of theorem 26's positions (`cat6m`); every event
+  keeps the relation and the verdict (`lemma_cev6b`, `lemma_cseg6b`), and so do the heads
+  (`lemma_chead_bx`).
+- `watched_kdfcc6r.rs`, `watched_kdfcc6t.rs`: `theorem_kcontract_multi_dfcc6` (theorem 29,
+  several and nested loops, any `k`, as CBMC runs the check). A base pass's case analysis
+  (`lemma_cbmain6`, `lemma_cbloop6`) is theorem 28's on the shadow: it reaches the end of the
+  first iteration, or reports at a latch check or at an initialization of a tag the check does
+  not know. The main recursion (`lemma_cmain6d`, `lemma_cloop6d`) is theorem 26's, with each
+  base pass (`lemma_cbase6d`, which starts it from the snapshot as its own shadow) before the
+  step pass. Conclusion (`ccatch6d`): under theorem 26's hypotheses, for any start, any number
+  of exposure slots and any roots `rts(i)` of each loop execution, whatever pointers the paths
+  reset, some path of the check as CBMC runs it reports, with the first iteration of every
+  execution it enters at a later head. `theorem_kcontract_multi_dfcc6_frames`: the same with
+  the frame model.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -359,7 +390,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `2206 verified, 0 errors`, and `2216 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `2293 verified, 0 errors`, and `2303 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
 so the mask code (`watched_impl_m.rs`) and the boolean `k`-slot code (`watched_impl_k.rs`), whose
@@ -430,11 +461,15 @@ ancestors, protector and cell; their permissions only move down (Reserved, Activ
 Disabled); and the loop's roots, the ancestors of every tag it accesses through, only see local
 accesses. The proof that this is sound has three parts:
 
-1. Every operation keeps `loop_rel` (`lemma_loop_apply`, `lemma_loop_access`,
+1. Every operation keeps `loop_rel` without roots (`lemma_loop_apply`, `lemma_loop_access`,
    `lemma_loop_wildcard`, `lemma_loop_dealloc`, `lemma_loop_end_protector`,
    `lemma_loop_new_borrow`, `lemma_loop_expose`, `lemma_loop_store`, `lemma_loop_return`), from
-   the operations' theorems above. The conditions: accesses act through descendants of the
-   roots, or the loop has no roots; functions called in the loop return in it.
+   the operations' theorems above, if the functions called in the loop return in it. What the
+   head assumes from the loop's roots, writers and `actives` is decided where each iteration
+   ends: `monitor_loop_latch`, `monitor_loop_valid` and `monitor_loop_reserved` decide
+   `loop_latch_ok`, `loop_valid_ok` and `loop_reserved_ok`, and `lemma_loop_latch` adds the
+   roots to the relation. So the compiler's account of what the loop accesses only affects
+   precision: an iteration that breaks one of these assumptions fails as undecided.
 2. Dropping the tags created by earlier iterations keeps the state well formed and the other
    tags unchanged (`lemma_project`).
 3. For every well-formed state in the relation, some choice of the nondeterministic values makes
@@ -514,8 +549,13 @@ the theorems leave to the instrumentation and to tests:
 - That `exposed_values` and the tracked byte don't change during a loop except `exposed_values`
   becoming true (`lemma_loop_head_sound` assumes it; the operations' theorems are about the
   abstraction, which doesn't contain these fields).
-- That the compiler's roots satisfy the conditions of part 1 (`loop_roots` in
-  `check_aliasing.rs`, `aliasing_loop_root_tag` in `aliasing.rs`).
+- That the checks where an iteration ends run, with the masks the head used, wherever an
+  iteration of a loop with a contract ends (`check_aliasing.rs`; another edge back to the head
+  fails as unsupported). The compiler's roots (`loop_roots` in `check_aliasing.rs`,
+  `aliasing_loop_root_tag` in `aliasing.rs`) are not trusted: in both monitors those checks
+  decide what the head assumes from them (part 1, and `theorem_khead_cover`, which holds for
+  any masks). For the tag table, part 1's lemmas and the latch lemmas are composed in comments,
+  not in one theorem.
 - That dropping the tags of a returning function is sound: it relies on the instrumentation
   recording, with `monitor_store`, every tag it stores in shadow memory, and giving the other
   pointers read from memory the unknown tag.
@@ -528,7 +568,7 @@ the theorems leave to the instrumentation and to tests:
   protector end, every tag created later and still protected has its own end before the next
   event that is not a protector end) follows from it; Part E's theorems 16 to 23 assume A5, and
   their `_frames` versions the frame model.
-- That Kani's check of a loop with a contract runs the paths of theorems 22 to 28. CBMC checks
+- That Kani's check of a loop with a contract runs the paths of theorems 22 to 29. CBMC checks
   such a loop by running its first iteration from the state where the loop starts, and then the
   checked iteration from the havocked state; the code after the loop is reached from the
   latter. Both start from the slot choices made before the loop, and the theorems' paths leave
@@ -540,11 +580,11 @@ the theorems leave to the instrumentation and to tests:
   `many_exposed`, so every later wildcard access is undecided) and no exposure stops the first
   iteration or a later one. Without exposure slots (`k = 0`, which Kani uses when no pointer is
   created from an integer) no exposure ever stops a run. Theorems 27 (one loop) and 28 (several
-  and nested loops) include the first iteration without exposure slots: every base pass reports
-  or reaches its step pass. What remains assumed: that the havoc can give the checked iteration
-  the run's values at the head it stands for (the invariant holds at every head of the run, and
-  the write set holds what the loop writes); and, with exposure slots, that the first iteration
-  of each loop reports or reaches the checked one.
+  and nested loops) include the first iteration without exposure slots, and theorem 29 (several
+  and nested loops) with them: every base pass reports or reaches its step pass. What remains
+  assumed: that the havoc can give the checked iteration the run's values at the head it stands
+  for (the invariant holds at every head of the run, and the write set holds what the loop
+  writes).
 - That the roots of a loop execution are a function of the state where the path enters it, as
   theorem 28 takes them (`rts(i, de)`). The head computes them from the codes of the tags of the
   pointers the loop does not write (`watched_aliasing_loop_root_tag`), and from the slots' tags
@@ -553,13 +593,16 @@ the theorems leave to the instrumentation and to tests:
   havoc leaves the monitor's state as the base pass left it, the slots filled at the entry hold
   the same tags with the same ancestors there, so the step pass's roots agree with the base
   pass's at those slots, and the head and the latch read no other bit (`lemma_khead_roots`,
-  `lemma_klatch_roots`).
+  `lemma_klatch_roots`). The other theorems take the roots fixed for each execution (`r`,
+  `rts(i)`), the same on every path. With exposure slots (theorems 23, 26 and 29) this is
+  assumed: the roots a head computes could depend on the slot choices made before it, which
+  follow the path's plan, and the plan reads the roots.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,
-  without and with exposure slots.
-- That `lx` lists every loop execution of the run, with its place (theorems 25 and 26), as `ls`
-  lists a loop's heads in theorems 22 and 23.
+  without and with exposure slots, and theorems 28 and 29 as CBMC runs the check.
+- That `lx` lists every loop execution of the run, with its place (theorems 25, 26, 28 and 29),
+  as `ls` lists a loop's heads in theorems 22, 23 and 27.
 - That the compiler's `may_wild` hint is set at every site whose pointer may be one created from
   an integer (theorem 19m assumes it: `mx_hints_ok`). A wrong hint at an access or a
   deallocation fails closed, but at a retag it drops the new tag without a verdict.

@@ -156,6 +156,26 @@ pub mod watched_kdfccm;
 #[path = "watched_kdfccr.rs"]
 pub mod watched_kdfccr;
 
+/// The exposure bookkeeping, and the exposures after a loop head.
+#[path = "watched_kbook.rs"]
+pub mod watched_kbook;
+
+/// Several loops and nested loops with exposure slots as CBMC runs the check: the paths.
+#[path = "watched_kdfcc6m.rs"]
+pub mod watched_kdfcc6m;
+
+/// Several loops and nested loops with exposure slots as CBMC runs the check: the base passes.
+#[path = "watched_kdfcc6b.rs"]
+pub mod watched_kdfcc6b;
+
+/// Several loops and nested loops with exposure slots as CBMC runs the check: the case analysis.
+#[path = "watched_kdfcc6r.rs"]
+pub mod watched_kdfcc6r;
+
+/// Theorem 29: several loops and nested loops with exposure slots, as CBMC runs the check.
+#[path = "watched_kdfcc6t.rs"]
+pub mod watched_kdfcc6t;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.
