@@ -764,13 +764,16 @@ impl GotocHook for AliasingShadowField {
                 gcx.codegen_place_stable(assign_to, loc)
             );
             let ret_type = ret_place.goto_expr.typ().clone();
-            // The C front end gives `__CPROVER_get_field` the return type `int`
-            // (`c_typecheck_shadow_memory_builtin.cpp`); use the same, as `kani_lib.c` calls it too.
-            let get_type = Type::signed_int(32);
-            let get = shadow_builtin(gcx, "__CPROVER_get_field", get_type.clone(), loc);
+            // Read the field with its own type, although CBMC's C front end gives
+            // `__CPROVER_get_field` the return type `int` (`kani_lib.c` may call it too; the linker
+            // accepts the two declarations, which have no body). When the pointer may be null or
+            // invalid, symbolic execution merges the object's value, of the field's type, with the
+            // field's default value, converted to the type of the call's result; CBMC 6.11.0 aborts
+            // if the two types differ.
+            let get = shadow_builtin(gcx, "__CPROVER_get_field", field_type.clone(), loc);
             let (value, decl) = gcx.decl_temp_variable(
-                get_type.clone(),
-                Some(Expr::int_constant(0, get_type)),
+                field_type.clone(),
+                Some(Expr::int_constant(0, field_type)),
                 loc,
             );
             stmts.push(decl);
