@@ -277,7 +277,7 @@ macro_rules! kani_aliasing_watched {
             // The cost options, constants of the run.
             unsafe { *(&raw mut WATCHED_OPTS) = opts };
             unsafe { *(&raw mut WATCHED_POISON) = false };
-            unsafe { *(&raw mut WATCHED_PAST_LOOP_HEAD) = false };
+            unsafe { WATCHED_PAST_LOOP_HEAD = false };
             #[cfg(kani_watched_all)]
             unsafe {
                 *(&raw mut WATCHED_V1_LOST) = false
@@ -632,7 +632,7 @@ macro_rules! kani_aliasing_watched {
                 m::watched_expose(s, tag, tracked)
             });
             if !go {
-                if unsafe { *(&raw const WATCHED_PAST_LOOP_HEAD) } {
+                if unsafe { WATCHED_PAST_LOOP_HEAD } {
                     wrun!(m, s, {
                         s.many_exposed = true;
                     });
@@ -854,6 +854,13 @@ macro_rules! kani_aliasing_watched {
             }
         }
 
+        /// Set `WATCHED_PAST_LOOP_HEAD`, with a direct write and the pointer checks off, as the
+        /// wrappers access the model's statics elsewhere: the model adds no check to the program.
+        #[kanitool::disable_checks(pointer)]
+        fn watched_mark_past_loop_head() {
+            unsafe { WATCHED_PAST_LOOP_HEAD = true };
+        }
+
         /// Where an iteration of a loop with a contract starts, after CBMC havocked the loop's
         /// write set: let the state be any state that some number of iterations can reach from
         /// `snapshot`, the state where the loop started (`watched_loop_head`). Returns the roots
@@ -920,7 +927,7 @@ macro_rules! kani_aliasing_watched {
             );
             super::assume(ok);
             // The exposure slots are the snapshot's from here on (see `WATCHED_PAST_LOOP_HEAD`).
-            unsafe { *(&raw mut WATCHED_PAST_LOOP_HEAD) = true };
+            watched_mark_past_loop_head();
             // `WATCHED_OPT_POISON`: CBMC havocs the flag with the loop's write set; at the head it
             // is what it was where the loop started. An iteration with a "cannot check" result
             // ends at its latch (or leaves the loop) poisoned; without `poison` its execution
