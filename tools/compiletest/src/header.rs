@@ -194,6 +194,12 @@ pub fn make_test_description<R: Read>(
         (true, Some("fixme test"))
     } else if file_path.contains("ignore") {
         (true, Some("ignore test"))
+    } else if file_path.contains("/watched-only/")
+        && std::env::var("KANI_ALIASING_MONITOR").is_ok_and(|m| m == "table")
+    {
+        // Tests of rules that only the watched-tag monitor has: the tag-table monitor, which
+        // comparison runs select with `KANI_ALIASING_MONITOR=table`, decides them differently.
+        (true, Some("watched-tag monitor only"))
     } else {
         (false, None)
     };

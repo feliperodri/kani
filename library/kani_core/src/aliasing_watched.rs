@@ -118,6 +118,17 @@ macro_rules! kani_aliasing_watched {
         /// that the run's slots cannot follow marks the run instead of stopping it (see
         /// `watched_aliasing_expose`): stopping there could stop every run that reaches a later
         /// violation.
+        ///
+        /// The head also copies from the snapshot what the iterations it stands for did to the
+        /// exposed tags and to the wildcard trees, which pointers created from integers read.
+        /// After a head an access through such a pointer, or through a tag of a wildcard tree, is
+        /// undecided on the runs where the head chose `unknown_exposed`, and the wrappers fail
+        /// closed on the rest: a protector end runs with `many_exposed` set
+        /// (`watched_aliasing_end_protector`), so it is undecided while a slot holds a tag of a
+        /// wildcard tree; and a retag into the tracked allocation through such a pointer or
+        /// such a tag sets `lost` (`watched_lose_past_loop_head`), so every later access and
+        /// protector end is undecided. Without pointers created from integers neither rule
+        /// changes a verdict.
         #[kanitool::fn_marker = "KaniAliasingWatchedState"]
         static mut WATCHED_PAST_LOOP_HEAD: bool = false;
         /// Whether `watched_v1` lost a protected reference: one created from a pointer made from
@@ -483,10 +494,18 @@ macro_rules! kani_aliasing_watched {
                 let was = unsafe { *(&raw const WATCHED_V1_LOST) };
                 unsafe { *(&raw mut WATCHED_V1_LOST) = was | lost };
             }
-            wrun!(m, s, {
+            let past_head = unsafe { WATCHED_PAST_LOOP_HEAD };
+            let (tag, wild) = wrun!(m, s, {
                 let covers = m::watched_covers(s, obj, offset, size);
                 let cell = win_cell!(m, s, obj, offset, size, cell_mask);
                 let in_object = s.tracked_object_id == obj;
+                // Into the tracked allocation, through a pointer created from an integer or a tag
+                // of a wildcard tree (in the state before the retag, which may start a tree).
+                let wild = in_object
+                    & ((may_wild & (parent == m::WATCHED_EXPOSED_TAG))
+                        | ((parent < m::WATCHED_OTHER_TAG)
+                            & (s.tree_count != 0)
+                            & (m::watched_tree_of(s, parent) != 0)));
                 // `any_raw` is a hook, which the checks do not instrument.
                 let choice: u8 = super::any_raw();
                 // `tmut`: a shared reference never fills `T` (slot 1). Its protector end is a
@@ -497,7 +516,7 @@ macro_rules! kani_aliasing_watched {
                 } else {
                     choice
                 };
-                m::watched_new_borrow_hint(
+                let tag = m::watched_new_borrow_hint(
                     s,
                     parent,
                     in_object,
@@ -509,8 +528,13 @@ macro_rules! kani_aliasing_watched {
                     is_strong,
                     choice,
                     may_wild,
-                )
-            })
+                );
+                (tag, wild)
+            });
+            if past_head & wild {
+                watched_lose_past_loop_head();
+            }
+            tag
         }
 
         /// `watched_aliasing_new_borrow_bytes` for a reference to the `size_of::<T>()` bytes at
@@ -660,7 +684,18 @@ macro_rules! kani_aliasing_watched {
             if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
-            let code = wrun!(m, s, { m::watched_end_protector(s, tag) });
+            // After a loop head, the iterations the head stands for may have exposed more tags
+            // than the slots hold (see `WATCHED_PAST_LOOP_HEAD`): the end runs as with
+            // `many_exposed`, which it reads and does not change, and which stays as it was for
+            // the accesses after it.
+            let past_head = unsafe { WATCHED_PAST_LOOP_HEAD };
+            let code = wrun!(m, s, {
+                let many = s.many_exposed;
+                s.many_exposed = many | past_head;
+                let code = m::watched_end_protector(s, tag);
+                s.many_exposed = many;
+                code
+            });
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
             watched_poison(code)
@@ -859,6 +894,22 @@ macro_rules! kani_aliasing_watched {
         #[kanitool::disable_checks(pointer)]
         fn watched_mark_past_loop_head() {
             unsafe { WATCHED_PAST_LOOP_HEAD = true };
+        }
+
+        /// Set `lost` after a retag into the tracked allocation through a pointer created from
+        /// an integer, or through a tag of a wildcard tree, past a loop head (see
+        /// `WATCHED_PAST_LOOP_HEAD`): the head copied the snapshot's wildcard trees, so the
+        /// trees and their capacity are not those of the iterations it stands for. As in
+        /// `watched_mark_past_loop_head`, every monitor's flag is set (`WATCHED_V1_LOST` for
+        /// `watched_v1`): only the state of the monitor that runs is read.
+        #[kanitool::disable_checks(pointer)]
+        fn watched_lose_past_loop_head() {
+            unsafe { WATCHED_M.lost = true };
+            #[cfg(kani_watched_all)]
+            unsafe {
+                WATCHED_K.lost = true;
+                WATCHED_V1_LOST = true;
+            }
         }
 
         /// Where an iteration of a loop with a contract starts, after CBMC havocked the loop's

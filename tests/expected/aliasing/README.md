@@ -28,7 +28,10 @@ exposure slots, three by default, `KANI_ALIASING_EXPOSE_SLOTS`), with no bound o
 tags. With the tag-table monitor, kept for comparison runs (`KANI_ALIASING_MONITOR=table`), the
 tests that need more than its 64 tags fail as unsupported: `ok_ret_capacity_on_one_path`,
 `ub_ret_capacity_on_one_path`, `ub_unmodeled_protector_capacity`,
-`ub_unmodeled_protector_capacity_mut_cell` and `ok_unpin_reborrow_loop_capacity`.
+`ub_unmodeled_protector_capacity_mut_cell` and `ok_unpin_reborrow_loop_capacity`. The tests in
+`watched-only/` check rules that only the watched-tag monitor has (after the head of a loop with a
+contract, pointers created from integers make later results undecided); the tag table decides them
+differently, so compiletest ignores them when `KANI_ALIASING_MONITOR=table`.
 
 A few `ub_*` programs use Kani's internals to turn the checks off, which only Kani's own code may
 do: their `.expected` files record the compile error (a private function, a `kanitool` attribute
