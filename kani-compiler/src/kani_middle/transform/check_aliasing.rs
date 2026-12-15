@@ -786,7 +786,7 @@ pub fn cost_opt(name: &str) -> bool {
 
 /// The models of the watched-tag monitor that replace the tag-table monitor's
 /// (`kani_core::kani_aliasing_watched!`). The others are shared.
-const WATCHED_MODELS: [(KaniModel, KaniModel); 25] = [
+const WATCHED_MODELS: [(KaniModel, KaniModel); 26] = [
     (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
     (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
     (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
@@ -805,6 +805,7 @@ const WATCHED_MODELS: [(KaniModel, KaniModel); 25] = [
     (KaniModel::AliasingLoopRootObject, KaniModel::WatchedLoopRootObject),
     (KaniModel::AliasingLoopRootTag, KaniModel::WatchedLoopRootTag),
     (KaniModel::AliasingLoopRootPtr, KaniModel::WatchedLoopRootPtr),
+    (KaniModel::AliasingLoopRootRange, KaniModel::WatchedLoopRootRange),
     (KaniModel::AliasingLoopRoots, KaniModel::WatchedLoopRoots),
     (KaniModel::AliasingNewBorrow, KaniModel::WatchedNewBorrow),
     (KaniModel::AliasingNewBorrowBytes, KaniModel::WatchedNewBorrowBytes),
@@ -2001,13 +2002,17 @@ enum Action {
     /// (statics, constants) that the functions it runs access directly, given by constant
     /// pointers to them; each with whether the loop may write through it (`globals_write` for
     /// all globals), and for a tag, a pointer that has it if one is known (`loop_roots`). `all` if
-    /// they are unknown.
+    /// they are unknown. `carried`: the tag locals of the pointers the loop carries (with
+    /// footprints), whose roots count at every byte of their objects, never only at their
+    /// pointees': the roots of such a loop are evaluated where it starts (`FpLoopSetMasks`), and
+    /// a carried pointer may point elsewhere in its iterations.
     LoopRoots {
         all: bool,
         tags: Vec<(TagValue, bool, Option<Place>)>,
         objects: Vec<(Place, bool)>,
         globals: Vec<MirConst>,
         globals_write: bool,
+        carried: Vec<Local>,
     },
     /// A pointer tagged with the exposed tag is created.
     NoteExposed,
@@ -7232,7 +7237,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
             }
-            Action::LoopRoots { all, tags, mut objects, globals, globals_write } => {
+            Action::LoopRoots { all, tags, mut objects, globals, globals_write, carried } => {
                 let roots = self.model(KaniModel::AliasingLoopRoots, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(
@@ -7248,6 +7253,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 );
                 let root_tag = self.model(KaniModel::AliasingLoopRootTag, vec![]);
                 for (tag, is_write, ptr) in tags {
+                    let whole = matches!(&tag, TagValue::Local(local) if carried.contains(local));
                     let tag = self.tag_operand(body, tag, source, position);
                     let is_write = Operand::Constant(ConstOperand {
                         span,
@@ -7257,13 +7263,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     let ret = unit_place(body, span);
                     match ptr {
                         Some(ptr) => {
-                            let pointee = ptr
-                                .ty(body.locals())
-                                .unwrap()
-                                .kind()
-                                .builtin_deref(true)
-                                .unwrap()
-                                .ty;
+                            let ptr_ty = ptr.ty(body.locals()).unwrap();
+                            let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                            // A reference's root counts only at its pointee's bytes, unless the
+                            // loop carries the reference (see `Action::LoopRoots`).
+                            let root = if ptr_ty.kind().is_ref() && !whole {
+                                KaniModel::AliasingLoopRootRange
+                            } else {
+                                KaniModel::AliasingLoopRootPtr
+                            };
                             let ptr = self.raw_ptr_operand(
                                 body,
                                 Operand::Copy(ptr),
@@ -7271,7 +7279,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 source,
                                 position,
                             );
-                            let model = self.model(KaniModel::AliasingLoopRootPtr, vec![pointee]);
+                            let model = self.model(root, vec![pointee]);
                             body.insert_call(
                                 &model,
                                 source,
@@ -9945,7 +9953,11 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// allocation, so if that pointer does not point into the tracked object, no access through the
 /// tag or its descendants reaches the tracked byte, and the root adds nothing
 /// (`aliasing_loop_root_ptr`). Without it, a write through a raw pointer to one local made every
-/// tag of another local loose at the head.
+/// tag of another local loose at the head. A reference's root adds nothing either where the
+/// tracked byte is outside its pointee (`aliasing_loop_root_range`): accesses there through its
+/// descendants, which Tree Borrows allows, fail the latch check, and two disjoint halves of one
+/// array, written in one loop, keep each other's slots. A reference the loop carries is the
+/// exception: it may point elsewhere in later iterations than where the roots are evaluated.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,
@@ -10172,7 +10184,9 @@ fn loop_roots<'w>(
     } else {
         Action::ForgetAll
     };
-    (Action::LoopRoots { all, tags, objects, globals, globals_write }, forget)
+    let mut carried: Vec<Local> = carried.iter().copied().collect();
+    carried.sort();
+    (Action::LoopRoots { all, tags, objects, globals, globals_write, carried }, forget)
 }
 
 /// Whether the intrinsic `name` returns a value it reads through a pointer it is passed: the

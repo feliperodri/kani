@@ -926,6 +926,26 @@ macro_rules! kani_aliasing_watched {
             }
         }
 
+        /// `watched_aliasing_loop_root_ptr` for the tag `tag` of the reference or `Box` `ptr`: the
+        /// root counts only if the tracked byte is one of its pointee's (see
+        /// `aliasing_loop_root_range`; the check where an iteration ends covers the rest).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedLoopRootRangeModel"]
+        fn watched_aliasing_loop_root_range<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let covers = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => {
+                    let offset = super::mem::pointer_offset(thin);
+                    wrun!(m, s, { m::watched_covers(s, obj, offset, size) })
+                }
+                None => obj == wrun!(m, s, { s.tracked_object_id }),
+            };
+            if covers {
+                watched_aliasing_loop_root_tag(tag, is_write);
+            }
+        }
+
         /// The loop accesses the `size` bytes at `ptr` directly, through the root tag, and may
         /// write them if `is_write` (see `aliasing_loop_root_object`): if they contain the
         /// tracked byte, every slot sees a foreign access, and, for a write, may be written

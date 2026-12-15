@@ -273,6 +273,26 @@ macro_rules! kani_aliasing {
             }
         }
 
+        /// `aliasing_loop_root_ptr` for the tag `tag` of the reference or `Box` `ptr`: the root
+        /// counts only if the tracked byte is one of its pointee's. Tree Borrows lets pointers
+        /// derived from the reference reach bytes outside its pointee, but an iteration that
+        /// changes a slot this way fails the check where it ends (`aliasing_loop_latch`), which
+        /// checks what the head assumed from the roots: two disjoint halves of one array, written
+        /// in one loop, then keep each other's slots.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingLoopRootRangeModel"]
+        fn aliasing_loop_root_range<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let covers = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => monitor_covers(state!(), obj, super::mem::pointer_offset(thin), size),
+                None => obj == state!().tracked_object_id,
+            };
+            if covers {
+                aliasing_loop_root_tag(tag, is_write);
+            }
+        }
+
         /// The loop accesses the `size` bytes at `ptr` directly (through the root tag of their
         /// allocation), and may write them if `is_write`: if they contain the tracked byte, only
         /// the root sees local accesses (and, for a write, local writes, which may be local to
