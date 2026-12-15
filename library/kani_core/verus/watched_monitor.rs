@@ -144,6 +144,18 @@ pub mod watched_kmulti6r;
 #[path = "watched_kmulti6t.rs"]
 pub mod watched_kmulti6t;
 
+/// Theorem 27: one loop, as CBMC runs the check (its first iteration, then the checked one).
+#[path = "watched_kdfcc.rs"]
+pub mod watched_kdfcc;
+
+/// Several loops and nested loops as CBMC runs the check: the paths.
+#[path = "watched_kdfccm.rs"]
+pub mod watched_kdfccm;
+
+/// Several loops and nested loops as CBMC runs the check: the case analysis and theorem 28.
+#[path = "watched_kdfccr.rs"]
+pub mod watched_kdfccr;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.
