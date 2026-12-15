@@ -2879,7 +2879,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         match &block.terminator.kind {
             TerminatorKind::Drop { place, .. } => {
                 let ty = place.ty(body.locals()).unwrap();
-                callee_reach(Instance::resolve_drop_in_place(ty))
+                // A drop's glue reaches through what it drops: its loads of pointers do not make
+                // the root tag a root (`Reach::loads`), and the latch check covers what it does
+                // through them.
+                let mut reach = callee_reach(Instance::resolve_drop_in_place(ty));
+                reach.loads &= reach.all;
+                reach
             }
             TerminatorKind::Call { func, .. } => {
                 if self.is_loop_contract_register(body, func) {
@@ -5427,9 +5432,8 @@ fn loop_roots<'w>(
     let mut defs: HashMap<Local, Vec<Def>> = HashMap::new();
     // Each use: the tag, the place accessed through it (if any), and whether it may write.
     let mut uses: Vec<(TagValue, Option<Place>, bool)> = vec![];
-    let mut calls = callees.all;
-    // Whether the loop may write through a pointer that a call returned, which may come from a
-    // global the callee accessed through the root tag.
+    // Whether the loop may write through a pointer that a call returned, which may point into a
+    // global the callee names.
     let mut calls_write = false;
     for (_, before, after) in &instructions {
         let actions: Vec<&Action> = before.iter().chain(after.iter()).collect();
@@ -5465,7 +5469,6 @@ fn loop_roots<'w>(
                     uses.push((parent.clone(), Some(place.clone()), true));
                 }
                 Action::PushCall { tags, .. } => {
-                    calls = true;
                     uses.extend(tags.iter().map(|tag| (tag.clone(), None, true)));
                 }
                 Action::SetTag { tag_local, value } => {
@@ -5522,7 +5525,6 @@ fn loop_roots<'w>(
                                     work.push((value.clone(), place.clone(), is_write))
                                 }
                                 Def::Call(call_tags) => {
-                                    calls = true;
                                     calls_write |= is_write;
                                     work.extend(
                                         call_tags.iter().map(|tag| (tag.clone(), None, is_write)),
@@ -5535,10 +5537,17 @@ fn loop_roots<'w>(
             },
         }
     }
-    let globals_write = callees.all || callees.writes;
-    if calls {
-        // A callee may access a static directly.
-        tags.push((TagValue::Const(ROOT_TAG), globals_write || calls_write));
+    // The callees reach memory through what the loop passes them (the uses of calls above), the
+    // globals they name (root objects, written if a callee may write memory or the loop writes
+    // through a pointer a call returned, which may point into one of them), and, if they may
+    // reach memory the scan cannot name or load a pointer from memory (whose tag need not descend
+    // from what the loop passes), the root tag. A call returns a pointer derived from its
+    // arguments (`Def::Call`), a pointer into a global it names, or one into memory the scan
+    // cannot name or loaded from memory: only then can the loop's write through it be foreign to
+    // the arguments' roots.
+    let globals_write = callees.all || callees.writes || calls_write;
+    if callees.all || callees.loads {
+        tags.push((TagValue::Const(ROOT_TAG), true));
     }
     let globals = callees.globals.into_iter().map(|(_, constant)| constant).collect();
     let tags = tags
@@ -5553,6 +5562,13 @@ fn loop_roots<'w>(
         })
         .collect();
     Action::LoopRoots { all, tags, objects, globals, globals_write }
+}
+
+/// Whether the intrinsic `name` returns a value it reads through a pointer it is passed: the
+/// loads, and the atomic operations, which return the old value (fences take no pointer).
+fn loads_through_pointer(name: &str) -> bool {
+    matches!(name, "read_via_copy" | "volatile_load" | "unaligned_volatile_load")
+        || name.starts_with("atomic_")
 }
 
 /// The intrinsics that are passed pointers but write no memory: they compute with pointers or
@@ -5601,16 +5617,23 @@ struct Reach {
     /// (`all`). Otherwise their accesses through the root tag only read, which disables no
     /// tag, so the global allocations and the root tag are not write roots of the loop.
     writes: bool,
+    /// Whether they may load a value that may hold a pointer from memory, through a dereference
+    /// or an intrinsic that loads (`loads_through_pointer`): they may access through it or return
+    /// it, and its tag need not descend from what the loop passes. The root tag is then a root of
+    /// a loop that calls them (`loop_roots`); the loads of a drop's glue do not count
+    /// (`Instrumenter::callee_reach`).
+    loads: bool,
 }
 
 impl Reach {
     fn everything() -> Reach {
-        Reach { all: true, globals: vec![], writes: true }
+        Reach { all: true, globals: vec![], writes: true, loads: true }
     }
 
     fn merge(&mut self, other: Reach) {
         self.all |= other.all;
         self.writes |= other.writes;
+        self.loads |= other.loads;
         for (id, constant) in other.globals {
             if !self.globals.iter().any(|(known, _)| *known == id) {
                 self.globals.push((id, constant));
@@ -5633,8 +5656,27 @@ impl Reach {
 fn callee_reach(start: Instance) -> Reach {
     struct Scan {
         reach: Reach,
+        /// The locals of the body being scanned.
+        locals: Vec<rustc_public::mir::LocalDecl>,
+    }
+    impl Scan {
+        /// A value that may hold a pointer, read through a dereference: a pointer loaded from
+        /// memory, which the callee may access through or return.
+        fn loads_pointer(&mut self, place: &Place) {
+            if place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+                && place.ty(&self.locals).map_or(true, |ty| !holds_no_pointers(ty, 0))
+            {
+                self.reach.loads = true;
+            }
+        }
     }
     impl MirVisitor for Scan {
+        fn visit_operand(&mut self, operand: &Operand, location: Location) {
+            if let Operand::Copy(place) | Operand::Move(place) = operand {
+                self.loads_pointer(place);
+            }
+            self.super_operand(operand, location);
+        }
         fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
             match constant.kind() {
                 ConstantKind::Allocated(alloc) => {
@@ -5647,6 +5689,7 @@ fn callee_reach(start: Instance) -> Reach {
                                 all: leads_to_mutable,
                                 globals: vec![(id, constant.clone())],
                                 writes: leads_to_mutable,
+                                loads: false,
                             });
                         }
                         None => self.reach.all |= !points_to_immutable(alloc),
@@ -5663,6 +5706,9 @@ fn callee_reach(start: Instance) -> Reach {
                     | Rvalue::Cast(CastKind::PointerWithExposedProvenance, _, _)
             ) {
                 self.reach.all = true;
+            }
+            if let Rvalue::CopyForDeref(place) = rvalue {
+                self.loads_pointer(place);
             }
             self.super_rvalue(rvalue, location);
         }
@@ -5686,7 +5732,7 @@ fn callee_reach(start: Instance) -> Reach {
             self.super_statement(stmt, location);
         }
     }
-    let mut scan = Scan { reach: Reach::default() };
+    let mut scan = Scan { reach: Reach::default(), locals: vec![] };
     let mut seen: HashSet<Instance> = HashSet::new();
     let mut work = vec![start];
     while let Some(instance) = work.pop() {
@@ -5720,6 +5766,7 @@ fn callee_reach(start: Instance) -> Reach {
         }
         let Some(body) = instance.body() else { return Reach::everything() };
         let returns = returning_blocks(&body);
+        scan.locals = body.locals().to_vec();
         for (bb, block) in body.blocks.iter().enumerate() {
             if !returns[bb] {
                 continue;
@@ -5743,10 +5790,20 @@ fn callee_reach(start: Instance) -> Reach {
                     // the call. One that is passed a pointer may write through it, unless it
                     // only reads or computes with pointers.
                     if let Some(intrinsic) = def.as_intrinsic() {
-                        if passes_pointers
-                            && !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
-                        {
+                        let name = intrinsic.fn_name();
+                        if passes_pointers && !NON_WRITING_INTRINSICS.contains(&name.as_str()) {
                             scan.reach.writes = true;
+                        }
+                        // One that reads a value through a pointer it is passed (`ptr::read`'s
+                        // `read_via_copy`, volatile and atomic loads and exchanges) loads a
+                        // pointer from memory if the value may hold one (`Reach::loads`).
+                        if passes_pointers
+                            && loads_through_pointer(&name)
+                            && destination
+                                .ty(body.locals())
+                                .map_or(true, |ty| !holds_no_pointers(ty, 0))
+                        {
+                            scan.reach.loads = true;
                         }
                         continue;
                     }
