@@ -187,6 +187,68 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   heads before it are good, else the iteration before the first bad head, whose goal becomes
   its latch check or the first initialization of the slot that came back.
   `theorem_kcontract_multi_frames`: the same with the frame model.
+- `watched_kloops6.rs`: the exposure slots' permission bits along the check's paths with
+  exposure slots (`k >= 1`). A head takes the exposure slots from its snapshot, so they can lag
+  behind the unrolled run's, and a later head's check still reads them. Each filled exposure
+  slot of the check against its tag's node in the tree (`ce_j`, `cE`): the head's consistency,
+  the node's protector, and the node of a conflicted slot rejects a local write (`ce_ok`). Every
+  event of the check related to the unrolled run (`cev_pre6`), which the tree accepts, keeps it
+  (`lemma_ce_step6`: the two runs' masks agree on the exposure slots, and the end access of
+  `W`'s and `T`'s own references happens in the check exactly when in the tree); so do the
+  events of iterations the path skips, with L2 (`lemma_ce_tree_run`). With it the check's
+  states keep the head's consistency (`lemma_ckhc_step6`). The head of a loop whose snapshot is
+  a state of the check, with exposure slots (`lemma_chead_rel6`): `W` and `T` take the unrolled
+  run's choices at the head (theorem 24, with the latch check of `W` and `T`, L2, L4 and
+  `cnorevive`), the exposure slots the snapshot's own; when the unrolled run's exposure slots at
+  the head are those at the entry (`cestill`), the head state passes the head's check, is related
+  to the unrolled run (`crel6`), and keeps `ckhc` and `cE`. `lemma_cstep_all6`: one event keeps
+  `crel6`, `cE` and `ckhc`.
+- `watched_kpath6.rs`: what a path of the check through several loops with exposure slots
+  knows, and the plan of heads. What the check knows (`kn_run`): the tags it knew, and the new
+  tags of retags through pointers it knows and does not reset; at a head, only those older than
+  the loop's entry (`kn_head`). The plan (`cplan`) makes theorem 25's choices from the `k = 0`
+  instance and that knowledge alone: at each loop execution the path reaches, the head of the
+  goal's iteration if the heads before it pass the latch check and the `usable` clauses against
+  the snapshot as the check has it (`cproj`) and no slot dead at the entry comes back
+  (`cgood_k`); else the iteration before the first head that fails, whose goal becomes that
+  latch check or the first initialization of the slot's tag (`cgoal_bad`). The exposures the
+  plan's path sees (`ckw`: of tags it knows, through pointers it did not reset) are of tags it
+  knew or created (`lemma_ckw_known`).
+- `watched_kinst6.rs`: theorem 19's instance on the virtual run that keeps any set of
+  exposures, with the `W` and `T` of the `k = 0` instance (`lemma_kinst_keep`).
+- `watched_kmulti6.rs`: the check's paths through several loops with exposure slots
+  (`cfrom6`): theorem 25's, with each event possible in the instrumented program (`cfeas`),
+  heads that take the exposure slots from their snapshot (`chead_x6`) and assume the `usable`
+  clauses, and latch checks that check them (`klatch_u`). The path's virtual run keeps the
+  exposures the plan's path sees (`ckeepP`, `cvP`); the setting (`cset6m`) has theorem 19's
+  instance on it and the check's choices from it. Along a part of the path (`cat6m`): `crel6`,
+  `cE`, `ckhc`, and what the check knows. One event keeps them (`lemma_cev6m`): an exposure the
+  path sees is one the virtual run keeps, so the check's exposure slots, which follow the
+  instance's, make it possible; any other is through the unknown tag, which is always possible.
+- `watched_kmulti6s.rs`: a segment of such a path keeps these facts while it reports `OK`
+  (`lemma_cseg6m_run`), gives no exposure slot to a tag it does not know (`lemma_cnope`), and
+  reaches its goal: the instance's report (`lemma_creport6m`), a latch check
+  (`lemma_clatch6m`), or the first initialization of the tag of a slot that came back, through
+  the unknown tag (`lemma_crevive6m`).
+- `watched_kmulti6r.rs`: the case analysis along the plan. The head conditions the plan reads
+  of the `k = 0` instance are those of the instance on the virtual run against the check's
+  snapshot (`lemma_cgood_tr`); a head the plan picks passes the head's check and the `usable`
+  clauses (`lemma_chead6m`, from `lemma_chead_rel6`), whose hypothesis `cestill` the path's
+  virtual run gives: the instance's exposure slots stay unchanged over the iterations the path
+  skips (`lemma_cestill6m`: the virtual run keeps no exposure there, and the instance gives no
+  tag created there an exposure slot, since the path never sees such a tag exposed). The
+  recursion (`lemma_cmain6m`, `lemma_cloop6m`) follows theorem 25's.
+- `watched_kmulti6t.rs`: `theorem_kcontract_multi6` (theorem 26, several and nested loops, any
+  `k`, with the `usable` clauses `us(i)` of each loop execution). For any resets, the plan from
+  the `k = 0` instance fixes the path's virtual run; theorem 19's instance on it reports where
+  the `k = 0` instance does, and the check takes its slot choices from it. Conclusion
+  (`ccatch6`): whatever pointers the paths reset, some path of the check reports. The path
+  meets every assumption of the check (each exposure's, each head's and each `usable`
+  clause's), the check never sets `lost` (no wildcard tree starts), and the path ends at a
+  verdict that is not `OK`: at or before the `k = 0` instance's report, at the first
+  initialization of a tag the check does not know (through the unknown tag), or at a failing
+  latch check. The last two, and any verdict through the unknown tag, fail closed: Kani reports
+  them as undecided. `theorem_kcontract_multi6_frames`: the same with the frame model.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -258,7 +320,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `2055 verified, 0 errors`, and `2065 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `2170 verified, 0 errors`, and `2180 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
 so the mask code (`watched_impl_m.rs`) and the boolean `k`-slot code (`watched_impl_k.rs`), whose
@@ -429,10 +491,10 @@ the theorems leave to the instrumentation and to tests:
   their `_frames` versions the frame model.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
-  follow from it and the frame model. Theorem 25 covers several and nested loops without
-  exposure slots; with exposure slots, theorem 23 covers one loop, not nested in another.
-- That `lx` lists every loop execution of the run, with its place (theorem 25), as `ls` lists a
-  loop's heads in theorems 22 and 23.
+  follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,
+  without and with exposure slots.
+- That `lx` lists every loop execution of the run, with its place (theorems 25 and 26), as `ls`
+  lists a loop's heads in theorems 22 and 23.
 - That the compiler's `may_wild` hint is set at every site whose pointer may be one created from
   an integer (theorem 19m assumes it: `mx_hints_ok`). A wrong hint at an access or a
   deallocation fails closed, but at a retag it drops the new tag without a verdict.

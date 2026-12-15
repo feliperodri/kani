@@ -116,6 +116,34 @@ pub mod watched_kloops;
 #[path = "watched_kloopsr.rs"]
 pub mod watched_kloopsr;
 
+/// Several loops and nested loops with exposure slots.
+#[path = "watched_kloops6.rs"]
+pub mod watched_kloops6;
+
+/// What a path of the check through several loops knows and sees, and the plan of heads.
+#[path = "watched_kpath6.rs"]
+pub mod watched_kpath6;
+
+/// Theorem 19's instance on a path's virtual run.
+#[path = "watched_kinst6.rs"]
+pub mod watched_kinst6;
+
+/// The check's paths through several loops with exposure slots, and their events.
+#[path = "watched_kmulti6.rs"]
+pub mod watched_kmulti6;
+
+/// A segment of such a path, and the goals it reaches.
+#[path = "watched_kmulti6s.rs"]
+pub mod watched_kmulti6s;
+
+/// The case analysis along the plan.
+#[path = "watched_kmulti6r.rs"]
+pub mod watched_kmulti6r;
+
+/// Theorem 26: several loops and nested loops with exposure slots.
+#[path = "watched_kmulti6t.rs"]
+pub mod watched_kmulti6t;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.
