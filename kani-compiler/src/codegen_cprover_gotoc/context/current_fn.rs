@@ -58,6 +58,8 @@ pub struct CurrentFnCtx<'tcx> {
     temp_var_counter: u64,
     /// The `#[kani::loop_decreases]` clauses of the function.
     loop_decreases: LoopDecreasesClauses,
+    /// Whether the function is the copy that quantifier predicates use.
+    quantifier_copy: bool,
 }
 
 /// The `#[kani::loop_decreases]` clauses of a function (see `loop_decreases` in `kani_macros`),
@@ -159,6 +161,7 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             pragmas,
             temp_var_counter: 0,
             loop_decreases: LoopDecreasesClauses::default(),
+            quantifier_copy: false,
         }
     }
 }
@@ -203,6 +206,20 @@ impl<'tcx> CurrentFnCtx<'tcx> {
     /// The name of the function we are currently compiling
     pub fn name(&self) -> String {
         self.name.clone()
+    }
+
+    /// Compile the function as the copy that quantifier predicates use (see
+    /// `codegen_quantifier_copy`), under another name, which also names its locals.
+    pub fn rename_as_quantifier_copy(&mut self, name: String, readable_name: String) {
+        self.name = name;
+        self.interned_readable_name = (&readable_name).into();
+        self.readable_name = readable_name;
+        self.quantifier_copy = true;
+    }
+
+    /// Whether the function is the copy that quantifier predicates use.
+    pub fn is_quantifier_copy(&self) -> bool {
+        self.quantifier_copy
     }
 
     /// The pretty name of the function we are currently compiling

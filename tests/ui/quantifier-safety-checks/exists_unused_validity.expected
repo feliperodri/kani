@@ -1,2 +1,2 @@
-error: existential quantifier predicates requiring fallback are not supported with extra UB checks
+error: existential quantifier predicates that Kani cannot encode as a single expression (for example, ones that call functions) are not supported with -Z valid-value-checks
 error: aborting due to 1 previous error

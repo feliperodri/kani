@@ -59,7 +59,12 @@ impl GotocCtx<'_, '_> {
     fn codegen_declare_variables(&mut self, body: &Body, function_name: InternedString) {
         let ldecls = body.local_decls();
         let num_args = body.arg_locals().len();
-        let shadowed = self.aliasing_shadowed_locals(body);
+        // Nothing reads the shadow memory of the locals of a quantifier copy.
+        let shadowed = if self.current_fn().is_quantifier_copy() {
+            HashSet::new()
+        } else {
+            self.aliasing_shadowed_locals(body)
+        };
         // With the aliasing checks, CBMC gives visible variables shadow memory, which it cannot
         // initialize for some zero-sized types (`[(); usize::MAX]`); they hold no pointers.
         let aliasing_checks = self.queries.args().ub_check.contains(&ExtraChecks::Aliasing);
@@ -69,7 +74,8 @@ impl GotocCtx<'_, '_> {
         // those: otherwise each call to a model function initializes shadow memory for each of
         // its locals, which is most of the symbolic execution of some harnesses.
         let hide_unshadowed = aliasing_checks
-            && !check_aliasing::is_instrumented(self.current_fn().instance_stable());
+            && (!check_aliasing::is_instrumented(self.current_fn().instance_stable())
+                || self.current_fn().is_quantifier_copy());
         for (lc, ldata) in ldecls {
             if Some(lc) == body.spread_arg() {
                 // We have already added this local in the function prelude, so
@@ -198,6 +204,49 @@ impl GotocCtx<'_, '_> {
             self.symbol_table.update_fn_declaration_with_definition(&name, goto_body);
             self.reset_current_fn();
         }
+    }
+
+    /// Codegen, under another name, the goto function that quantifier predicates use for
+    /// `instance`, and return that name. Kani encodes a quantifier by the value of its predicate,
+    /// so the program does not run the predicate's code: the body leaves out the instrumentation of
+    /// the program's executions (the aliasing checks, see `BodyTransformation::quantifier_body`),
+    /// while the program's own calls of `instance` keep its instrumented function. `None` when the
+    /// predicate uses the program's function: without the aliasing checks, for a function that
+    /// they do not instrument, and for a body with a loop contract or a decreases clause.
+    pub fn codegen_quantifier_copy(&mut self, instance: Instance) -> Option<String> {
+        if !self.queries.args().ub_check.contains(&ExtraChecks::Aliasing)
+            || !check_aliasing::is_instrumented(instance)
+            || !instance.has_body()
+            || self.is_unsupported_variadic(instance)
+        {
+            return None;
+        }
+        let original: InternedString = self.goto_function_name(instance).into();
+        if let Some(copy) = self.quantifier_copies.get(&original) {
+            return Some(copy.to_string());
+        }
+        let body = self.transformer.quantifier_body(self.tcx, instance)?;
+        if body.var_debug_info.iter().any(|info| info.name == "kani_loop_decreases") {
+            return None;
+        }
+        let name = format!("{original}::quantifier_predicate");
+        let readable = format!("{} (in a quantifier's predicate)", readable_name(instance));
+        self.quantifier_copies.insert(original, (&name).into());
+        // The quantifier hook asks for the copy while it codegens the function with the quantifier.
+        let saved_fn = self.current_fn.take();
+        self.set_current_fn(instance, &body);
+        self.current_fn_mut().rename_as_quantifier_copy(name.clone(), readable.clone());
+        let loc = self.codegen_span_stable(instance.def.span());
+        let typ = self.fn_typ(instance, &body);
+        self.symbol_table.insert(Symbol::function(&name, typ, None, readable, loc));
+        self.codegen_function_prelude(&body);
+        self.codegen_declare_variables(&body, name.clone().into());
+        let blocks: Vec<_> = reverse_postorder(&body).collect();
+        blocks.into_iter().for_each(|bb| self.codegen_block(bb, &body.blocks[bb]));
+        let stmts = self.current_fn_mut().extract_block();
+        self.symbol_table.update_fn_declaration_with_definition(&name, Stmt::block(stmts, loc));
+        self.current_fn = saved_fn;
+        Some(name)
     }
 
     /// Codegen changes required due to the function ABI.

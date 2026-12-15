@@ -18,7 +18,7 @@ use super::current_fn::CurrentFnCtx;
 use super::vtable_ctx::VtableCtx;
 use crate::codegen_cprover_gotoc::UnsupportedConstructs;
 use crate::codegen_cprover_gotoc::overrides::{
-    GotocHooks, QUANTIFIER_SAFETY_CHECK_ERROR, fn_hooks, has_quantifier_safety_check,
+    GotocHooks, fn_hooks, has_quantifier_safety_check, quantifier_safety_check_error,
 };
 use crate::codegen_cprover_gotoc::utils::full_crate_name;
 use crate::kani_middle::transform::BodyTransformation;
@@ -111,6 +111,10 @@ pub struct GotocCtx<'tcx, 'r> {
     pub quantifier_spans: HashMap<InternedString, Span>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
+    /// The goto functions that quantifier predicates use instead of the program's functions, by
+    /// the name of the program's function: their bodies lack the instrumentation of the program's
+    /// executions (see `codegen_quantifier_copy`).
+    pub quantifier_copies: HashMap<InternedString, InternedString>,
 }
 
 /// Constructor
@@ -145,6 +149,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
+            quantifier_copies: HashMap::new(),
         }
     }
 
@@ -971,6 +976,9 @@ impl GotocCtx<'_, '_> {
             // symbol table for inlining.
             ExprValue::FunctionCall { function, arguments } => {
                 if let ExprValue::Symbol { identifier } = &function.value() {
+                    // The copy of the function without the instrumentation of the program's
+                    // executions, if it has one (see `codegen_quantifier_copy`).
+                    let identifier = self.quantifier_copies.get(identifier).unwrap_or(identifier);
                     // Check if the function symbol exists in the symbol table
                     if let Some(function_body) =
                         self.symbol_table.lookup(*identifier).and_then(|sym| match &sym.value {
@@ -1008,7 +1016,9 @@ impl GotocCtx<'_, '_> {
                         if !self.queries.args().ub_check.is_empty()
                             && has_quantifier_safety_check(function_body)
                         {
-                            self.quantifier_error(span, QUANTIFIER_SAFETY_CHECK_ERROR.to_owned());
+                            let message =
+                                quantifier_safety_check_error(&self.queries.args().ub_check);
+                            self.quantifier_error(span, message);
                         }
 
                         let inlined_body: &Stmt = function_body;

@@ -117,6 +117,9 @@ pub struct BodyTransformation {
     /// `kani_loop_modifies` binding is, by the instance of the body and the binding local, as
     /// recorded by the passes (see [TransformPass::take_loop_modifies_bindings]).
     loop_modifies_bindings: HashMap<(Instance, Local), Instance>,
+    /// The bodies that quantifier predicates use (see [Self::quantifier_body]), or `None` for an
+    /// instance that has no such body.
+    quantifier_cache: HashMap<Instance, Option<Body>>,
 }
 
 impl BodyTransformation {
@@ -127,6 +130,7 @@ impl BodyTransformation {
             cache: Default::default(),
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
+            quantifier_cache: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -240,6 +244,38 @@ impl BodyTransformation {
         self.loop_modifies_bindings.get(&(instance, binding)).copied()
     }
 
+    /// The body of `instance` for a quantifier's predicate, which Kani encodes by its value: the
+    /// program does not run it, so the passes that only instrument the program's executions (see
+    /// [TransformPass::instruments_executions_only]) are left out, and the others run as for
+    /// [Self::body]. They run on copies, so that their state stays the one of the program's bodies.
+    /// `None` if the body has a loop contract, whose codegen reads data that the passes record for
+    /// the program's body.
+    pub fn quantifier_body(&mut self, tcx: TyCtxt, instance: Instance) -> Option<Body> {
+        if let Some(body) = self.quantifier_cache.get(&instance) {
+            return body.clone();
+        }
+        // The program's body records the loop contracts of `instance`, if any.
+        self.body_ref(tcx, instance);
+        let has_loop_contract = self.generated_loop_modifies.keys().any(|(i, _)| *i == instance)
+            || self.loop_modifies_bindings.keys().any(|(i, _)| *i == instance);
+        let body = (!has_loop_contract).then(|| {
+            let mut body = instance_body(tcx, instance)
+                .unwrap_or_else(|| panic!("expected a body for instance `{}`", instance.name()));
+            let mut body_source = instance;
+            let passes = self.stub_passes.iter().chain(self.inst_passes.iter());
+            for mut pass in passes.filter(|pass| !pass.instruments_executions_only()).cloned() {
+                let transform_instance = pass.transform_instance(instance, body_source);
+                body = pass.transform(tcx, body, transform_instance).1;
+                if let Some(source) = pass.take_body_source() {
+                    body_source = source;
+                }
+            }
+            body
+        });
+        self.quantifier_cache.insert(instance, body.clone());
+        body
+    }
+
     /// Retrieve the body of an instance. This does not apply global passes, but will retrieve the
     /// body after global passes running if they were previously applied.
     ///
@@ -305,6 +341,13 @@ pub(crate) trait TransformPass: Debug {
     /// `LoopContractPass::find_loop_modifies_bindings`.
     fn take_loop_modifies_bindings(&mut self) -> Vec<(Local, Instance)> {
         Vec::new()
+    }
+
+    /// Whether this pass only instruments the executions of the program, so that it must not
+    /// transform code that the program does not run, such as the bodies that encode a quantifier's
+    /// predicate (see [BodyTransformation::quantifier_body]).
+    fn instruments_executions_only(&self) -> bool {
+        false
     }
 }
 

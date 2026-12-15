@@ -5,6 +5,7 @@
 
 use crate::args::{ExtraChecks, ReachabilityType};
 use crate::codegen_cprover_gotoc::context::MinimalGotocCtx;
+use crate::codegen_cprover_gotoc::overrides::is_quantifier_hook;
 use crate::codegen_cprover_gotoc::utils::file_writing_pool::{FileDataToWrite, ThreadPool};
 use crate::codegen_cprover_gotoc::{GotocCtx, clear_codegen_cache, context};
 use crate::kani_middle::analysis;
@@ -100,6 +101,17 @@ impl GotocCodegenBackend {
             || collect_reachable_items(tcx, transformer, starting_items),
             "codegen reachability analysis",
         );
+        // The functions that quantifier predicates reach, through the bodies of `kani_forall` and
+        // `kani_exists`, which call the predicate and which Kani replaces by the quantifier.
+        let mut quantified: Vec<Instance> = call_graph
+            .reachable_from(|item| matches!(item, MonoItem::Fn(f) if is_quantifier_hook(f)))
+            .into_iter()
+            .filter_map(|item| match item {
+                MonoItem::Fn(instance) => Some(instance),
+                _ => None,
+            })
+            .collect();
+        quantified.sort_by_key(|instance| instance.mangled_name());
 
         // Retrieve all instances from the currently codegened items.
         let instances = items
@@ -131,6 +143,8 @@ impl GotocCodegenBackend {
                 "codegen reachability analysis (second pass)",
             );
         }
+
+        quantified.retain(|instance| items.contains(&MonoItem::Fn(*instance)));
 
         // Follow rustc naming convention (cx is abbrev for context).
         // https://rustc-dev-guide.rust-lang.org/conventions.html#naming-conventions
@@ -186,6 +200,18 @@ impl GotocCodegenBackend {
                         }
                         MonoItem::GlobalAsm(_) => {} // We have already warned above
                     }
+                }
+
+                // The copies that the quantifiers' post-pass inlines into their predicates
+                // instead of the program's functions (the hook codegens the predicate's own copy).
+                for instance in quantified.iter().copied() {
+                    gcx.call_with_panic_debug_info(
+                        |ctx| {
+                            ctx.codegen_quantifier_copy(instance);
+                        },
+                        move || format!("codegen_quantifier_copy: {}", instance.name()),
+                        instance.def,
+                    );
                 }
 
                 check_contract.map(|check_id| gcx.handle_check_contract(check_id, &items))

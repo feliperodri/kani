@@ -8,6 +8,7 @@
 //! It would be too nasty if we spread around these sort of undocumented hooks in place, so
 //! this module addresses this issue.
 
+use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::codegen::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
 use crate::kani_middle::attributes;
@@ -1299,6 +1300,11 @@ impl GotocHook for Exists {
     }
 }
 
+/// Whether `instance` is `kani_forall` or `kani_exists`, whose calls the quantifier hooks replace.
+pub(crate) fn is_quantifier_hook(instance: &Instance) -> bool {
+    matches!(attributes::fn_marker(instance.def).as_deref(), Some("ForallHook" | "ExistsHook"))
+}
+
 fn handle_quantifier(
     gcx: &mut GotocCtx,
     instance: Instance,
@@ -1363,7 +1369,8 @@ fn handle_quantifier(
                 if !gcx.queries.args().ub_check.is_empty()
                     && matches!(quantifier_kind, QuantifierKind::Exists)
                 {
-                    utils::span_err(gcx.tcx, span, QUANTIFIER_EXISTS_FALLBACK_ERROR.into());
+                    let message = quantifier_exists_fallback_error(&gcx.queries.args().ub_check);
+                    utils::span_err(gcx.tcx, span, message);
                     gcx.tcx.dcx().abort_if_errors();
                     unreachable!("rustc should have aborted after the quantifier fallback error");
                 }
@@ -1428,8 +1435,12 @@ fn build_quantifier_predicate(
     let closure_instance = find_closure_instance(instance)
         .unwrap_or_else(|| unreachable!("Failed to find closure instance for quantifier"));
 
-    // Look up the closure's codegen'd function body in the symbol table.
-    let closure_name = closure_instance.mangled_name();
+    // Look up the closure's codegen'd function body in the symbol table. With the aliasing checks,
+    // the predicate uses a copy of the closure without the instrumentation of the program's
+    // executions, which the program does not run (see `codegen_quantifier_copy`).
+    let closure_name = gcx
+        .codegen_quantifier_copy(closure_instance)
+        .unwrap_or_else(|| closure_instance.mangled_name());
     let closure_body = gcx
         .symbol_table
         .lookup(&closure_name)
@@ -1473,7 +1484,8 @@ fn build_quantifier_predicate(
 
     // Extra UB checks are statements; extracting only the return expression would discard them.
     if !gcx.queries.args().ub_check.is_empty() && has_quantifier_safety_check(&closure_body) {
-        utils::span_err(gcx.tcx, span, QUANTIFIER_SAFETY_CHECK_ERROR.into());
+        let message = quantifier_safety_check_error(&gcx.queries.args().ub_check);
+        utils::span_err(gcx.tcx, span, message);
         gcx.tcx.dcx().abort_if_errors();
     }
 
@@ -1538,10 +1550,42 @@ fn build_quantifier_predicate(
 const QUANTIFIER_NESTED_CHECK_ERROR: &str =
     "nested quantifier predicates containing checks or function calls are not supported";
 
-const QUANTIFIER_EXISTS_FALLBACK_ERROR: &str =
-    "existential quantifier predicates requiring fallback are not supported with extra UB checks";
+/// The flags of the extra UB checks that are on, as the user writes them.
+fn extra_check_flags(ub_check: &[ExtraChecks]) -> String {
+    let flags: Vec<&str> = [
+        (ExtraChecks::Aliasing, "-Z aliasing-checks"),
+        (ExtraChecks::Validity, "-Z valid-value-checks"),
+        (ExtraChecks::Uninit, "-Z uninit-checks"),
+    ]
+    .into_iter()
+    .filter(|(check, _)| ub_check.contains(check))
+    .map(|(_, flag)| flag)
+    .collect();
+    match flags.as_slice() {
+        [] => "extra UB checks".to_string(),
+        [flag] => flag.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
 
-pub(crate) const QUANTIFIER_SAFETY_CHECK_ERROR: &str = "quantifier predicates containing safety checks are not supported with -Z valid-value-checks or -Z uninit-checks";
+fn quantifier_exists_fallback_error(ub_check: &[ExtraChecks]) -> String {
+    format!(
+        "existential quantifier predicates that Kani cannot encode as a single expression (for \
+         example, ones that call functions) are not supported with {}",
+        extra_check_flags(ub_check)
+    )
+}
+
+/// The error for a quantifier whose predicate has checks: Kani encodes a quantifier by the value of
+/// its predicate, which drops the checks, so it rejects the predicate when extra UB checks are on.
+/// The aliasing checks themselves are never in a predicate (see `codegen_quantifier_copy`).
+pub(crate) fn quantifier_safety_check_error(ub_check: &[ExtraChecks]) -> String {
+    format!(
+        "quantifier predicates containing checks are not supported with {}: Kani encodes a \
+         quantifier by the value of its predicate, which would drop the checks",
+        extra_check_flags(ub_check)
+    )
+}
 
 // Walk local syntax, including statements embedded in expressions. Callee bodies are
 // checked separately when the quantifier post-pass inlines them.

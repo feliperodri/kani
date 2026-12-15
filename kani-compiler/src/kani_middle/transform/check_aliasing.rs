@@ -357,6 +357,13 @@ impl TransformPass for AliasingPass {
         query_db.args().ub_check.contains(&ExtraChecks::Aliasing)
     }
 
+    /// Tree Borrows events happen when the program runs code, and Kani encodes a quantifier by the
+    /// value of its predicate, which the program does not run: the predicate's code is left out.
+    /// The program's own calls of the same functions keep their checks.
+    fn instruments_executions_only(&self) -> bool {
+        true
+    }
+
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "transform");
         // Kani functions are not instrumented, nor is any function of the aliasing model's

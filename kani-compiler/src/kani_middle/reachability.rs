@@ -589,6 +589,26 @@ impl CallGraph {
         }
     }
 
+    /// The items reachable from the items that `is_root` selects, excluding the roots themselves
+    /// unless another root reaches them.
+    pub fn reachable_from(&self, is_root: impl Fn(&MonoItem) -> bool) -> HashSet<MonoItem> {
+        let mut reached: HashSet<MonoItem> = HashSet::new();
+        let mut queue: Vec<&MonoItem> = self
+            .nodes
+            .iter()
+            .filter(|node| is_root(&node.0))
+            .flat_map(|node| self.edges[node].iter().map(|succ| &succ.0.item))
+            .collect();
+        while let Some(item) = queue.pop() {
+            if reached.insert(item.clone())
+                && let Some(succs) = self.edges.get(&Node(item.clone()))
+            {
+                queue.extend(succs.iter().map(|succ| &succ.0.item));
+            }
+        }
+        reached
+    }
+
     /// Print the graph in DOT format to a file.
     /// See <https://graphviz.org/doc/info/lang.html> for more information.
     #[cfg(debug_assertions)]

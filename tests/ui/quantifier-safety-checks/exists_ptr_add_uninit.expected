@@ -1,3 +1,3 @@
-error: quantifier predicates containing safety checks are not supported with -Z valid-value-checks or -Z uninit-checks
+error: quantifier predicates containing checks are not supported with -Z uninit-checks: Kani encodes a quantifier by the value of its predicate, which would drop the checks
 exists_ptr_add_uninit.rs:9:13
 error: aborting due to 1 previous error
