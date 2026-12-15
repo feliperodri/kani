@@ -471,6 +471,23 @@ pub struct AliasingPass {
     pub loop_bindings: Vec<(Local, Instance)>,
     /// Whether CBMC's loop contracts check the loops' invariants (`-Z loop-contracts`).
     pub loop_contracts: bool,
+    /// Whether the unit replaces function bodies (`unit_replaces_bodies`): the scan of the
+    /// functions a loop calls reads the bodies rustc built, so the heads of loops with contracts
+    /// forget every stored tag.
+    pub replaces_bodies: bool,
+}
+
+/// Whether `unit` replaces function bodies: stubs, or a harness that replaces functions by their
+/// contracts (`stub_verified`). CBMC then havocs, at a loop with a contract, what the replacements
+/// write, which the scan of the bodies rustc built need not name.
+pub fn unit_replaces_bodies(unit: &CodegenUnit) -> bool {
+    !unit.stubs.is_empty()
+        || unit.harnesses.iter().any(|harness| {
+            !harness
+                .def
+                .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()])
+                .is_empty()
+        })
 }
 
 /// Whether the watched-tag monitor runs: the default, with `k` exposure slots and the slots'
@@ -1926,6 +1943,17 @@ enum Action {
     ForgetTags { ptr: Operand },
     /// Memory may be written without instrumentation: forget every stored tag.
     ForgetAll,
+    /// The call that registers a loop's contract, after which CBMC havocs what the loop may
+    /// write: `ForgetAll`, unless the loop's roots name every object it may write, which
+    /// `Instrumenter::run` puts in its place (`ForgetObjects`).
+    ForgetContract,
+    /// Forget the tags stored in each object that the pointers in `ptrs` point into, each local
+    /// in `objects`, and each global allocation in `globals`.
+    ForgetObjects { ptrs: Vec<Place>, objects: Vec<Place>, globals: Vec<MirConst> },
+    /// Where a loop with a contract starts: copy each pointer to a ghost local (`*const u8`), for
+    /// the loop's `ForgetObjects`. CBMC computes the write set it havocs there, and its havoc may
+    /// change the pointers themselves (a write to one field of a struct havocs the struct).
+    SaveLoopPtrs { saves: Vec<(Local, Place)> },
     /// The storage of `local`, whose address is taken and whose value starts with a large union
     /// (`starts_with_large_union`), starts: record its object (`aliasing_union_object`).
     UnionObject { local: Local },
@@ -2917,6 +2945,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         self.drop_reached.clear();
         // The pointers that have each tag local's tag, for the roots (`loop_roots`).
         let root_ptrs = self.root_pointers(body);
+        // The pointers each loop saves where it starts, for the objects its head forgets.
+        let mut loop_saves: HashMap<Local, Vec<(Local, Place)>> = HashMap::new();
         // The roots of each loop are known once the instrumentation of all its blocks is.
         let mut next_latches = vec![];
         let mut entry_roots: HashMap<Local, (Action, Local)> = HashMap::new();
@@ -2934,7 +2964,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             // With a modifies clause, the head forgets only the targets' tags (see `loop_forget`).
             let loads_kept = (!forget.iter().any(|action| matches!(action, Action::ForgetAll)))
                 .then_some(&written);
-            let roots = loop_roots(
+            // Whether a call of the loop may allocate (see `loop_forget`).
+            let allocates = callees.allocates;
+            let (roots, objects_forget) = loop_roots(
                 work.iter()
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
                     .map(|(source, before, after)| (source, before, after)),
@@ -2943,6 +2975,73 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 loads_kept,
                 &root_ptrs,
             );
+            // What the head forgets of the tags stored in memory. CBMC havocs what the loop may
+            // write where it registers the contract, and the shadow memory that holds the stored
+            // tags keeps them. A loop with a `#[kani::loop_modifies]` clause gets CBMC's havoc of
+            // its targets, which the roots need not name: with footprints, the head forgets the
+            // targets' objects and the locals the loop assigns (`loop_forget`), otherwise every
+            // stored tag. So it does in a harness that replaces function bodies (the scan of the
+            // functions a loop calls reads the bodies rustc built, and CBMC havocs what the
+            // replacements write), and where the loop's calls may allocate (memory in no write
+            // set, see `loop_forget`). Otherwise the head forgets the objects of the written
+            // roots, those of their pointers as they are where the loop starts, where CBMC
+            // computes the write set, and the locals in memory that the loop changes directly
+            // (`mutated_locals`). A local in memory need not have its address taken (one that
+            // holds pointers in an array does not), and then its writes are no accesses and make
+            // it no root object. A local with a storage marker in the loop is no exception: the
+            // loop contract transformation may have copied there the marker of a local declared
+            // before the loop, and Kani's `StorageLive` keeps the local's object and value. The
+            // head forgets before the iteration's own stores, which keep their tags.
+            let forget: Vec<Action> = if self.has_loop_modifies_clause(body) {
+                forget
+            } else if self.pass.replaces_bodies || allocates {
+                vec![Action::ForgetAll]
+            } else {
+                match objects_forget {
+                    Action::ForgetObjects { ptrs, objects, globals } => {
+                        let span = body.blocks()[0].terminator.source_info.span;
+                        let byte_ptr = Ty::new_ptr(Ty::unsigned_ty(UintTy::U8), Mutability::Not);
+                        let saves: Vec<(Local, Place)> = ptrs
+                            .into_iter()
+                            .map(|ptr| (body.new_local(byte_ptr, span, Mutability::Mut), ptr))
+                            .collect();
+                        let ptrs = saves.iter().map(|(ghost, _)| Place::from(*ghost)).collect();
+                        loop_saves.insert(snapshot, saves);
+                        let mut objects: Vec<Place> = objects
+                            .into_iter()
+                            .filter(|place| self.in_memory.contains(&place.local))
+                            .collect();
+                        let mut changed: Vec<Local> = mutated_locals(&blocks, &in_loop)
+                            .into_iter()
+                            .filter(|local| self.in_memory.contains(local))
+                            .collect();
+                        changed.sort();
+                        for local in changed {
+                            let object = Place::from(local);
+                            if !objects.contains(&object) {
+                                objects.push(object);
+                            }
+                        }
+                        vec![Action::ForgetObjects { ptrs, objects, globals }]
+                    }
+                    other => vec![other],
+                }
+            };
+            for (source, before, after) in work.iter_mut() {
+                if in_loop.contains(&source_block(source)) {
+                    for actions in [before, after] {
+                        if actions.iter().any(|action| matches!(action, Action::ForgetContract)) {
+                            *actions = actions
+                                .drain(..)
+                                .flat_map(|action| match action {
+                                    Action::ForgetContract => forget.clone(),
+                                    other => vec![other],
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
             // With carried pointers, the roots are evaluated once, where the loop starts, with the
             // tags its pointers have there, and every head uses them (`FpLoopSetMasks`): roots
             // evaluated at each head with the tags it chose for the carried pointers would differ
@@ -3027,6 +3126,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         work.extend(next_latches);
         for (pred, snapshot, carried) in entry_snapshots {
             let mut actions = vec![Action::LoopEntry { snapshot }];
+            if let Some(saves) = loop_saves.get(&snapshot) {
+                actions.push(Action::SaveLoopPtrs { saves: saves.clone() });
+            }
             if let Some(carried) = carried {
                 actions.push(Action::FpLoop { at: FpLoopAt::Entry, snapshot, carried });
             }
@@ -5562,8 +5664,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ty = place.ty(body.locals()).unwrap();
                 // A drop's glue reaches through what it drops: its loads of pointers do not make
                 // the root tag a root (`Reach::loads`). A pointer it loads was stored in the
-                // iteration (the head forgets the others): by the loop, whose stores are then
-                // write uses (`Reach::runs`), or by a callee, from what it reaches.
+                // iteration, by the loop, whose stores are then write uses (`Reach::runs`), or by
+                // a callee, from what it reaches; or before the loop, in an object the loop does
+                // not write (the head forgets the tags stored in the others), whose accesses the
+                // check where the iteration ends covers.
                 let mut reach = callee_reach(Instance::resolve_drop_in_place(ty));
                 reach.loads &= reach.all;
                 reach
@@ -5691,6 +5795,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
         }
         Some((closure, registers))
+    }
+
+    /// Whether a loop of `body` has a `#[kani::loop_modifies]` clause: the binding of its targets
+    /// that the macro leaves before the loop (`loop_modifies_binding` in `kani_macros`), which
+    /// codegen turns into the targets CBMC havocs.
+    fn has_loop_modifies_clause(&self, body: &MutableBody) -> bool {
+        body.var_debug_info().iter().any(|info| {
+            info.name == "kani_loop_modifies" || info.name == "__kani_empty_loop_clause"
+        })
     }
 
     /// Whether `func` is the function that a loop head calls to register the loop's contract.
@@ -6337,9 +6450,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         instance.is_foreign_item() && rust_alloc_fn(instance).is_none()
                     });
                 if writes_uninstrumented {
-                    before.push(Action::ForgetAll);
+                    let forget = if self.is_loop_contract_register(body, func) {
+                        Action::ForgetContract
+                    } else {
+                        Action::ForgetAll
+                    };
+                    before.push(forget.clone());
                     if target.is_some() {
-                        after.push(Action::ForgetAll);
+                        after.push(forget);
                     }
                 }
                 if let Some(instance) = direct_callee(body, func)
@@ -7000,7 +7118,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 body.insert_call(&note, source, position, vec![], ret);
             }
-            Action::ForgetAll => {
+            Action::ForgetAll | Action::ForgetContract => {
                 let forget = self.model(KaniModel::AliasingForgetAll, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&forget, source, position, vec![], ret);
@@ -7042,6 +7160,56 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     Some(same),
                     MSG_SPEC_BALANCE,
                 );
+            }
+            Action::SaveLoopPtrs { saves } => {
+                for (ghost, ptr) in saves {
+                    let byte = Ty::unsigned_ty(UintTy::U8);
+                    let raw =
+                        self.raw_ptr_operand(body, Operand::Copy(ptr), byte, source, position);
+                    body.assign_to(
+                        Place::from(ghost),
+                        Rvalue::Use(raw, rustc_public::mir::WithRetag::No),
+                        source,
+                        position,
+                    );
+                }
+            }
+            Action::ForgetObjects { ptrs, objects, globals } => {
+                let forget = self.model(KaniModel::AliasingForgetTags, vec![]);
+                let mut slots = vec![];
+                for ptr in ptrs {
+                    let byte = Ty::unsigned_ty(UintTy::U8);
+                    slots.push(self.raw_ptr_operand(
+                        body,
+                        Operand::Copy(ptr),
+                        byte,
+                        source,
+                        position,
+                    ));
+                }
+                for object in objects {
+                    slots.push(self.byte_address(body, object, source, position));
+                }
+                for constant in globals {
+                    let ptr = body.insert_assignment(
+                        Rvalue::Use(
+                            Operand::Constant(ConstOperand {
+                                span,
+                                user_ty: None,
+                                const_: constant,
+                            }),
+                            rustc_public::mir::WithRetag::No,
+                        ),
+                        source,
+                        position,
+                    );
+                    let place = Place { local: ptr, projection: vec![ProjectionElem::Deref] };
+                    slots.push(self.byte_address(body, place, source, position));
+                }
+                for slot in slots {
+                    let ret = unit_place(body, span);
+                    body.insert_call(&forget, source, position, vec![slot], ret);
+                }
             }
             Action::UnionObject { local } => {
                 let slot = self.byte_address(body, Place::from(local), source, position);
@@ -9034,12 +9202,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
-    /// What the head of the loop whose latch calls `func` forgets of the tags stored in memory.
-    /// CBMC havocs the loop's write set there. Without a loop modifies clause that is what CBMC
-    /// infers, and the head forgets every tag (`ForgetAll`). With one, it is the clause's targets
-    /// and the locals the loop contract transformation adds, and the loop's contract fails any
-    /// other write in the loop: the head forgets the tags stored in the targets' objects and in the
-    /// locals in memory that the loop assigns. Only with footprints (`-Z aliasing-footprints`).
+    /// What the head of the loop whose latch calls `func` forgets of the tags stored in memory, if
+    /// the body has a loop modifies clause (without one, the head forgets what the loop's roots
+    /// name, see `Instrumenter::run`). CBMC havocs the loop's write set there. Without a clause of
+    /// its own (or one the checks cannot match with the loop) that is what CBMC infers, and the
+    /// head forgets every tag (`ForgetAll`). With one, it is the clause's targets and the locals
+    /// the loop contract transformation adds, and the loop's contract fails any other write in the
+    /// loop: the head forgets the tags stored in the targets' objects and in the locals in memory
+    /// that the loop assigns. Only with footprints (`-Z aliasing-footprints`).
     ///
     /// That holds for the memory that existed where the loop started. Memory that an iteration
     /// allocates is in no write set: CBMC neither havocs it at the head nor fails the loop's
@@ -9781,7 +9951,7 @@ fn loop_roots<'w>(
     carried: &HashSet<Local>,
     loads_kept: Option<&HashSet<Local>>,
     root_ptrs: &HashMap<Local, Place>,
-) -> Action {
+) -> (Action, Action) {
     enum Def {
         Tag(TagValue, Option<Place>),
         Call(Vec<TagValue>),
@@ -9852,6 +10022,9 @@ fn loop_roots<'w>(
     let mut tags: Vec<(TagValue, bool)> = vec![];
     let mut objects: Vec<(Place, bool)> = vec![];
     let mut all = false;
+    // Whether the loop may write through a pointer whose tag is unknown, into an object the
+    // roots cannot name.
+    let mut unknown_write = false;
     // The tag locals resolved, by whether the use was a write and whether it was a store: a tag
     // first reached by a read is resolved again when reached by a write, and one first reached by
     // a store again when reached by an access.
@@ -9861,18 +10034,21 @@ fn loop_roots<'w>(
     // In a loop that runs code (`Reach::runs`), a pointer that the loop stores in memory may be
     // loaded and written through by that code in ways its scan does not list: by a drop's glue,
     // or through a copy that moves the pointer's tag (`mem::swap`, `ptr::copy_nonoverlapping`
-    // of one element). The head forgets every stored tag (`Action::ForgetAll`), so such code
-    // reaches the tracked byte through a stored pointer only if the pointer was stored in the
-    // iteration: by the loop, whose store is then a write use, or by a callee, from what it is
-    // passed, names, loads or allocates.
+    // of one element). The head forgets the tags stored in the objects the loop may write
+    // (`Action::ForgetObjects`, or every stored tag), so such code reaches the tracked byte
+    // through a pointer stored in one of them only if the pointer was stored in the iteration:
+    // by the loop, whose store is then a write use, or by a callee, from what it is passed,
+    // names, loads or allocates. A pointer stored before the loop in another object keeps its
+    // tag, and the check where each iteration ends covers what the roots miss through it.
     if callees.runs {
         work.extend(stores.into_iter().map(|tag| (tag, None, true, true)));
     }
     while let Some((tag, place, is_write, stored)) = work.pop() {
         match tag {
-            TagValue::Const(UNKNOWN_TAG) => {}
+            TagValue::Const(UNKNOWN_TAG) => unknown_write |= is_write,
             // A tag that a store copies from memory was stored in the iteration, by a store that
-            // is a use of its own or by a callee, or the head forgot it.
+            // is a use of its own or by a callee, or the head forgot it, or the loop does not write
+            // the object it was stored in (see above).
             TagValue::Load(_) if stored => {}
             TagValue::Const(ROOT_TAG) => match place {
                 // A direct access to a local, through the root tag of its allocation.
@@ -9947,8 +10123,9 @@ fn loop_roots<'w>(
     if callees.all || callees.loads {
         tags.push((TagValue::Const(ROOT_TAG), true));
     }
-    let globals = callees.globals.into_iter().map(|(_, constant)| constant).collect();
-    let tags = tags
+    let globals: Vec<MirConst> =
+        callees.globals.into_iter().map(|(_, constant)| constant).collect();
+    let tags: Vec<(TagValue, bool, Option<Place>)> = tags
         .into_iter()
         .map(|(tag, is_write)| {
             let ptr = match &tag {
@@ -9959,7 +10136,37 @@ fn loop_roots<'w>(
             (tag, is_write, ptr)
         })
         .collect();
-    Action::LoopRoots { all, tags, objects, globals, globals_write }
+    // CBMC havocs what the loop may write where it registers the contract, and the shadow
+    // memory that holds the stored tags keeps them: the head forgets the tags stored in each
+    // object the loop may write, which are the objects of the write roots and the locals in
+    // memory that the loop changes directly (`Instrumenter::run` adds them), if the roots name
+    // them all (`Action::ForgetObjects`). A tag root names the object its pointer points into
+    // where the loop starts (`Instrumenter::run` saves it there); with `all`, the root tag
+    // (memory the callees reach without naming it), a written tag root without a pointer, or a
+    // write through an unknown tag, the head forgets every stored tag.
+    let named = !all
+        && !unknown_write
+        && tags.iter().all(|(tag, is_write, ptr)| {
+            matches!(tag, TagValue::Local(_)) && (!is_write || ptr.is_some())
+        });
+    let forget = if named {
+        Action::ForgetObjects {
+            ptrs: tags
+                .iter()
+                .filter(|(_, is_write, _)| *is_write)
+                .filter_map(|(_, _, ptr)| ptr.clone())
+                .collect(),
+            objects: objects
+                .iter()
+                .filter(|(_, is_write)| *is_write)
+                .map(|(place, _)| place.clone())
+                .collect(),
+            globals: if globals_write { globals.clone() } else { vec![] },
+        }
+    } else {
+        Action::ForgetAll
+    };
+    (Action::LoopRoots { all, tags, objects, globals, globals_write }, forget)
 }
 
 /// Whether the intrinsic `name` returns a value it reads through a pointer it is passed: the
@@ -10022,7 +10229,8 @@ struct Reach {
     /// or an intrinsic that loads (`loads_through_pointer`): they may access through it or return
     /// it, and its tag need not descend from what the loop passes. The root tag is then a root of
     /// a loop that calls them (`loop_roots`); the loads of a drop's glue do not count
-    /// (`Instrumenter::callee_reach`): what the glue loads, the loop stored (`Reach::runs`).
+    /// (`Instrumenter::callee_reach`): what the glue loads, the loop stored (`Reach::runs`), or
+    /// the loop does not write.
     loads: bool,
     /// Whether they run code whose accesses the loop's own instrumentation does not list: a
     /// function or a drop's glue with a body to read, or one the scan cannot read (`all`). The
@@ -10391,6 +10599,37 @@ fn reachable_avoiding(blocks: &[rustc_public::mir::BasicBlock], head: usize) -> 
         }
     }
     seen
+}
+
+/// The locals whose own memory the blocks `in_loop` may change directly: written, borrowed
+/// mutably, dropped, or whose storage starts or ends there. A write through a pointer changes its
+/// pointee, not the local that holds the pointer.
+fn mutated_locals(
+    blocks: &[rustc_public::mir::BasicBlock],
+    in_loop: &HashSet<usize>,
+) -> HashSet<Local> {
+    struct Mutated(HashSet<Local>);
+    impl MirVisitor for Mutated {
+        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+            if let StatementKind::StorageLive(local) | StatementKind::StorageDead(local) = stmt.kind
+            {
+                self.0.insert(local);
+            }
+            self.super_statement(stmt, location);
+        }
+        fn visit_place(&mut self, place: &Place, ptx: PlaceContext, _: Location) {
+            if ptx.is_mutating()
+                && !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref))
+            {
+                self.0.insert(place.local);
+            }
+        }
+    }
+    let mut mutated = Mutated(HashSet::new());
+    for bb in in_loop {
+        mutated.visit_basic_block(&blocks[*bb]);
+    }
+    mutated.0
 }
 
 /// The blocks of the loop at `head` (its natural loop): `head` and the blocks that reach one of

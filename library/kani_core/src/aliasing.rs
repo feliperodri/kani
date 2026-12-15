@@ -471,7 +471,8 @@ macro_rules! kani_aliasing {
         // This relies on every write to memory being instrumented. Loop contracts (whose
         // assigns CBMC havocs) and C functions write memory without instrumentation: the
         // compiler calls `aliasing_forget_all` where they may, which increments a generation
-        // that is part of every object's epoch.
+        // that is part of every object's epoch, or, at a loop whose roots name every object it
+        // may write, `aliasing_forget_tags` on each of them.
         //
         // The models have `__VERIFIER` names so that CBMC's contract instrumentation leaves the
         // shadow-memory built-ins in them alone.
@@ -630,7 +631,12 @@ macro_rules! kani_aliasing {
         }
 
         /// The bytes of the object `ptr` points into were written without their tags (by a copy
-        /// intrinsic, or a write of a large value): forget the tags stored in it.
+        /// intrinsic, or a write of a large value), or the head of a loop with a contract forgets
+        /// what the loop may write: forget the tags stored in it. The object may be a local whose
+        /// storage ended (a head forgets the locals in memory that its loop changes directly,
+        /// storage markers included), which keeps its object and shadow memory: the model adds no
+        /// pointer check of its own.
+        #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingForgetTagsModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_forget_tags")]
         fn aliasing_forget_tags(ptr: *const u8) {
