@@ -2880,8 +2880,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             TerminatorKind::Drop { place, .. } => {
                 let ty = place.ty(body.locals()).unwrap();
                 // A drop's glue reaches through what it drops: its loads of pointers do not make
-                // the root tag a root (`Reach::loads`), and the latch check covers what it does
-                // through them.
+                // the root tag a root (`Reach::loads`). A pointer it loads was stored in the
+                // iteration (the head forgets the others): by the loop, whose stores are then
+                // write uses (`Reach::runs`), or by a callee, from what it reaches.
                 let mut reach = callee_reach(Instance::resolve_drop_in_place(ty));
                 reach.loads &= reach.all;
                 reach
@@ -5410,8 +5411,10 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// a write, a deallocation, a call or a drop (whose callee may write through what it is passed)
 /// through one of its descendants, or, for the root objects of globals and the root tag of
 /// callees, a callee that may write memory (`Reach::writes`). Reborrows and the other accesses
-/// only read. The write roots also give the tags that a write of the loop may be local to (see
-/// `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where each iteration ends.
+/// only read. In a loop that runs code (`Reach::runs`), each pointer the loop stores in memory is
+/// a write use too: that code may load the pointer and write through it. The write roots also
+/// give the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
+/// `aliasing_loop_latch` checks the result where each iteration ends.
 ///
 /// Each tag root comes with a pointer that has the tag where the head evaluates it, if one is
 /// known (`root_ptrs`, by tag local; the place itself for a loaded tag): a tag belongs to one
@@ -5435,6 +5438,8 @@ fn loop_roots<'w>(
     // Whether the loop may write through a pointer that a call returned, which may point into a
     // global the callee names.
     let mut calls_write = false;
+    // The tags of the pointers that the loop stores in memory.
+    let mut stores: Vec<TagValue> = vec![];
     for (_, before, after) in &instructions {
         let actions: Vec<&Action> = before.iter().chain(after.iter()).collect();
         let call_tags: Vec<TagValue> = actions
@@ -5484,6 +5489,7 @@ fn loop_roots<'w>(
                         defs.entry(*tag_local).or_default().push(Def::Call(call_tags.clone()));
                     }
                 }
+                Action::StoreTag { tag, .. } => stores.push(tag.clone()),
                 _ => {}
             }
         }
@@ -5491,13 +5497,28 @@ fn loop_roots<'w>(
     let mut tags: Vec<(TagValue, bool)> = vec![];
     let mut objects: Vec<(Place, bool)> = vec![];
     let mut all = false;
-    // The tag locals resolved, by whether the use was a write: a tag first reached by a read is
-    // resolved again when reached by a write.
-    let mut seen: HashSet<(Local, bool)> = HashSet::new();
-    let mut work = uses;
-    while let Some((tag, place, is_write)) = work.pop() {
+    // The tag locals resolved, by whether the use was a write and whether it was a store: a tag
+    // first reached by a read is resolved again when reached by a write, and one first reached by
+    // a store again when reached by an access.
+    let mut seen: HashSet<(Local, bool, bool)> = HashSet::new();
+    let mut work: Vec<(TagValue, Option<Place>, bool, bool)> =
+        uses.into_iter().map(|(tag, place, is_write)| (tag, place, is_write, false)).collect();
+    // In a loop that runs code (`Reach::runs`), a pointer that the loop stores in memory may be
+    // loaded and written through by that code in ways its scan does not list: by a drop's glue,
+    // or through a copy that moves the pointer's tag (`mem::swap`, `ptr::copy_nonoverlapping`
+    // of one element). The head forgets every stored tag (`Action::ForgetAll`), so such code
+    // reaches the tracked byte through a stored pointer only if the pointer was stored in the
+    // iteration: by the loop, whose store is then a write use, or by a callee, from what it is
+    // passed, names, loads or allocates.
+    if callees.runs {
+        work.extend(stores.into_iter().map(|tag| (tag, None, true, true)));
+    }
+    while let Some((tag, place, is_write, stored)) = work.pop() {
         match tag {
             TagValue::Const(UNKNOWN_TAG) => {}
+            // A tag that a store copies from memory was stored in the iteration, by a store that
+            // is a use of its own or by a callee, or the head forgot it.
+            TagValue::Load(_) if stored => {}
             TagValue::Const(ROOT_TAG) => match place {
                 // A direct access to a local, through the root tag of its allocation.
                 Some(place)
@@ -5518,16 +5539,18 @@ fn loop_roots<'w>(
                     None => tags.push((TagValue::Local(local), is_write)),
                 },
                 Some(local_defs) => {
-                    if seen.insert((local, is_write)) {
+                    if seen.insert((local, is_write, stored)) {
                         for def in local_defs {
                             match def {
                                 Def::Tag(value, place) => {
-                                    work.push((value.clone(), place.clone(), is_write))
+                                    work.push((value.clone(), place.clone(), is_write, stored))
                                 }
                                 Def::Call(call_tags) => {
                                     calls_write |= is_write;
                                     work.extend(
-                                        call_tags.iter().map(|tag| (tag.clone(), None, is_write)),
+                                        call_tags
+                                            .iter()
+                                            .map(|tag| (tag.clone(), None, is_write, stored)),
                                     );
                                 }
                             }
@@ -5621,19 +5644,25 @@ struct Reach {
     /// or an intrinsic that loads (`loads_through_pointer`): they may access through it or return
     /// it, and its tag need not descend from what the loop passes. The root tag is then a root of
     /// a loop that calls them (`loop_roots`); the loads of a drop's glue do not count
-    /// (`Instrumenter::callee_reach`).
+    /// (`Instrumenter::callee_reach`): what the glue loads, the loop stored (`Reach::runs`).
     loads: bool,
+    /// Whether they run code whose accesses the loop's own instrumentation does not list: a
+    /// function or a drop's glue with a body to read, or one the scan cannot read (`all`). The
+    /// tags of the pointers that the loop stores in memory are then write uses of the loop
+    /// (`loop_roots`).
+    runs: bool,
 }
 
 impl Reach {
     fn everything() -> Reach {
-        Reach { all: true, globals: vec![], writes: true, loads: true }
+        Reach { all: true, globals: vec![], writes: true, loads: true, runs: true }
     }
 
     fn merge(&mut self, other: Reach) {
         self.all |= other.all;
         self.writes |= other.writes;
         self.loads |= other.loads;
+        self.runs |= other.runs;
         for (id, constant) in other.globals {
             if !self.globals.iter().any(|(known, _)| *known == id) {
                 self.globals.push((id, constant));
@@ -5690,6 +5719,7 @@ fn callee_reach(start: Instance) -> Reach {
                                 globals: vec![(id, constant.clone())],
                                 writes: leads_to_mutable,
                                 loads: false,
+                                runs: false,
                             });
                         }
                         None => self.reach.all |= !points_to_immutable(alloc),
@@ -5765,6 +5795,7 @@ fn callee_reach(start: Instance) -> Reach {
             return Reach::everything();
         }
         let Some(body) = instance.body() else { return Reach::everything() };
+        scan.reach.runs = true;
         let returns = returning_blocks(&body);
         scan.locals = body.locals().to_vec();
         for (bb, block) in body.blocks.iter().enumerate() {

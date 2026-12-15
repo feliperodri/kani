@@ -1,2 +1,2 @@
-Failed Checks: Kani's aliasing checks cannot check this loop with a contract: an iteration changed the permission of a reference or pointer that the state at the loop head assumed only the loop's own accesses reach
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
 VERIFICATION:- FAILED

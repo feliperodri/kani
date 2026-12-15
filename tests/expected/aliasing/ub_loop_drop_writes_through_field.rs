@@ -4,8 +4,9 @@
 //! A loop with a contract drops a value holding `p`, the raw parent of a reference `r` created
 //! before the loop; the drop writes through `p`, which disables `r`, and the next iteration
 //! reads through `r`. The glue touches no static, and the loop passes it `p` only through
-//! memory, so the compiler keeps `r` valid at the loop head: the check where the iteration
-//! ends finds that `r` changed, and the loop is inconclusive rather than verified.
+//! memory: the pointer the loop stores in the value it drops. The loop runs code (the glue), so
+//! that pointer is a write root of the loop, the head does not keep `r` valid, and the read in
+//! the next iteration is undefined behavior.
 
 #![feature(stmt_expr_attributes)]
 #![feature(proc_macro_hygiene)]
