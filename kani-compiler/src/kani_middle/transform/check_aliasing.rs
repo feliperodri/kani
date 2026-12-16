@@ -700,6 +700,10 @@ struct Instrumenter<'a, 'tcx> {
     tags: HashMap<PathKey, Local>,
     /// Locals whose address is taken, so that direct accesses to them go through the root tag.
     address_taken: HashSet<Local>,
+    /// The other locals whose direct accesses go through the root tag at the instruction being
+    /// instrumented: those that a drop which may run code outside the standard library may have
+    /// leaked a pointer to (`drop_reached_at_blocks`).
+    drop_reached: HashSet<Local>,
     /// The locals of `address_taken` whose value starts with a large union
     /// (`starts_with_large_union`).
     union_locals: HashSet<Local>,
@@ -780,6 +784,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             tags: HashMap::new(),
             in_memory: address_taken.clone(),
             address_taken,
+            drop_reached: HashSet::new(),
             union_locals: HashSet::new(),
             own_id: instance_id(instance),
             own_method: implemented_method_id(tcx, instance).unwrap_or(0),
@@ -1035,6 +1040,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // The locals a pointer may reach where each call runs (`in_place_protections`).
         let reached_at_calls = reached_locals_at_calls(&blocks);
         let no_locals = HashSet::new();
+        let drop_reached_at = self.drop_reached_at_blocks(body, &blocks);
         // The locals a pointer can point to: those whose address is taken, and those dropped
         // in place, whose drop glue gets a pointer to them. If the storage of one ends in a
         // loop, the next iteration's local is a new allocation for Miri but the same object
@@ -1049,6 +1055,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
         let mut in_cycle: HashMap<usize, bool> = HashMap::new();
         for (bb, block) in blocks.iter().enumerate() {
+            self.drop_reached = drop_reached_at[bb].clone();
             for (idx, stmt) in block.statements.iter().enumerate() {
                 let (mut before, after) = self.statement_actions(body, &stmt.kind);
                 if let StatementKind::StorageDead(local) = &stmt.kind
@@ -1062,6 +1069,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
                 if !before.is_empty() || !after.is_empty() {
                     work.push((SourceInstruction::Statement { idx, bb }, before, after));
+                }
+                // The local's next storage is a new allocation, which no leaked pointer reaches.
+                if let StatementKind::StorageLive(local) | StatementKind::StorageDead(local) =
+                    &stmt.kind
+                {
+                    self.drop_reached.remove(local);
                 }
             }
             let (mut before, mut after) = self.terminator_actions(
@@ -1190,6 +1203,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 work.push((SourceInstruction::Terminator { bb }, before, after));
             }
         }
+        self.drop_reached.clear();
         // The pointers that have each tag local's tag, for the roots (`loop_roots`).
         let root_ptrs = self.root_pointers(body);
         // The roots of each loop are known once the instrumentation of all its blocks is.
@@ -1439,8 +1453,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let Some(last_deref) =
             place.projection.iter().rposition(|elem| matches!(elem, ProjectionElem::Deref))
         else {
-            // No pointer is involved: only a local whose address is taken can be aliased.
-            return self.address_taken.contains(&place.local).then_some(TagValue::Const(ROOT_TAG));
+            // No pointer is involved: only a local whose address is taken, or that a drop may
+            // have leaked a pointer to, can be aliased.
+            let local = place.local;
+            return (self.address_taken.contains(&local) || self.drop_reached.contains(&local))
+                .then_some(TagValue::Const(ROOT_TAG));
         };
         let pointer =
             Place { local: place.local, projection: place.projection[..last_deref].to_vec() };
@@ -5362,6 +5379,67 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     fn is_box_global(&self, ty: Ty) -> bool {
         rustc_internal::internal(self.tcx, ty).is_box_global(self.tcx)
     }
+
+    /// Whether dropping a value of `ty` in place may run code outside the standard library
+    /// (`core`, `alloc`, `std`) that gets a pointer into the value (`drop_may_run_user_code`).
+    fn drop_may_run_user_code(&self, ty: Ty) -> bool {
+        let internal = rustc_internal::internal(self.tcx, ty);
+        drop_may_run_user_code(self.tcx, internal, &mut HashSet::new())
+    }
+
+    /// For each block of `blocks`, the locals that a drop which may run code outside the standard
+    /// library (`drop_may_run_user_code`) may have leaked a pointer to where the block starts:
+    /// those dropped in place by such a drop on some path to it since their storage last began.
+    /// Such code gets a `&mut` to the place and may keep a pointer derived from it, which a later
+    /// write of the local through its root disables, as Miri's does: the direct accesses of these
+    /// locals are checked there (`place_tag`). A forward analysis whose facts only grow and join
+    /// by union; `StorageLive` and `StorageDead` end the facts of their local, whose next storage
+    /// is a new allocation.
+    fn drop_reached_at_blocks(
+        &self,
+        body: &MutableBody,
+        blocks: &[rustc_public::mir::BasicBlock],
+    ) -> Vec<HashSet<Local>> {
+        let gens: Vec<Option<Local>> = blocks
+            .iter()
+            .map(|block| match &block.terminator.kind {
+                TerminatorKind::Drop { place, .. }
+                    if !has_deref(place)
+                        && self.drop_may_run_user_code(place.ty(body.locals()).unwrap()) =>
+                {
+                    Some(place.local)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut entry: Vec<HashSet<Local>> = vec![HashSet::new(); blocks.len()];
+        if blocks.is_empty() || gens.iter().all(Option::is_none) {
+            return entry;
+        }
+        let mut visited = vec![false; blocks.len()];
+        visited[0] = true;
+        let mut work = vec![0];
+        while let Some(bb) = work.pop() {
+            let mut reached = entry[bb].clone();
+            for stmt in &blocks[bb].statements {
+                if let StatementKind::StorageLive(local) | StatementKind::StorageDead(local) =
+                    &stmt.kind
+                {
+                    reached.remove(local);
+                }
+            }
+            reached.extend(gens[bb]);
+            for succ in blocks[bb].terminator.successors() {
+                let len = entry[succ].len();
+                entry[succ].extend(reached.iter().copied());
+                if entry[succ].len() != len || !visited[succ] {
+                    visited[succ] = true;
+                    work.push(succ);
+                }
+            }
+        }
+        entry
+    }
 }
 
 /// The offset and size of the tag of an enum of type `ty`, and its untagged variant if a niche
@@ -6962,6 +7040,50 @@ fn in_place_aliased_locals(body: &MutableBody) -> HashSet<Local> {
 /// Whether `place` goes through a pointer.
 fn has_deref(place: &Place) -> bool {
     place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+}
+
+/// Whether dropping a value of `ty` in place may run code outside the standard library (`core`,
+/// `alloc`, `std`) that gets a pointer into the value: a `Drop` impl of another crate on the
+/// type or on a part of it, or a drop whose code Kani does not know here (a trait object's, a
+/// coroutine's). Such code may keep a pointer derived from the `&mut` its `drop` gets; the
+/// standard library's does not. A standard library `Drop` impl may drop values of its type
+/// arguments in place (an array iterator's elements), so those count as parts. `seen` holds the
+/// types already visited, for recursive types.
+fn drop_may_run_user_code<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: rustc_middle::ty::Ty<'tcx>,
+    seen: &mut HashSet<rustc_middle::ty::Ty<'tcx>>,
+) -> bool {
+    use rustc_middle::ty::TyKind;
+    let typing_env = TypingEnv::fully_monomorphized();
+    if !ty.needs_drop(tcx, typing_env) || !seen.insert(ty) {
+        return false;
+    }
+    let mut part = |part_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+        drop_may_run_user_code(tcx, tcx.normalize_erasing_regions(typing_env, part_ty), seen)
+    };
+    match ty.kind() {
+        TyKind::Adt(def, args) => {
+            if let Some(destructor) = def.destructor(tcx) {
+                let krate = tcx.crate_name(destructor.did.krate);
+                if !matches!(krate.as_str(), "core" | "alloc" | "std") {
+                    return true;
+                }
+                if args.types().any(|arg| part(Unnormalized::new(arg))) {
+                    return true;
+                }
+            }
+            def.all_fields().any(|field| part(field.ty(tcx, *args)))
+        }
+        TyKind::Tuple(tys) => tys.iter().any(|part_ty| part(Unnormalized::new(part_ty))),
+        TyKind::Array(elem, _) | TyKind::Slice(elem) | TyKind::Pat(elem, _) => {
+            part(Unnormalized::new(*elem))
+        }
+        TyKind::Closure(_, args) => {
+            args.as_closure().upvar_tys().iter().any(|part_ty| part(Unnormalized::new(part_ty)))
+        }
+        _ => true,
+    }
 }
 
 /// Whether two places that do not go through a pointer may share bytes: they have the same
