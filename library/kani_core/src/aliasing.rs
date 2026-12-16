@@ -492,7 +492,8 @@ macro_rules! kani_aliasing {
         // assigns CBMC havocs) and C functions write memory without instrumentation: the
         // compiler calls `aliasing_forget_all` where they may, which increments a generation
         // that is part of every object's epoch, or, at a loop whose roots name every object it
-        // may write, `aliasing_forget_tags` on each of them.
+        // may write, `aliasing_forget_tags` on each of them (and `aliasing_loop_kept` for the
+        // roots whose tags are stored in memory).
         //
         // The models have `__VERIFIER` names so that CBMC's contract instrumentation leaves the
         // shadow-memory built-ins in them alone.
@@ -674,6 +675,29 @@ macro_rules! kani_aliasing {
             let next = watched_m::watched_epoch_next(epoch);
             if next != epoch {
                 shadow_set(ptr as *const Word, FIELD_EPOCH, next);
+            }
+        }
+
+        /// The epoch of the object that holds `slot` (`epoch_of`), where the head of a loop with
+        /// a contract starts forgetting the objects the loop may write (see
+        /// `aliasing_loop_kept`).
+        #[kanitool::fn_marker = "AliasingLoopEpochModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_epoch")]
+        fn aliasing_loop_epoch(slot: *const u8) -> u8 {
+            epoch_of(slot as *const Word)
+        }
+
+        /// The tag stored at `slot`, in a local's memory, is a written root of a loop with a
+        /// contract, and its pointer where the loop starts names the object the head forgets for
+        /// it. If the head just forgot the object that holds `slot` (whose epoch was `epoch`), or
+        /// that object keeps no tags, the loop may store another pointer at `slot`, into an object
+        /// the head does not forget: forget every stored tag.
+        #[kanitool::fn_marker = "AliasingLoopKeptModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_kept")]
+        fn aliasing_loop_kept(slot: *const u8, epoch: u8) {
+            // A saturated epoch (`u8::MAX`, see `watched_m::watched_epoch_sum`) keeps no tags.
+            if epoch_of(slot as *const Word) != epoch || epoch == u8::MAX {
+                aliasing_forget_all();
             }
         }
 

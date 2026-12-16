@@ -112,8 +112,12 @@ pub enum KaniModel {
     AliasingLoadTag,
     #[strum(serialize = "AliasingLoopEntryModel")]
     AliasingLoopEntry,
+    #[strum(serialize = "AliasingLoopEpochModel")]
+    AliasingLoopEpoch,
     #[strum(serialize = "AliasingLoopHeadModel")]
     AliasingLoopHead,
+    #[strum(serialize = "AliasingLoopKeptModel")]
+    AliasingLoopKept,
     #[strum(serialize = "AliasingLoopLatchModel")]
     AliasingLoopLatch,
     #[strum(serialize = "AliasingLoopRootObjectModel")]
