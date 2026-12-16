@@ -2009,14 +2009,14 @@ enum Action {
     /// which it does not change, the locals it accesses directly, and the global allocations
     /// (statics, constants) that the functions it runs access directly, given by constant
     /// pointers to them; each with whether the loop may write through it (`globals_write` for
-    /// all globals), and for a tag, a pointer that has it if one is known (`loop_roots`). `all` if
-    /// they are unknown. `carried`: the tag locals of the pointers the loop carries (with
-    /// footprints), whose roots count at every byte of their objects, never only at their
-    /// pointees': the roots of such a loop are evaluated where it starts (`FpLoopSetMasks`), and
-    /// a carried pointer may point elsewhere in its iterations.
+    /// all globals), and for a tag, a pointer that has it if one is known and whether every use
+    /// of the tag is exact (`loop_roots`). `all` if they are unknown. `carried`: the tag locals of
+    /// the pointers the loop carries (with footprints), whose roots count at every byte of their
+    /// objects, never only at their pointees': the roots of such a loop are evaluated where it
+    /// starts (`FpLoopSetMasks`), and a carried pointer may point elsewhere in its iterations.
     LoopRoots {
         all: bool,
-        tags: Vec<(TagValue, bool, Option<Place>)>,
+        tags: Vec<(TagValue, bool, Option<Place>, bool)>,
         objects: Vec<(Place, bool)>,
         globals: Vec<MirConst>,
         globals_write: bool,
@@ -3109,7 +3109,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let carried_roots: Vec<(Local, bool, Option<Place>)> = match &roots {
                     Action::LoopRoots { tags, .. } => tags
                         .iter()
-                        .filter_map(|(tag, is_write, ptr)| match tag {
+                        .filter_map(|(tag, is_write, ptr, _)| match tag {
                             TagValue::Local(local) if carried_tags.contains(local) => {
                                 Some((*local, *is_write, ptr.clone()))
                             }
@@ -7434,7 +7434,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
                 let root_tag = self.model(KaniModel::AliasingLoopRootTag, vec![]);
-                for (tag, is_write, ptr) in tags {
+                for (tag, is_write, ptr, exact) in tags {
                     let whole = matches!(&tag, TagValue::Local(local) if carried.contains(local));
                     let tag = self.tag_operand(body, tag, source, position);
                     let is_write = Operand::Constant(ConstOperand {
@@ -7447,9 +7447,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         Some(ptr) => {
                             let ptr_ty = ptr.ty(body.locals()).unwrap();
                             let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
-                            // A reference's root counts only at its pointee's bytes, unless the
-                            // loop carries the reference (see `Action::LoopRoots`).
-                            let root = if ptr_ty.kind().is_ref() && !whole {
+                            // A reference's root counts only at its pointee's bytes, and so does a
+                            // raw pointer's whose uses are all exact, unless the loop carries the
+                            // pointer (see `Action::LoopRoots`).
+                            let root = if !whole
+                                && (ptr_ty.kind().is_ref() || (exact && ptr_ty.kind().is_raw_ptr()))
+                            {
                                 KaniModel::AliasingLoopRootRange
                             } else {
                                 KaniModel::AliasingLoopRootPtr
@@ -10150,8 +10153,16 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// tag of another local loose at the head. A reference's root adds nothing either where the
 /// tracked byte is outside its pointee (`aliasing_loop_root_range`): accesses there through its
 /// descendants, which Tree Borrows allows, fail the latch check, and two disjoint halves of one
-/// array, written in one loop, keep each other's slots. A reference the loop carries is the
-/// exception: it may point elsewhere in later iterations than where the roots are evaluated.
+/// array, written in one loop, keep each other's slots. So does a raw pointer's root if every use
+/// of it is exact: an access to a place inside the pointee, through the pointer itself or through
+/// reborrows of such places. A use through a pointer that a copy, a cast, an offset or a call
+/// derives from it, a drop of a place (whose glue gets a mutable reference to it, through which a
+/// `Drop` implementation may reach past it), or a use without a place (a call's argument, a copy
+/// of a number of values, a deallocation, a store), may reach other bytes of the allocation, and
+/// the root counts for the whole object, as before: a loop that writes `*p.add(i)` would
+/// otherwise fail the latch check.
+/// A pointer the loop carries is the exception: it may point elsewhere in later iterations than
+/// where the roots are evaluated.
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,
@@ -10167,7 +10178,7 @@ fn loop_roots<'w>(
     let instructions: Vec<_> = instructions.collect();
     let mut defs: HashMap<Local, Vec<Def>> = HashMap::new();
     // Each use: the tag, the place accessed through it (if any), and whether it may write.
-    let mut uses: Vec<(TagValue, Option<Place>, bool)> = vec![];
+    let mut uses: Vec<(TagValue, Option<Place>, bool, bool)> = vec![];
     // Whether the loop may write through a pointer that a call returned, which may point into a
     // global the callee names.
     let mut calls_write = false;
@@ -10187,30 +10198,32 @@ fn loop_roots<'w>(
             match action {
                 Action::Access { place, tag, is_write, .. }
                 | Action::AccessBytes { place, tag, is_write, .. } => {
-                    uses.push((tag.clone(), Some(place.clone()), *is_write));
+                    uses.push((tag.clone(), Some(place.clone()), *is_write, true));
                 }
                 Action::ReadOutsideCells { place, tag, .. } => {
-                    uses.push((tag.clone(), Some(place.clone()), false));
+                    uses.push((tag.clone(), Some(place.clone()), false, true));
                 }
                 Action::AccessCount { tag, is_write, .. } => {
-                    uses.push((tag.clone(), None, *is_write));
+                    uses.push((tag.clone(), None, *is_write, false));
                 }
-                Action::AccessStrlen { tag, .. } => uses.push((tag.clone(), None, false)),
-                Action::Dealloc { tag, .. } => uses.push((tag.clone(), None, true)),
+                Action::AccessStrlen { tag, .. } => uses.push((tag.clone(), None, false, false)),
+                Action::Dealloc { tag, .. } => uses.push((tag.clone(), None, true, false)),
                 Action::NewBorrow { tag_local, place, parent, .. } => {
-                    uses.push((parent.clone(), Some(place.clone()), false));
+                    uses.push((parent.clone(), Some(place.clone()), false, true));
                     defs.entry(*tag_local)
                         .or_default()
                         .push(Def::Tag(parent.clone(), Some(place.clone())));
                 }
+                // The drop's glue gets a mutable reference to the place, through which it may
+                // reach bytes past it, as a callee may through what it is passed: not exact.
                 Action::DropRetag { place, parent, .. } => {
-                    uses.push((parent.clone(), Some(place.clone()), true));
+                    uses.push((parent.clone(), Some(place.clone()), true, false));
                 }
                 // A callee may write through what it is passed, unless no function the loop runs
                 // writes memory (`Reach::writes`).
                 Action::PushCall { tags, .. } => {
                     let is_write = callees.all || callees.writes;
-                    uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write)));
+                    uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write, false)));
                 }
                 Action::SetTag { tag_local, value } => {
                     defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), None));
@@ -10230,18 +10243,28 @@ fn loop_roots<'w>(
             }
         }
     }
-    let mut tags: Vec<(TagValue, bool)> = vec![];
+    // The tag roots, with whether the loop may write through them and whether every use of them
+    // is exact: an access to a place inside the pointee of the root's pointer, through the
+    // pointer itself or through reborrows of such places (see `Action::LoopRoots`).
+    let mut tags: Vec<(TagValue, bool, bool)> = vec![];
     let mut objects: Vec<(Place, bool)> = vec![];
     let mut all = false;
     // Whether the loop may write through a pointer whose tag is unknown, into an object the
     // roots cannot name.
     let mut unknown_write = false;
-    // The tag locals resolved, by whether the use was a write and whether it was a store: a tag
-    // first reached by a read is resolved again when reached by a write, and one first reached by
-    // a store again when reached by an access.
-    let mut seen: HashSet<(Local, bool, bool)> = HashSet::new();
-    let mut work: Vec<(TagValue, Option<Place>, bool, bool)> =
-        uses.into_iter().map(|(tag, place, is_write)| (tag, place, is_write, false)).collect();
+    // The tag locals resolved, by whether the use was a write, whether it was a store and whether
+    // it was exact: a tag first reached by a read is resolved again when reached by a write, one
+    // first reached by a store again when reached by an access, and one first reached by exact
+    // uses again when reached by another.
+    let mut seen: HashSet<(Local, bool, bool, bool)> = HashSet::new();
+    // Each item: the tag, the place accessed through it, whether the use may write, whether it is
+    // a store, and whether it is exact. An access to a place is exact, and so is a reborrow of it,
+    // whose pointee is inside its parent's; a drop's retag is not, nor are copies, casts, offsets,
+    // calls and the uses without a place.
+    let mut work: Vec<(TagValue, Option<Place>, bool, bool, bool)> = uses
+        .into_iter()
+        .map(|(tag, place, is_write, exact)| (tag, place, is_write, false, exact))
+        .collect();
     // In a loop that runs code (`Reach::runs`), a pointer that the loop stores in memory may be
     // loaded and written through by that code in ways its scan does not list: by a drop's glue,
     // or through a copy that moves the pointer's tag (`mem::swap`, `ptr::copy_nonoverlapping`
@@ -10252,9 +10275,9 @@ fn loop_roots<'w>(
     // names, loads or allocates. A pointer stored before the loop in another object keeps its
     // tag, and the check where each iteration ends covers what the roots miss through it.
     if callees.runs {
-        work.extend(stores.into_iter().map(|tag| (tag, None, true, true)));
+        work.extend(stores.into_iter().map(|tag| (tag, None, true, true, false)));
     }
-    while let Some((tag, place, is_write, stored)) = work.pop() {
+    while let Some((tag, place, is_write, stored, exact)) = work.pop() {
         match tag {
             TagValue::Const(UNKNOWN_TAG) => unknown_write |= is_write,
             // A tag that a store copies from memory was stored in the iteration, by a store that
@@ -10295,36 +10318,52 @@ fn loop_roots<'w>(
                     }) =>
             {
                 let tag = TagValue::Load(ptr);
-                match tags.iter_mut().find(|(known, _)| *known == tag) {
-                    Some((_, write)) => *write |= is_write,
-                    None => tags.push((tag, is_write)),
+                match tags.iter_mut().find(|(known, _, _)| *known == tag) {
+                    Some((_, write, all_exact)) => {
+                        *write |= is_write;
+                        *all_exact &= exact;
+                    }
+                    None => tags.push((tag, is_write, exact)),
                 }
             }
             TagValue::Const(_) | TagValue::Load(_) => all = true,
             TagValue::Local(local) => match defs.get(&local) {
-                None => match tags.iter_mut().find(|(known, _)| *known == TagValue::Local(local)) {
-                    Some((_, write)) => *write |= is_write,
-                    None => tags.push((TagValue::Local(local), is_write)),
-                },
+                None => {
+                    match tags.iter_mut().find(|(known, _, _)| *known == TagValue::Local(local)) {
+                        Some((_, write, all_exact)) => {
+                            *write |= is_write;
+                            *all_exact &= exact;
+                        }
+                        None => tags.push((TagValue::Local(local), is_write, exact)),
+                    }
+                }
                 Some(local_defs) => {
                     if carried.contains(&local) {
-                        match tags.iter_mut().find(|(known, _)| *known == TagValue::Local(local)) {
-                            Some((_, write)) => *write |= is_write,
-                            None => tags.push((TagValue::Local(local), is_write)),
+                        // A carried pointer's uses are no exact ones (see `Action::LoopRoots`).
+                        match tags.iter_mut().find(|(known, ..)| *known == TagValue::Local(local)) {
+                            Some((_, write, all_exact)) => {
+                                *write |= is_write;
+                                *all_exact = false;
+                            }
+                            None => tags.push((TagValue::Local(local), is_write, false)),
                         }
                     }
-                    if seen.insert((local, is_write, stored)) {
+                    if seen.insert((local, is_write, stored, exact)) {
                         for def in local_defs {
                             match def {
-                                Def::Tag(value, place) => {
-                                    work.push((value.clone(), place.clone(), is_write, stored))
-                                }
+                                Def::Tag(value, place) => work.push((
+                                    value.clone(),
+                                    place.clone(),
+                                    is_write,
+                                    stored,
+                                    exact && place.is_some(),
+                                )),
                                 Def::Call(call_tags) => {
                                     calls_write |= is_write;
                                     work.extend(
-                                        call_tags
-                                            .iter()
-                                            .map(|tag| (tag.clone(), None, is_write, stored)),
+                                        call_tags.iter().map(|tag| {
+                                            (tag.clone(), None, is_write, stored, false)
+                                        }),
                                     );
                                 }
                             }
@@ -10346,19 +10385,19 @@ fn loop_roots<'w>(
     // read through them, which disables no tag.
     let globals_write = callees.all || callees.writes || calls_write;
     if callees.all || callees.loads {
-        tags.push((TagValue::Const(ROOT_TAG), globals_write));
+        tags.push((TagValue::Const(ROOT_TAG), globals_write, false));
     }
     let globals: Vec<MirConst> =
         callees.globals.into_iter().map(|(_, constant)| constant).collect();
-    let tags: Vec<(TagValue, bool, Option<Place>)> = tags
+    let tags: Vec<(TagValue, bool, Option<Place>, bool)> = tags
         .into_iter()
-        .map(|(tag, is_write)| {
+        .map(|(tag, is_write, exact)| {
             let ptr = match &tag {
                 TagValue::Local(local) => root_ptrs.get(local).cloned(),
                 TagValue::Load(place) => Some(place.clone()),
                 TagValue::Const(_) => None,
             };
-            (tag, is_write, ptr)
+            (tag, is_write, ptr, exact)
         })
         .collect();
     // CBMC havocs what the loop may write where it registers the contract, and the shadow
@@ -10373,15 +10412,15 @@ fn loop_roots<'w>(
     // stored tag.
     let named = !all
         && !unknown_write
-        && tags.iter().all(|(tag, is_write, ptr)| {
+        && tags.iter().all(|(tag, is_write, ptr, _)| {
             !is_write || (matches!(tag, TagValue::Local(_) | TagValue::Load(_)) && ptr.is_some())
         });
     let forget = if named {
         Action::ForgetObjects {
             ptrs: tags
                 .iter()
-                .filter(|(_, is_write, _)| *is_write)
-                .filter_map(|(_, _, ptr)| ptr.clone())
+                .filter(|(_, is_write, _, _)| *is_write)
+                .filter_map(|(_, _, ptr, _)| ptr.clone())
                 .collect(),
             objects: objects
                 .iter()
@@ -10391,7 +10430,7 @@ fn loop_roots<'w>(
             globals: if globals_write { globals.clone() } else { vec![] },
             kept: tags
                 .iter()
-                .filter_map(|(tag, is_write, _)| match tag {
+                .filter_map(|(tag, is_write, _, _)| match tag {
                     TagValue::Load(place) if *is_write => Some(place.clone()),
                     _ => None,
                 })

@@ -926,9 +926,10 @@ macro_rules! kani_aliasing_watched {
             }
         }
 
-        /// `watched_aliasing_loop_root_ptr` for the tag `tag` of the reference or `Box` `ptr`: the
-        /// root counts only if the tracked byte is one of its pointee's (see
-        /// `aliasing_loop_root_range`; the check where an iteration ends covers the rest).
+        /// `watched_aliasing_loop_root_ptr` for the tag `tag` of the reference `ptr`, or of a raw
+        /// pointer whose uses in the loop all access its pointee: the root counts only if the
+        /// tracked byte is one of its pointee's (see `aliasing_loop_root_range`; the check where an
+        /// iteration ends covers the rest).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedLoopRootRangeModel"]
         fn watched_aliasing_loop_root_range<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
