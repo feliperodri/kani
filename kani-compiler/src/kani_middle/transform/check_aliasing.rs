@@ -9923,9 +9923,10 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// access global allocations directly, through their root tags, whether or not it is passed
 /// pointers: each one it names is then a root object, and the root tag is a root if it may reach
 /// mutable memory it does not name. Each root is a write root if the loop may write through it:
-/// a write, a deallocation, a call or a drop (whose callee may write through what it is passed)
-/// through one of its descendants, or, for the root objects of globals and the root tag of
-/// callees, a callee that may write memory (`Reach::writes`). Reborrows and the other accesses
+/// a write, a deallocation, or a call or a drop (whose callee may write through what it is
+/// passed, if some function the loop runs may write memory) through one of its descendants, or,
+/// for the root objects of globals and the root tag of callees, a callee that may write memory
+/// (`Reach::writes`) or a write through a pointer a call returned. Reborrows and the other accesses
 /// only read. In a loop that runs code (`Reach::runs`), each pointer the loop stores in memory is
 /// a write use too: that code may load the pointer and write through it. The write roots also
 /// give the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
@@ -9998,8 +9999,11 @@ fn loop_roots<'w>(
                 Action::DropRetag { place, parent, .. } => {
                     uses.push((parent.clone(), Some(place.clone()), true));
                 }
+                // A callee may write through what it is passed, unless no function the loop runs
+                // writes memory (`Reach::writes`).
                 Action::PushCall { tags, .. } => {
-                    uses.extend(tags.iter().map(|tag| (tag.clone(), None, true)));
+                    let is_write = callees.all || callees.writes;
+                    uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write)));
                 }
                 Action::SetTag { tag_local, value } => {
                     defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), None));
@@ -10118,10 +10122,12 @@ fn loop_roots<'w>(
     // from what the loop passes), the root tag. A call returns a pointer derived from its
     // arguments (`Def::Call`), a pointer into a global it names, or one into memory the scan
     // cannot name or loaded from memory: only then can the loop's write through it be foreign to
-    // the arguments' roots.
+    // the arguments' roots. The globals and the root tag are write roots if a callee may write
+    // memory or the loop writes through a pointer a call returned; otherwise the callees only
+    // read through them, which disables no tag.
     let globals_write = callees.all || callees.writes || calls_write;
     if callees.all || callees.loads {
-        tags.push((TagValue::Const(ROOT_TAG), true));
+        tags.push((TagValue::Const(ROOT_TAG), globals_write));
     }
     let globals: Vec<MirConst> =
         callees.globals.into_iter().map(|(_, constant)| constant).collect();
@@ -10141,13 +10147,13 @@ fn loop_roots<'w>(
     // object the loop may write, which are the objects of the write roots and the locals in
     // memory that the loop changes directly (`Instrumenter::run` adds them), if the roots name
     // them all (`Action::ForgetObjects`). A tag root names the object its pointer points into
-    // where the loop starts (`Instrumenter::run` saves it there); with `all`, the root tag
-    // (memory the callees reach without naming it), a written tag root without a pointer, or a
-    // write through an unknown tag, the head forgets every stored tag.
+    // where the loop starts (`Instrumenter::run` saves it there); with `all`, the root tag as a
+    // write root (memory the callees reach without naming it), a written tag root without a
+    // pointer, or a write through an unknown tag, the head forgets every stored tag.
     let named = !all
         && !unknown_write
         && tags.iter().all(|(tag, is_write, ptr)| {
-            matches!(tag, TagValue::Local(_)) && (!is_write || ptr.is_some())
+            !is_write || (matches!(tag, TagValue::Local(_)) && ptr.is_some())
         });
     let forget = if named {
         Action::ForgetObjects {
