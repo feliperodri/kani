@@ -82,6 +82,8 @@ pub enum KaniModel {
     AliasingEndArgs,
     #[strum(serialize = "AliasingEndProtectorModel")]
     AliasingEndProtector,
+    #[strum(serialize = "AliasingEndInPlaceProtectorModel")]
+    AliasingEndInPlaceProtector,
     #[strum(serialize = "AliasingEndRetModel")]
     AliasingEndRet,
     #[strum(serialize = "AliasingExposeModel")]

@@ -297,7 +297,7 @@ pub fn cost_opt(name: &str) -> bool {
 
 /// The models of the watched-tag monitor that replace the tag-table monitor's
 /// (`kani_core::kani_aliasing_watched!`). The others are shared.
-const WATCHED_MODELS: [(KaniModel, KaniModel); 24] = [
+const WATCHED_MODELS: [(KaniModel, KaniModel); 25] = [
     (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
     (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
     (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
@@ -305,6 +305,8 @@ const WATCHED_MODELS: [(KaniModel, KaniModel); 24] = [
     (KaniModel::AliasingDealloc, KaniModel::WatchedDealloc),
     (KaniModel::AliasingDropTag, KaniModel::WatchedDropTag),
     (KaniModel::AliasingEndProtector, KaniModel::WatchedEndProtector),
+    // The watched-tag monitor's end of a protector also ends the protection.
+    (KaniModel::AliasingEndInPlaceProtector, KaniModel::WatchedEndProtector),
     (KaniModel::AliasingExpose, KaniModel::WatchedExpose),
     (KaniModel::AliasingFrameEnter, KaniModel::WatchedFrameEnter),
     (KaniModel::AliasingInitialize, KaniModel::WatchedInitialize),
@@ -611,6 +613,9 @@ enum Action {
     UnmodeledRetag { place: Place, guard: Guard },
     /// The protector of the argument tagged by `tag_local` ends.
     EndProtector { tag_local: Local },
+    /// The protector of the place passed in place that `tag_local` tags ends, where the call
+    /// returns (see `in_place_protections`), and the tag stops being protected.
+    EndInPlaceProtector { tag_local: Local },
     /// Reborrow the dropped place and pass the new tag to the drop glue `callee`.
     DropRetag { place: Place, parent: TagValue, callee: u64 },
     /// The value at `place` in memory was just written: forget the tags stored in its bytes.
@@ -766,6 +771,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
             }
         }
+        // A local that two places passed in place to one call may share is in memory for that
+        // call (`in_place_overlapping`), where their protectors see each other's accesses.
+        address_taken.extend(in_place_aliased_locals(body));
         Instrumenter {
             tcx,
             pass,
@@ -1024,6 +1032,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut entries: Vec<usize> = vec![];
         let mut entry_snapshots: Vec<(usize, Local)> = vec![];
         let blocks = body.blocks().to_vec();
+        // The locals a pointer may reach where each call runs (`in_place_protections`).
+        let reached_at_calls = reached_locals_at_calls(&blocks);
+        let no_locals = HashSet::new();
         // The locals a pointer can point to: those whose address is taken, and those dropped
         // in place, whose drop glue gets a pointer to them. If the storage of one ends in a
         // loop, the next iteration's local is a new allocation for Miri but the same object
@@ -1057,6 +1068,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 body,
                 &block.terminator.kind,
                 block.terminator.source_info.span,
+                reached_at_calls.get(&bb).unwrap_or(&no_locals),
             );
             // The retags of the returned value, before the protectors end (`return_retags`).
             if matches!(block.terminator.kind, TerminatorKind::Return)
@@ -2732,6 +2744,87 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         actions
     }
 
+    /// The protectors Miri puts on the places it passes in place to the callee of a call
+    /// (`protect_in_place_function_argument`, which rustc_const_eval's `init_stack_frame` in
+    /// `interpret/call.rs` calls for each argument passed in place and for the caller's return
+    /// place): each `move` argument whose place is in memory and the destination if it is in
+    /// memory. For each, Miri reborrows the place through its tag with a strong protector,
+    /// Reserved inside and outside the place whatever its cells (Miri's `tb_protect_place`), then
+    /// writes it (its `write_uninit`, which makes the new tag Active): the callee works on its own
+    /// copy of the argument and writes its own return place, and no other pointer may access these
+    /// places until the callee's frame ends, which ends the protectors.
+    ///
+    /// A place behind a pointer is in memory. A place of a local is protected where another
+    /// access can see the protection: where a pointer may reach the local (`reached`, from
+    /// `reached_locals_at_calls`), or where it overlaps another place passed in place to the call
+    /// (`in_place_overlapping`). Elsewhere Miri may have the local in memory too, but no pointer
+    /// other than the protection's own reaches it: the protection changes nothing another access
+    /// sees. Appends the protections to `before` (after the argument reads, which are Miri's
+    /// copies of the arguments) and returns the new tags, whose protectors end where the call
+    /// returns, before its destination is written.
+    fn in_place_protections(
+        &self,
+        body: &mut MutableBody,
+        func: &Operand,
+        args: &[Operand],
+        destination: &Place,
+        reached: &HashSet<Local>,
+        before: &mut Vec<Action>,
+    ) -> Vec<Local> {
+        let Some((moves, destination)) = in_place_candidates(body, func, args, destination) else {
+            return vec![];
+        };
+        let overlapping = in_place_overlapping(body, &moves, destination);
+        let span = body.blocks()[0].terminator.source_info.span;
+        let mut tags = vec![];
+        for place in moves.into_iter().chain(std::iter::once(destination)) {
+            let ty = place.ty(body.locals()).unwrap();
+            // A zero-sized place has no bytes to protect.
+            if self.is_sized(ty) && ty.layout().is_ok_and(|layout| layout.shape().size.bytes() == 0)
+            {
+                continue;
+            }
+            let parent = if has_deref(place) {
+                let Some(parent) = self.place_tag(body, place) else { continue };
+                parent
+            } else if reached.contains(&place.local) || overlapping.contains(&place.local) {
+                // The local's allocation's root, as for a drop (`TerminatorKind::Drop`).
+                TagValue::Const(ROOT_TAG)
+            } else {
+                continue;
+            };
+            let tag_local = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
+            // The reborrow reads the place through its parent, which `reborrow` leaves out for a
+            // local whose accesses are not otherwise checked (one only dropped in place).
+            if self.place_tag(body, place).is_none() {
+                before.push(Action::Access {
+                    place: place.clone(),
+                    tag: parent.clone(),
+                    is_write: false,
+                    guard: vec![],
+                });
+            }
+            before.extend(self.reborrow(
+                body,
+                place,
+                parent,
+                Some(tag_local),
+                false,
+                true,
+                true,
+                vec![],
+            ));
+            before.push(Action::Access {
+                place: place.clone(),
+                tag: TagValue::Local(tag_local),
+                is_write: true,
+                guard: vec![],
+            });
+            tags.push(tag_local);
+        }
+        tags
+    }
+
     /// An access to `count` (or one) values at the pointer `ptr` evaluates to.
     fn access_count(
         &self,
@@ -3459,11 +3552,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// The instrumentation before and after a terminator.
+    /// `reached` is the set of locals a pointer may reach where a call runs
+    /// (`reached_locals_at_calls`).
     fn terminator_actions(
         &self,
         body: &mut MutableBody,
         kind: &TerminatorKind,
         span: rustc_public::ty::Span,
+        reached: &HashSet<Local>,
     ) -> (Vec<Action>, Vec<Action>) {
         let mut before = vec![];
         let mut after = vec![];
@@ -3729,7 +3825,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         None => {}
                     }
                 }
+                // The places passed in place are protected while the callee runs, after the
+                // arguments are read (and their tags passed); the protectors end where the call
+                // returns, before the returned value is written.
+                let in_place_tags =
+                    self.in_place_protections(body, func, args, destination, reached, &mut before);
                 if target.is_some() {
+                    after.splice(
+                        0..0,
+                        in_place_tags
+                            .iter()
+                            .map(|tag_local| Action::EndInPlaceProtector { tag_local: *tag_local }),
+                    );
                     let is_allocator = direct_callee(body, func).is_some_and(|instance| {
                         instance.is_foreign_item()
                             && matches!(
@@ -3835,8 +3942,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         .filter_map(|local| self.tags.get(&(local, vec![])).copied())
                         .collect();
                     temps.reverse();
-                    for tag_local in temps {
-                        after.push(Action::DropTag { tag_local });
+                    // The tags of the places passed in place, which nothing holds, were created
+                    // after those references: they go first.
+                    for tag_local in in_place_tags.iter().rev().chain(&temps) {
+                        after.push(Action::DropTag { tag_local: *tag_local });
                     }
                 }
             }
@@ -4340,6 +4449,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             Action::EndProtector { tag_local } => {
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let end = self.model(KaniModel::AliasingEndProtector, vec![]);
+                let args = vec![Operand::Copy(Place::from(tag_local))];
+                body.insert_call(&end, source, position, args, Place::from(code));
+                self.insert_access_checks(body, code, true, source, position);
+            }
+            Action::EndInPlaceProtector { tag_local } => {
+                let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                let end = self.model(KaniModel::AliasingEndInPlaceProtector, vec![]);
                 let args = vec![Operand::Copy(Place::from(tag_local))];
                 body.insert_call(&end, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, true, source, position);
@@ -6758,6 +6874,183 @@ fn provenance_intrinsic(body: &MutableBody, func: &Operand) -> bool {
         intrinsic.fn_name().as_str(),
         "aggregate_raw_ptr" | "arith_offset" | "offset" | "ptr_mask"
     )
+}
+
+/// Whether Miri protects places passed in place to the callee of a call (see
+/// `Instrumenter::in_place_protections`): only a call that pushes a frame does, so not one of an
+/// intrinsic or a foreign function, which Miri runs without one; Kani's own functions are not
+/// the program's. Also returns whether the call goes through `dyn`, where Miri passes the
+/// receiver's address in place of the receiver (`init_fn_call` in rustc_const_eval's
+/// `interpret/call.rs`), so it does not protect the receiver.
+fn protects_in_place(body: &MutableBody, func: &Operand) -> Option<bool> {
+    if intrinsic_name(body, func).is_some() {
+        return None;
+    }
+    let instance = fn_def(body, func).and_then(|(def, args)| Instance::resolve(def, &args).ok());
+    match instance {
+        Some(instance)
+            if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() =>
+        {
+            None
+        }
+        Some(instance) => Some(matches!(instance.kind, InstanceKind::Virtual { .. })),
+        None => Some(false),
+    }
+}
+
+/// The `move` arguments of a call that Miri may pass in place, with the receiver of a call
+/// through `dyn` left out, and the call's destination.
+fn in_place_candidates<'b>(
+    body: &MutableBody,
+    func: &Operand,
+    args: &'b [Operand],
+    destination: &'b Place,
+) -> Option<(Vec<&'b Place>, &'b Place)> {
+    let is_virtual = protects_in_place(body, func)?;
+    let moves = args
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !(is_virtual && *index == 0))
+        .filter_map(|(_, arg)| match arg {
+            Operand::Move(place) => Some(place),
+            _ => None,
+        })
+        .collect();
+    Some((moves, destination))
+}
+
+/// The locals of a call's places passed in place (its `move` arguments `moves` and its
+/// `destination`) that two of them, neither behind a pointer, may share bytes of. Miri moves
+/// every `move` argument of a call into memory when two of them, or one and the destination,
+/// have the same local, or one starts by dereferencing a pointer (`move_definitely_disjoint` in
+/// rustc_const_eval's `eval_callee_and_args`), and then protects them one after the other, and
+/// the destination too since it is in memory then: the protections of places that overlap see
+/// each other's accesses (`places_may_overlap`).
+fn in_place_overlapping(
+    body: &MutableBody,
+    moves: &[&Place],
+    destination: &Place,
+) -> HashSet<Local> {
+    let mut overlapping = HashSet::new();
+    let places: Vec<&Place> = moves.iter().copied().chain(std::iter::once(destination)).collect();
+    for (index, place) in places.iter().enumerate() {
+        for other in &places[index + 1..] {
+            if !has_deref(place) && !has_deref(other) && places_may_overlap(body, place, other) {
+                overlapping.insert(place.local);
+            }
+        }
+    }
+    overlapping
+}
+
+/// The locals that two places passed in place to one call may share (`in_place_overlapping`).
+/// They are treated as locals whose address is taken, so that the protections of their places,
+/// which no other pointer can reach, are checked against each other.
+fn in_place_aliased_locals(body: &MutableBody) -> HashSet<Local> {
+    let mut aliased = HashSet::new();
+    for block in body.blocks() {
+        let TerminatorKind::Call { func, args, destination, .. } = &block.terminator.kind else {
+            continue;
+        };
+        if let Some((moves, destination)) = in_place_candidates(body, func, args, destination) {
+            aliased.extend(in_place_overlapping(body, &moves, destination));
+        }
+    }
+    aliased
+}
+
+/// Whether `place` goes through a pointer.
+fn has_deref(place: &Place) -> bool {
+    place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+}
+
+/// Whether two places that do not go through a pointer may share bytes: they have the same
+/// local, and one contains the other or they first differ where their parts may overlap (two
+/// indices, two variants of an enum, two fields of a union, a subslice). Two fields of a struct,
+/// a tuple or one variant, or two constant indices counted from the same end, are disjoint.
+fn places_may_overlap(body: &MutableBody, a: &Place, b: &Place) -> bool {
+    if a.local != b.local {
+        return false;
+    }
+    for (index, (x, y)) in a.projection.iter().zip(&b.projection).enumerate() {
+        match (x, y) {
+            _ if x == y => {}
+            (ProjectionElem::Field(i, _), ProjectionElem::Field(j, _)) if i != j => {
+                let prefix = Place { local: a.local, projection: a.projection[..index].to_vec() };
+                return prefix.ty(body.locals()).map_or(true, |ty| {
+                    matches!(ty.kind(), TyKind::RigidTy(RigidTy::Adt(def, _))
+                        if def.kind() == AdtKind::Union)
+                });
+            }
+            (
+                ProjectionElem::ConstantIndex { offset: i, from_end: end_i, .. },
+                ProjectionElem::ConstantIndex { offset: j, from_end: end_j, .. },
+            ) if end_i == end_j && i != j => return false,
+            _ => return true,
+        }
+    }
+    true
+}
+
+/// For each block of `blocks` that ends with a call, the locals a pointer may reach where the
+/// call runs: those whose address was taken (a reference or a raw pointer to a place of the
+/// local) or that were dropped in place (whose drop glue gets a pointer to them) on some path to
+/// the call, since the local's storage last began. These are the locals a place passed in place
+/// may share bytes with another access during the call. A forward analysis whose facts only grow
+/// and join by union: `StorageLive` and `StorageDead` end the facts of their local, whose next
+/// storage is a new allocation.
+fn reached_locals_at_calls(
+    blocks: &[rustc_public::mir::BasicBlock],
+) -> HashMap<usize, HashSet<Local>> {
+    let mut at_calls = HashMap::new();
+    if blocks.is_empty() {
+        return at_calls;
+    }
+    let mut entry: Vec<Option<HashSet<Local>>> = vec![None; blocks.len()];
+    entry[0] = Some(HashSet::new());
+    let mut work = vec![0];
+    while let Some(bb) = work.pop() {
+        let mut reached = entry[bb].clone().unwrap_or_default();
+        for stmt in &blocks[bb].statements {
+            match &stmt.kind {
+                StatementKind::Assign(
+                    _,
+                    Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place),
+                ) if !has_deref(place) => {
+                    reached.insert(place.local);
+                }
+                StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
+                    reached.remove(local);
+                }
+                _ => {}
+            }
+        }
+        match &blocks[bb].terminator.kind {
+            TerminatorKind::Call { .. } => {
+                at_calls.insert(bb, reached.clone());
+            }
+            TerminatorKind::Drop { place, .. } if !has_deref(place) => {
+                reached.insert(place.local);
+            }
+            _ => {}
+        }
+        for succ in blocks[bb].terminator.successors() {
+            match &mut entry[succ] {
+                Some(known) => {
+                    let len = known.len();
+                    known.extend(reached.iter().copied());
+                    if known.len() != len {
+                        work.push(succ);
+                    }
+                }
+                unknown @ None => {
+                    *unknown = Some(reached.clone());
+                    work.push(succ);
+                }
+            }
+        }
+    }
+    at_calls
 }
 
 /// The name of the intrinsic a call calls, if it calls one.

@@ -1187,6 +1187,30 @@ macro_rules! kani_aliasing {
             code
         }
 
+        /// The protector of a place passed in place to a callee ends where the call returns:
+        /// the end access of `aliasing_end_protector`, and then the tag stops being protected.
+        /// Miri protects such a place while the callee's frame runs (see `in_place_protections`
+        /// in the compiler). The tag is created in the caller's frame, before the call, so the
+        /// callee's `aliasing_return`, which unprotects the tags its own frame created, does not
+        /// unprotect it.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingEndInPlaceProtectorModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_end_in_place_protector")]
+        fn aliasing_end_in_place_protector(tag: u8) -> u8 {
+            let code = aliasing_end_protector(tag);
+            if calls!(spec) != 0 {
+                return code;
+            }
+            let s = state!();
+            if tag < s.count {
+                let keep = !(1u64 << tag);
+                s.protected = s.protected & keep;
+                s.strong = s.strong & keep;
+                s.conflicted = s.conflicted & keep;
+            }
+            code
+        }
+
         /// The tag of the `index`-th pointer in the value the call to `callee` (a function, a
         /// trait method called through `dyn`, or, if `sig` is not 0, the address of a function
         /// called through a function pointer at a type with the signature key `sig`) that just
