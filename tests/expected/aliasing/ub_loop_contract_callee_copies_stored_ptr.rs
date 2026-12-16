@@ -28,11 +28,10 @@ fn ub_loop_contract_callee_copies_stored_ptr() {
     let p: *mut i32 = &raw mut x;
     let r: &mut i32 = unsafe { &mut *p };
     let mut i: u8 = 0;
-    let mut sum: i32 = 0;
     #[cfg_attr(kani, kani::loop_invariant(i <= 2))]
-    #[cfg_attr(kani, kani::loop_modifies(&i, &sum, p))]
+    #[cfg_attr(kani, kani::loop_modifies(&i, p))]
     while i < 2 {
-        sum = sum.wrapping_add(*r);
+        let _v: i32 = *r;
         let s = S { p };
         poke(&s);
         i += 1;
