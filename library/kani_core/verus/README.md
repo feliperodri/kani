@@ -158,7 +158,9 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
 - `watched_kframes.rs`: the frame model, the run's calls (`Frame`: entry, body, return) as the
   instrumentation makes them (`frames_ok`): calls nest; only an entry retag protects; a return
   ends the protector of every tag of its frame's entry that is still protected, and a protector
-  ends only there. A loop's heads are in one frame's own code (`fheads`). From it follow A5
+  ends only there. A call's entry starts with the caller's protections of the places the call
+  passes in place, and its return ends with the ends of those protectors, before the call's
+  destination is written. A loop's heads are in one frame's own code (`fheads`). From it follow A5
   (`lemma_frames_a5`) and the hypotheses of theorems 22 and 23 on the loop, L2 (no event of the
   loop ends the protector of a tag older than its entry, `lemma_frames_cl2`) and L4 (at each
   head, the tags created since the entry are unprotected, `lemma_frames_cl4`). Theorems 18, 19,
@@ -559,12 +561,20 @@ the theorems leave to the instrumentation and to tests:
 - That dropping the tags of a returning function is sound: it relies on the instrumentation
   recording, with `monitor_store`, every tag it stores in shadow memory, and giving the other
   pointers read from memory the unknown tag.
-- That Kani's events follow its frames (`frames_ok` in `watched_kframes.rs`): calls nest; only the
-  entry retags of a function's reference and `Box` arguments protect (`entry_retags` in
-  `check_aliasing.rs`, the only retags with `is_protected`), and the entry code runs before the
-  function's other instrumented instructions; a protector ends only at the `Return` terminator,
-  which ends the protectors of `protector_tags` (one per entry retag) right before the return.
-  No order of the ends of one return is assumed. A5 (`a5_frames` in `watched_wild.rs`: after a
+- That Kani's events follow its frames (`frames_ok` in `watched_kframes.rs`): calls nest; only
+  two kinds of retag protect, the only retags with `is_protected` in `check_aliasing.rs`: the
+  entry retags of a function's reference and `Box` arguments (`entry_retags`), and the caller's
+  protections of the places a call passes in place, its `move` arguments and its destination
+  (`in_place_protections`). These protections start the call's frame: the caller performs them
+  right before the call, and the callee's entry code runs next, before its other instrumented
+  instructions. A protector ends only where a call returns: the callee's `Return` terminator
+  ends the protectors of `protector_tags` (one per entry retag) right before the return, and
+  the caller then ends its in-place protectors, before the call's destination is written. No
+  order of the ends of one return is assumed. For the tag table, the end of an in-place
+  protector (`aliasing_end_in_place_protector` in `aliasing.rs`) is the end access of
+  `aliasing_end_protector`, after which the wrapper clears the tag's `protected`, `strong` and
+  `conflicted` bits itself, since the callee's `monitor_return` clears only the returning
+  frame's tags: that clearing is a trusted step. A5 (`a5_frames` in `watched_wild.rs`: after a
   protector end, every tag created later and still protected has its own end before the next
   event that is not a protector end) follows from it; Part E's theorems 16 to 23 assume A5, and
   their `_frames` versions the frame model.
