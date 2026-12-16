@@ -1286,7 +1286,7 @@ impl LoopContractPass {
     /// the entry block and the unreachable blocks), computed with the algorithm of Cooper, Harvey
     /// and Kennedy, "A Simple, Fast Dominance Algorithm", and the reverse postorder number of each
     /// block (`usize::MAX` for the unreachable blocks).
-    fn immediate_dominators(body: &MutableBody) -> (Vec<Option<usize>>, Vec<usize>) {
+    pub(crate) fn immediate_dominators(body: &MutableBody) -> (Vec<Option<usize>>, Vec<usize>) {
         let num_blocks = body.blocks().len();
         // The postorder of the blocks that are reachable from the entry block.
         let mut postorder = Vec::with_capacity(num_blocks);
