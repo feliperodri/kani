@@ -128,9 +128,9 @@ macro_rules! kani_aliasing_watched {
         /// closed on the rest: a protector end runs with `many_exposed` set
         /// (`watched_aliasing_end_protector`), so it is undecided while a slot holds a tag of a
         /// wildcard tree; and a retag into the tracked allocation through such a pointer or
-        /// such a tag sets `lost` (`watched_lose_past_loop_head`), so every later access and
-        /// protector end is undecided. Without pointers created from integers neither rule
-        /// changes a verdict.
+        /// such a tag, or through the unknown tag while the allocation has a wildcard tree,
+        /// sets `lost` (`watched_lose_past_loop_head`), so every later access and protector end
+        /// is undecided. Without pointers created from integers neither rule changes a verdict.
         #[kanitool::fn_marker = "KaniAliasingWatchedState"]
         static mut WATCHED_PAST_LOOP_HEAD: bool = false;
         /// Whether `watched_v1` lost a protected reference: one created from a pointer made from
@@ -522,12 +522,15 @@ macro_rules! kani_aliasing_watched {
                 // tracked object through a tag the havoc kept unknown is undecided.
                 fp_unknown_entry_retag(parent, in_object, is_protected);
                 // Into the tracked allocation, through a pointer created from an integer or a tag
-                // of a wildcard tree (in the state before the retag, which may start a tree).
+                // of a wildcard tree, or through the unknown tag while the allocation has a
+                // wildcard tree: a tag the head forgot may be one of that tree (in the state
+                // before the retag, which may start a tree).
                 let wild = in_object
                     & ((may_wild & (parent == m::WATCHED_EXPOSED_TAG))
                         | ((parent < m::WATCHED_OTHER_TAG)
                             & (s.tree_count != 0)
-                            & (m::watched_tree_of(s, parent) != 0)));
+                            & (m::watched_tree_of(s, parent) != 0))
+                        | ((parent == m::WATCHED_UNKNOWN_TAG) & (s.tree_count != 0)));
                 // `any_raw` is a hook, which the checks do not instrument.
                 let choice: u8 = super::any_raw();
                 // `tmut`: a shared reference never fills `T` (slot 1). Its protector end is a
@@ -977,7 +980,10 @@ macro_rules! kani_aliasing_watched {
         /// Set `lost` after a retag into the tracked allocation through a pointer created from
         /// an integer, or through a tag of a wildcard tree, past a loop head (see
         /// `WATCHED_PAST_LOOP_HEAD`): the head copied the snapshot's wildcard trees, so the
-        /// trees and their capacity are not those of the iterations it stands for. As in
+        /// trees and their capacity are not those of the iterations it stands for. The same
+        /// after a retag through the unknown tag while the allocation has a wildcard tree: the
+        /// head forgets the tags stored in memory the loop may write, and such a tag may be one
+        /// of a wildcard tree, whose new reference no slot of the check could then watch. As in
         /// `watched_mark_past_loop_head`, every monitor's flag is set (`WATCHED_V1_LOST` for
         /// `watched_v1`): only the state of the monitor that runs is read.
         #[kanitool::disable_checks(pointer)]
