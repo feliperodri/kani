@@ -7,7 +7,6 @@
 
 #[kani::footprint(rd(p))]
 #[kani::requires(n != 1 || { kani::assume(false); true })]
-#[kani::recursion]
 unsafe fn f(p: *mut u8, n: u8) {
     if n > 0 {
         unsafe { f(p, n - 1) };

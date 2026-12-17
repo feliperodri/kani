@@ -9,7 +9,6 @@
 #[kani::requires(n <= 2)]
 #[kani::modifies(p)]
 #[kani::ensures(|k: &*mut u8| *k == p)]
-#[kani::recursion]
 unsafe fn walk_down(p: *mut u8, n: u8) -> *mut u8 {
     if n == 0 {
         p

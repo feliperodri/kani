@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! An inner call made by a closure of the target's body fails closed: it is not a direct call by
-//! the target's own body.
+//! An inner call made by a closure of the target's body: Kani detects the recursion through the
+//! closure and replaces the call by the target's footprint stub, whose gate fails inside the
+//! proof.
 
 #[kani::footprint(if n > 0 { rd(r), wr(r) })]
 #[kani::requires(n <= 1)]
 #[kani::modifies(r)]
-#[kani::recursion]
 fn bump(r: &mut u8, n: u8) {
     if n > 0 {
         *r = r.wrapping_add(1);

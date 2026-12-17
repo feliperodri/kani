@@ -9,7 +9,6 @@
 //! checks see: the proof must not verify.
 
 #[kani::requires(n <= 1)]
-#[kani::recursion]
 unsafe fn rec(p: *const u8, n: u8) -> u8 {
     if n == 0 {
         unsafe { *p }

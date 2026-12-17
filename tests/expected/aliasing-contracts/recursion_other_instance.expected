@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this inner call of the function whose footprint the harness proves: Kani runs the function's body there instead of its contract (a call of another instance of a generic function), and the proof checks the body only at the top-level call
+Verification failed for - check_get
