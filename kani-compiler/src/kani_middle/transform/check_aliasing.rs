@@ -165,6 +165,11 @@ const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this func
     reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
     inside a slice or trait object passed by value, for them to track its tag, so they cannot \
     protect it while the function runs";
+/// A reference or `Box` in an argument that the callee declares at another type, whose retag at
+/// the caller's type the checks cannot perform (see `caller_type_retags`).
+const MSG_CALLER_TYPE_RETAG: &str = "Kani's aliasing checks cannot check this call: the callee \
+    declares an argument at another type, and they cannot perform the retag that Miri performs \
+    at the caller's type on a reference or Box in it";
 /// A reference or `Box` in a value copied with a retag that the copy's retags cannot cover (see
 /// `copy_retag_paths`).
 const MSG_UNTRACKED_COPY_RETAG: &str = "Kani's aliasing checks cannot check this copy: a \
@@ -1997,7 +2002,8 @@ enum Action {
     /// The protector of the argument tagged by `tag_local` ends.
     EndProtector { tag_local: Local },
     /// The protector of the place passed in place that `tag_local` tags ends, where the call
-    /// returns (see `in_place_protections`), and the tag stops being protected.
+    /// returns (see `in_place_protections`), and the tag stops being protected. The same ends the
+    /// protector of an argument's retag at the caller's type (`caller_type_retags`).
     EndInPlaceProtector { tag_local: Local },
     /// Reborrow the dropped place and pass the new tag to the drop glue `callee`.
     DropRetag { place: Place, parent: TagValue, callee: u64 },
@@ -5911,6 +5917,85 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         tags
     }
 
+    /// The retags at the caller's type of the arguments that the callee declares at another type.
+    /// Miri passes each argument by a typed copy into the callee's parameter, which it validates
+    /// at both types when they differ, retagging the references and `Box`es in it at each, with
+    /// protectors since the copy is the function entry's (`copy_op_allow_transmute` in
+    /// rustc_const_eval's `pass_argument`, `RetagMode::FnEntry` in `init_stack_frame`). The callee
+    /// then retags the result at its own type (`entry_retags`). Types differ where rustc calls a
+    /// body at another receiver type, "the same at codegen time": `FnMut::call_mut` of a closure
+    /// that is `Fn` calls the closure's body, which takes `&Self`, with a `&mut Self`; so does
+    /// `AsyncFnMut::async_call_mut` of an async closure that is `AsyncFn`, and `FnMut::call_mut`
+    /// of an async closure, whose shim takes `&Self` (`resolve_closure`, `resolve_instance` in
+    /// rustc_ty_utils). Each such retag is protected while the callee runs, like the protections
+    /// of the places passed in place, and passed to the callee in place of the argument's tag.
+    /// Returns, for each, the argument's index, the pointer's path in it and the new tag's local.
+    /// A call through `dyn` passes Miri a raw pointer to the receiver instead (`init_fn_call`),
+    /// which it does not retag, and a call through a function pointer names no callee here.
+    fn caller_type_retags(
+        &self,
+        body: &mut MutableBody,
+        func: &Operand,
+        args: &[Operand],
+        before: &mut Vec<Action>,
+    ) -> Vec<(usize, Vec<PathElem>, Local)> {
+        let Some(instance) = direct_callee(body, func) else { return vec![] };
+        if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() {
+            return vec![];
+        }
+        let Ok(abi) = instance.fn_abi() else { return vec![] };
+        let is_rust_call = func
+            .ty(body.locals())
+            .ok()
+            .and_then(|ty| ty.kind().fn_sig())
+            .is_some_and(|sig| sig.value.abi == Abi::RustCall);
+        // The arguments of a rust-call function after the first are one tuple, which the
+        // callee spreads: they have the types the trait's signature gives both sides.
+        let compared = if is_rust_call { 1 } else { args.len() };
+        let span = body.blocks()[0].terminator.source_info.span;
+        let mut retags = vec![];
+        for (index, arg) in args.iter().enumerate().take(compared) {
+            let Some(callee_ty) = abi.args.get(index).map(|arg_abi| arg_abi.ty) else { break };
+            let caller_ty = arg.ty(body.locals()).unwrap();
+            if caller_ty == callee_ty {
+                continue;
+            }
+            let retagged: Vec<(Vec<PathElem>, RetagKind)> = self
+                .flat_paths(caller_ty)
+                .into_iter()
+                .filter_map(|path| self.retag_kind(caller_ty, &path).map(|kind| (path, kind)))
+                .collect();
+            if retagged.is_empty() {
+                continue;
+            }
+            let (Operand::Copy(place) | Operand::Move(place)) = arg else {
+                // A constant holds no pointer whose tag the checks track.
+                before.push(Action::Unsupported { msg: MSG_CALLER_TYPE_RETAG.to_string() });
+                continue;
+            };
+            for (path, kind) in retagged {
+                let Some((ptr, guard)) = self.path_place_from(place, caller_ty, &path) else {
+                    before.push(Action::Unsupported { msg: MSG_CALLER_TYPE_RETAG.to_string() });
+                    continue;
+                };
+                let mut pointee = ptr.clone();
+                pointee.projection.push(ProjectionElem::Deref);
+                // A zero-sized pointee has no bytes to retag.
+                let pointee_ty = pointee.ty(body.locals()).unwrap();
+                if self.is_sized(pointee_ty)
+                    && pointee_ty.layout().is_ok_and(|layout| layout.shape().size.bytes() == 0)
+                {
+                    continue;
+                }
+                let parent = self.operand_subtag(arg, &path);
+                let tag_local = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
+                before.extend(self.retag(body, &ptr, kind, parent, tag_local, true, guard));
+                retags.push((index, path, tag_local));
+            }
+        }
+        retags
+    }
+
     /// An access to `count` (or one) values at the pointer `ptr` evaluates to.
     fn access_count(
         &self,
@@ -7154,12 +7239,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     }
                     _ => None,
                 };
+                // The arguments the callee declares at another type are retagged at the caller's
+                // type first, and the callee gets the new tags (`caller_type_retags`).
+                let caller_retags = self.caller_type_retags(body, func, args, &mut before);
+                let caller_retags_ref = &caller_retags;
                 let tags: Vec<_> = receiver_tag
                     .into_iter()
-                    .chain(args.iter().flat_map(|arg| {
-                        self.flat_paths(arg.ty(body.locals()).unwrap())
-                            .into_iter()
-                            .map(move |path| self.operand_subtag(arg, &path))
+                    .chain(args.iter().enumerate().flat_map(|(index, arg)| {
+                        self.flat_paths(arg.ty(body.locals()).unwrap()).into_iter().map(
+                            move |path| match caller_retags_ref.iter().find(
+                                |(arg_index, arg_path, _)| *arg_index == index && *arg_path == path,
+                            ) {
+                                Some((.., tag_local)) => TagValue::Local(*tag_local),
+                                None => self.operand_subtag(arg, &path),
+                            },
+                        )
                     }))
                     .take(MAX_ARG_TAGS)
                     .collect();
@@ -7182,8 +7276,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 if target.is_some() {
                     after.splice(
                         0..0,
-                        in_place_tags
+                        caller_retags
                             .iter()
+                            .map(|(.., tag_local)| tag_local)
+                            .chain(&in_place_tags)
                             .map(|tag_local| Action::EndInPlaceProtector { tag_local: *tag_local }),
                     );
                     let is_allocator = direct_callee(body, func).is_some_and(|instance| {
@@ -7318,8 +7414,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         .collect();
                     temps.reverse();
                     // The tags of the places passed in place, which nothing holds, were created
-                    // after those references: they go first.
-                    for tag_local in in_place_tags.iter().rev().chain(&temps) {
+                    // after those references: they go first. The arguments' retags at the
+                    // caller's type come between: the callee may have returned pointers derived
+                    // from them, as from those references.
+                    let caller_retag_tags: Vec<Local> = caller_retags
+                        .iter()
+                        .rev()
+                        .map(|(.., tag_local)| *tag_local)
+                        .filter(|_| !returns_pointers)
+                        .collect();
+                    for tag_local in
+                        in_place_tags.iter().rev().chain(&caller_retag_tags).chain(&temps)
+                    {
                         after.push(Action::DropTag { tag_local: *tag_local });
                     }
                 }

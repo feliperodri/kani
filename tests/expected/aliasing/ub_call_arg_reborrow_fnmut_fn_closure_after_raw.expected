@@ -1,2 +1,2 @@
-Failed Checks: Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks)
+Failed Checks: Undefined Behavior: memory written while a function runs in a way that invalidates a reference passed to that function, or written through such a reference after a conflicting read (aliasing checks)
 VERIFICATION:- FAILED

@@ -6,7 +6,10 @@
 //! (ReservedIM on the cell byte) a tag between the root and the body's `&F` (Cell). The body
 //! writes its cell (the reborrow becomes Active), reads the byte through the root (Frozen), and
 //! writes again: Miri UB at the second `set` (child write to a Frozen tag).
-//! The reborrow's type is not the body's parameter's, so it keeps its own tag.
+//! The reborrow's type is not the body's parameter's, so it keeps its own tag. Miri also retags
+//! the argument at the caller's type, `&mut F`, with a protector, below the reborrow: the read
+//! freezes that tag too, and the second `set` is a child write to it as well, which the tag-table
+//! monitor reports first.
 use std::cell::Cell;
 
 static mut ALIAS: *const u8 = std::ptr::null();
