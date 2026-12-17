@@ -198,6 +198,8 @@ impl BodyTransformation {
                 loop_bindings: vec![],
                 loop_contracts: check_aliasing::loop_contracts_enabled(queries),
                 replaces_bodies: check_aliasing::unit_replaces_bodies(unit),
+                contracts_original: check_aliasing::contracts_run_original(tcx, queries, unit),
+                read_only_cache: HashMap::new(),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
