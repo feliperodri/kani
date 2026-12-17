@@ -165,11 +165,12 @@ const MSG_UNTRACKED_RETAG: &str = "Kani's aliasing checks cannot check this func
     reference or Box in its arguments is nested too deeply, comes after too many pointers, or is \
     inside a slice or trait object passed by value, for them to track its tag, so they cannot \
     protect it while the function runs";
-/// A reference or `Box` in an argument that the callee declares at another type, whose retag at
-/// the caller's type the checks cannot perform (see `caller_type_retags`).
-const MSG_CALLER_TYPE_RETAG: &str = "Kani's aliasing checks cannot check this call: the callee \
-    declares an argument at another type, and they cannot perform the retag that Miri performs \
-    at the caller's type on a reference or Box in it";
+/// A reference or `Box` in an argument that the callee declares at another type, or that a call
+/// through a function pointer passes, whose retag at the caller's type the checks cannot perform
+/// (see `caller_type_retags`).
+const MSG_CALLER_TYPE_RETAG: &str = "Kani's aliasing checks cannot check this call: they cannot \
+    perform the retag that Miri performs at the caller's type on a reference or Box in an \
+    argument that the callee declares at another type or that a function pointer passes";
 /// A reference or `Box` in a value copied with a retag that the copy's retags cannot cover (see
 /// `copy_retag_paths`).
 const MSG_UNTRACKED_COPY_RETAG: &str = "Kani's aliasing checks cannot check this copy: a \
@@ -5931,7 +5932,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// of the places passed in place, and passed to the callee in place of the argument's tag.
     /// Returns, for each, the argument's index, the pointer's path in it and the new tag's local.
     /// A call through `dyn` passes Miri a raw pointer to the receiver instead (`init_fn_call`),
-    /// which it does not retag, and a call through a function pointer names no callee here.
+    /// which it does not retag. A call through a function pointer names no callee here, and its
+    /// callee may declare other types than the pointer's (a transmuted function pointer), so
+    /// every argument is retagged at the caller's type. Where the callee declares the same type,
+    /// its entry retag then repeats this one, which changes no verdict: the two tags have the
+    /// initial state and the protector of Miri's one tag, every access the callee makes is a
+    /// child access of both, every other access a foreign access of both, and the second end of
+    /// a protector repeats the first one's foreign access, which changes nothing more.
     fn caller_type_retags(
         &self,
         body: &mut MutableBody,
@@ -5939,11 +5946,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         args: &[Operand],
         before: &mut Vec<Action>,
     ) -> Vec<(usize, Vec<PathElem>, Local)> {
-        let Some(instance) = direct_callee(body, func) else { return vec![] };
-        if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() {
-            return vec![];
-        }
-        let Ok(abi) = instance.fn_abi() else { return vec![] };
+        // The callee's parameter types, unless the call goes through a function pointer.
+        let abi = if is_fn_ptr(func.ty(body.locals()).unwrap()) {
+            None
+        } else {
+            let Some(instance) = direct_callee(body, func) else { return vec![] };
+            if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() {
+                return vec![];
+            }
+            let Ok(abi) = instance.fn_abi() else { return vec![] };
+            Some(abi)
+        };
         let is_rust_call = func
             .ty(body.locals())
             .ok()
@@ -5951,14 +5964,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             .is_some_and(|sig| sig.value.abi == Abi::RustCall);
         // The arguments of a rust-call function after the first are one tuple, which the
         // callee spreads: they have the types the trait's signature gives both sides.
-        let compared = if is_rust_call { 1 } else { args.len() };
+        let compared = if is_rust_call && abi.is_some() { 1 } else { args.len() };
         let span = body.blocks()[0].terminator.source_info.span;
         let mut retags = vec![];
         for (index, arg) in args.iter().enumerate().take(compared) {
-            let Some(callee_ty) = abi.args.get(index).map(|arg_abi| arg_abi.ty) else { break };
             let caller_ty = arg.ty(body.locals()).unwrap();
-            if caller_ty == callee_ty {
-                continue;
+            if let Some(abi) = &abi {
+                let Some(callee_ty) = abi.args.get(index).map(|arg_abi| arg_abi.ty) else { break };
+                if caller_ty == callee_ty {
+                    continue;
+                }
             }
             let retagged: Vec<(Vec<PathElem>, RetagKind)> = self
                 .flat_paths(caller_ty)
