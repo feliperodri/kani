@@ -176,6 +176,25 @@ pub mod watched_kdfcc6r;
 #[path = "watched_kdfcc6t.rs"]
 pub mod watched_kdfcc6t;
 
+/// Loops with contracts in runs with pointers created from integers: the check's step after a
+/// loop head and its relation to the instance.
+#[path = "watched_kint.rs"]
+pub mod watched_kint;
+
+/// Loops with contracts in runs with pointers created from integers: the events after a head.
+#[path = "watched_kintev.rs"]
+pub mod watched_kintev;
+#[path = "watched_kintnb.rs"]
+pub mod watched_kintnb;
+#[path = "watched_kintst.rs"]
+pub mod watched_kintst;
+#[path = "watched_kinth.rs"]
+pub mod watched_kinth;
+#[path = "watched_kintp.rs"]
+pub mod watched_kintp;
+#[path = "watched_kintr.rs"]
+pub mod watched_kintr;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.

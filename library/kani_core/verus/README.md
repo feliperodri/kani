@@ -146,9 +146,12 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   where the `k = 0` instance does. The head takes `W` and `T` from that instance and the exposure
   slots from the snapshot (`chead6`, `lemma_chead6`); the contract run is built step by step
   (`crun_st`) and stays related while it reports `OK` (`lemma_cseg6_step`). The check has the
-  loop's `usable` clauses (`Action::LoopUsable`, the watched monitor's default): the head
-  assumes them and the latch checks them (`klatch_u`); the two instances have the same `W` and
-  the same `W` bit in every code (`lemma_cwbit_run`), so they agree on them. Conclusion
+  loop's `usable` clauses (`Action::LoopUsable`, which Kani adds only with
+  `KANI_ALIASING_LOOP_USABLE=1`): the head assumes them and the latch checks them (`klatch_u`);
+  the two instances have the same `W` and the same `W` bit in every code (`lemma_cwbit_run`), so
+  they agree on them. The theorem holds for any clauses that name tags older than the loop's
+  entry, none included: with none, the head assumes nothing more and `klatch_u` is the latch
+  check (`kusable_ok` of no clause holds), which is Kani's default check. Conclusion
   (`ccaught6`): Kani's contract check has a path that reports: the run before the loop; or, for
   any resets, a path through the head of the violation's iteration that reports at it or before
   it; or one through the iteration whose latch check (with the `usable` clauses) fails first
@@ -321,6 +324,46 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   reset, some path of the check as CBMC runs it reports, with the first iteration of every
   execution it enters at a later head. `theorem_kcontract_multi_dfcc6_frames`: the same with
   the frame model.
+- `watched_kint.rs`, `watched_kintev.rs`, `watched_kintnb.rs`, `watched_kintst.rs`: the check
+  after the head of a loop with a contract, in runs with pointers created from integers
+  (`cnext_i`). Past a head the wrappers fail closed (`WATCHED_PAST_LOOP_HEAD` in
+  `aliasing_watched.rs`): an exposure that the slots cannot follow sets `many_exposed`, a
+  protector end runs as with `many_exposed`, and a retag into the tracked allocation through a
+  pointer created from an integer, through a tag of a wildcard tree, or through the unknown tag
+  while the allocation has a wildcard tree sets `lost` (`kwild_parent`). The relation `crel_i`
+  between theorem 19's instance and the check is theorem 22's `crel` with codes and ancestors
+  compared on the check's slots (`kmk`: `W`, `T` and the exposure slots the check holds, all
+  filled before the first loop entry), the exposure slots compared where the check holds them,
+  and the wildcard trees, `lost` and the number of exposure slots the instance's; the check has
+  chosen `unknown_exposed`. One event (`lemma_ci_step`): if the check's verdict is `OK`, so is
+  the instance's, and after the event the relation holds or the check has set `lost`.
+- `watched_kinth.rs`: the heads after a loop head (`chead_i`, `lemma_chead_i`). With the
+  instance's choices at the head and `unknown_exposed` chosen, the head state passes the head's
+  check and is related to the instance, if the iterations the head skips hold no retag through
+  a pointer created from an integer or a tag of a wildcard tree (`cnowild`). Also the base
+  pass's head (`cbase_i_ok`), the `usable` clauses and the latch check (`lemma_clatch_i`).
+- `watched_kintp.rs`: the check's paths as CBMC runs it (`cfrom_i`, `cent_i`): theorem 28's, with
+  the plain steps before the first loop head and `cnext_i`'s after it, every head choosing
+  `unknown_exposed`, base passes included, and, once the check has set `lost`, heads that keep
+  the snapshot. From then on every access, deallocation, protector end of a tag the run made and
+  retag that reads reports, and so does the latch check of every iteration entered before
+  (`lemma_clost_step`, `lemma_clost_main`).
+- `watched_kintr.rs`: `theorem_kcontract_int` (theorem 30, several and nested loops, any `k`,
+  with pointers created from integers, as CBMC runs the check). Before the first loop entry the
+  path is theorem 19's instance. After it the path is related to the instance or has set `lost`
+  (`crl`, `lemma_cseg_i`). The case analysis (`lemma_cmain_i`, `lemma_cloop_i`,
+  `lemma_cent_rel_i`) is theorem 28's with one more goal: a retag through a pointer created from
+  an integer or a tag of a wildcard tree in an iteration a head would skip. The path takes that
+  iteration instead, sets `lost` at the retag, and fails the iteration's latch check. A first
+  initialization of a tag the check does not know goes through a tag below it, which the check
+  does not know either, or through a pointer created from an integer or a tag of a wildcard
+  tree; both report (`lemma_first_init_i`, `lemma_cfinit_rep`). The check's choices are the
+  instance's before the first loop entry, and after it the instance's when it fills `W` or `T`,
+  else none (`cchk_i`). Conclusion (`ccatch_i`): under theorem 28's hypotheses, for any start,
+  any number of exposure slots, any pointers created from integers and any roots `rts(i, de)`,
+  some instance reports at `m` (theorem 19) and, whatever pointers the paths reset after the
+  first loop head (`crho0`: only heads reset pointers), some path of the check as CBMC runs it
+  reports. `theorem_kcontract_int_frames`: the same with the frame model.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -392,7 +435,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `2742 verified, 0 errors`, and `2761 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3082 verified, 0 errors`, and `3101 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -408,9 +451,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 2742 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 2761 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 2904
+verus library/kani_core/verus/watched_monitor.rs                                   # 3082 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3101 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3244
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -732,6 +775,9 @@ the theorems leave to the instrumentation and to tests:
 - That dropping the tags created by earlier iterations of a loop is sound: it relies on the
   instrumentation giving the pointers the loop assigns the unknown tag at the head, and on
   forgetting the shadow tags the loop may overwrite, so that no later access acts through them.
+  That the head forgets the shadow tags of every object the havoc may change: the objects of the
+  loop's write roots, its `loop_modifies` targets and the named globals it writes, or every
+  stored tag when the roots cannot name them. This is trusted, not checked at the latch.
 - That `exposed_values` and the tracked byte don't change during a loop except `exposed_values`
   becoming true (`lemma_loop_head_sound` assumes it; the operations' theorems are about the
   abstraction, which doesn't contain these fields).
@@ -760,9 +806,9 @@ the theorems leave to the instrumentation and to tests:
   `conflicted` bits itself, since the callee's `monitor_return` clears only the returning
   frame's tags: that clearing is a trusted step. A5 (`a5_frames` in `watched_wild.rs`: after a
   protector end, every tag created later and still protected has its own end before the next
-  event that is not a protector end) follows from it; Part E's theorems 16 to 23 assume A5, and
-  their `_frames` versions the frame model.
-- That Kani's check of a loop with a contract runs the paths of theorems 22 to 29. CBMC checks
+  event that is not a protector end) follows from it; Part E's theorems 16 to 30 assume
+  `a5_frames`, and their `_frames` versions the frame model.
+- That Kani's check of a loop with a contract runs the paths of theorems 22 to 30. CBMC checks
   such a loop by running its first iteration from the state where the loop starts, and then the
   checked iteration from the havocked state; the code after the loop is reached from the
   latter. Both start from the slot choices made before the loop, and the theorems' paths leave
@@ -774,16 +820,17 @@ the theorems leave to the instrumentation and to tests:
   `many_exposed`, so every later wildcard access is undecided) and no exposure stops the first
   iteration or a later one. Without exposure slots (`k = 0`, which Kani uses when no pointer is
   created from an integer) no exposure ever stops a run. Theorems 27 (one loop) and 28 (several
-  and nested loops) include the first iteration without exposure slots, and theorem 29 (several
-  and nested loops) with them: every base pass reports or reaches its step pass. What remains
+  and nested loops) include the first iteration without exposure slots, theorem 29 (several and
+  nested loops) with them, and theorem 30 with pointers created from integers: every base pass
+  reports or reaches its step pass. What remains
   assumed: that the havoc can give the checked iteration the run's values at the head it stands
   for (the invariant holds at every head of the run, and the write set holds what the loop
   writes).
 - That the roots of a loop execution are a function of the state where the path enters it, as
-  theorem 28 takes them (`rts(i, de)`). The head computes them from the codes of the tags of the
-  pointers the loop does not write (`watched_aliasing_loop_root_tag`), and from the slots' tags
-  and ancestors (`watched_holders`) and wildcard trees, which a run without pointers created from
-  integers does not have. The step pass computes them at its own head, after `STEP`. If the
+  theorems 28 and 30 take them (`rts(i, de)`). The head computes them from the codes of the
+  tags of the pointers the loop does not write (`watched_aliasing_loop_root_tag`), and from the
+  slots' tags and ancestors (`watched_holders`) and wildcard trees, which theorem 28's runs do
+  not have. The step pass computes them at its own head, after `STEP`. If the
   havoc leaves the monitor's state as the base pass left it, the slots filled at the entry hold
   the same tags with the same ancestors there, so the step pass's roots agree with the base
   pass's at those slots, and the head and the latch read no other bit (`lemma_khead_roots`,
@@ -794,8 +841,9 @@ the theorems leave to the instrumentation and to tests:
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,
-  without and with exposure slots, and theorems 28 and 29 as CBMC runs the check.
-- That `lx` lists every loop execution of the run, with its place (theorems 25, 26, 28 and 29),
+  without and with exposure slots, and theorems 28, 29 and 30 as CBMC runs the check.
+- That `lx` lists every loop execution of the run, with its place (theorems 25, 26, 28, 29 and
+  30),
   as `ls` lists a loop's heads in theorems 22, 23 and 27.
 - That the compiler's `may_wild` hint is set at every site whose pointer may be one created from
   an integer (theorem 19m assumes it: `mx_hints_ok`). A wrong hint at an access or a
