@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this loop with a contract: a pointer that it carries from one iteration to the next may not be usable where an iteration starts
+VERIFICATION:- FAILED

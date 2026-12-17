@@ -1,0 +1,1 @@
+error[E0277]: the trait bound `W<'a>: kani::aliasing::sealed::Sealed` is not satisfied

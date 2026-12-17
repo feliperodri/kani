@@ -5,7 +5,7 @@
 
 use crate::args::{ExtraChecks, ReachabilityType};
 use crate::codegen_cprover_gotoc::context::MinimalGotocCtx;
-use crate::codegen_cprover_gotoc::overrides::is_quantifier_hook;
+use crate::codegen_cprover_gotoc::overrides::{find_closure_instance, is_quantifier_hook};
 use crate::codegen_cprover_gotoc::utils::file_writing_pool::{FileDataToWrite, ThreadPool};
 use crate::codegen_cprover_gotoc::{GotocCtx, clear_codegen_cache, context};
 use crate::kani_middle::analysis;
@@ -13,8 +13,9 @@ use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniModel};
 use crate::kani_middle::provide;
-use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::reachability::{CallGraph, collect_reachable_items, filter_crate_items};
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
 use cbmc::goto_program::Location;
@@ -112,6 +113,9 @@ impl GotocCodegenBackend {
             })
             .collect();
         quantified.sort_by_key(|instance| instance.mangled_name());
+        if quantified.iter().any(|instance| is_alias_predicate(*instance)) {
+            reject_alias_predicates_in_quantifiers(tcx, &items, &call_graph);
+        }
 
         // Retrieve all instances from the currently codegened items.
         let instances = items
@@ -972,4 +976,45 @@ where
     let elapsed = start.elapsed();
     info!("Finished {description} in {}s", elapsed.as_secs_f32());
     ret
+}
+
+/// Whether `instance` is one of the predicates of `kani::alias`.
+fn is_alias_predicate(instance: Instance) -> bool {
+    matches!(
+        KaniFunction::try_from(instance),
+        Ok(KaniFunction::Model(
+            KaniModel::AliasUsableRd
+                | KaniModel::AliasUsableWr
+                | KaniModel::AliasOnPath
+                | KaniModel::AliasAbove
+                | KaniModel::AliasKnown
+        ))
+    )
+}
+
+/// Report each quantifier whose predicate reaches a predicate of `kani::alias`, and abort. Kani
+/// encodes a quantifier by the value of its predicate, which the program does not run, and a
+/// predicate of `kani::alias` reads and updates the state of the aliasing checks: a quantifier
+/// cannot carry it. The predicate is rejected for that reason alone, with or without
+/// `-Z aliasing-checks`, whatever checks the code that it reaches contains.
+fn reject_alias_predicates_in_quantifiers(tcx: TyCtxt, items: &[MonoItem], call_graph: &CallGraph) {
+    let hooks = items.iter().filter_map(|item| match item {
+        MonoItem::Fn(instance) if is_quantifier_hook(instance) => Some(*instance),
+        _ => None,
+    });
+    for hook in hooks {
+        let reached = call_graph.reachable_from(|item| *item == MonoItem::Fn(hook));
+        if reached.iter().any(|item| matches!(item, MonoItem::Fn(f) if is_alias_predicate(*f))) {
+            let span = find_closure_instance(&hook).map_or(hook.def.span(), |c| c.def.span());
+            crate::codegen_cprover_gotoc::utils::span_err(
+                tcx,
+                span,
+                "the predicates of `kani::alias` are not supported in the predicate of a \
+                 quantifier: Kani encodes a quantifier by the value of its predicate, and they \
+                 read and update the state of the aliasing checks"
+                    .to_string(),
+            );
+        }
+    }
+    tcx.dcx().abort_if_errors();
 }

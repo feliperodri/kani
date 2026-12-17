@@ -1,0 +1,3 @@
+Status: FAILURE\
+Description: "Check the `kani::alias` predicates of the loop invariant before entry"
+VERIFICATION:- FAILED

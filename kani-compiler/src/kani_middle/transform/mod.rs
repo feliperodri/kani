@@ -36,7 +36,7 @@ use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
 use rustc_span::def_id::DefId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
@@ -117,6 +117,10 @@ pub struct BodyTransformation {
     /// `kani_loop_modifies` binding is, by the instance of the body and the binding local, as
     /// recorded by the passes (see [TransformPass::take_loop_modifies_bindings]).
     loop_modifies_bindings: HashMap<(Instance, Local), Instance>,
+    /// The locals of a transformed body that codegen declares again where the body makes them
+    /// live (`StorageLive`), by the instance of the body, as recorded by the passes (see
+    /// [TransformPass::take_loop_scoped_locals]).
+    loop_scoped_locals: HashMap<Instance, HashSet<Local>>,
     /// The bodies that quantifier predicates use (see [Self::quantifier_body]), or `None` for an
     /// instance that has no such body.
     quantifier_cache: HashMap<Instance, Option<Body>>,
@@ -131,6 +135,7 @@ impl BodyTransformation {
             cache: Default::default(),
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
+            loop_scoped_locals: Default::default(),
             quantifier_cache: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
@@ -180,6 +185,7 @@ impl BodyTransformation {
                     check_aliasing::watched_monitor(queries),
                 ),
                 loop_ghost_locals: vec![],
+                loop_scoped_locals: vec![],
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
                 panic_only_cache: HashMap::new(),
                 watched: check_aliasing::watched_monitor(queries),
@@ -189,6 +195,8 @@ impl BodyTransformation {
                 footprints_should_panic: check_aliasing::footprints_should_panic(unit),
                 footprint_gate: CheckType::new_footprint_check(queries, true),
                 footprint_conditional: CheckType::new_footprint_check(queries, false),
+                loop_bindings: vec![],
+                loop_contracts: check_aliasing::loop_contracts_enabled(queries),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
@@ -210,8 +218,11 @@ impl BodyTransformation {
 
                 let mut modified = false;
                 let mut body_source = instance;
+                // The loop modifies bindings that earlier passes found in this body.
+                let mut bindings: Vec<(Local, Instance)> = vec![];
                 for pass in self.stub_passes.iter_mut().chain(self.inst_passes.iter_mut()) {
                     let transform_instance = pass.transform_instance(instance, body_source);
+                    pass.note_loop_modifies_bindings(&bindings);
                     let result = pass.transform(tcx, body, transform_instance);
                     if let Some(source) = pass.take_body_source() {
                         body_source = source;
@@ -225,8 +236,14 @@ impl BodyTransformation {
                             .or_default()
                             .extend(locals);
                     }
+                    let scoped = pass.take_loop_scoped_locals();
+                    if !scoped.is_empty() {
+                        self.loop_scoped_locals.entry(instance).or_default().extend(scoped);
+                    }
+                    let taken = pass.take_loop_modifies_bindings();
+                    bindings.extend(taken.iter().copied());
                     self.loop_modifies_bindings.extend(
-                        pass.take_loop_modifies_bindings()
+                        taken
                             .into_iter()
                             .map(|(binding, register_fn)| ((instance, binding), register_fn)),
                     );
@@ -242,6 +259,12 @@ impl BodyTransformation {
     /// `register_fn`. The body of `instance` must have been transformed already.
     pub fn generated_loop_modifies(&self, instance: Instance, register_fn: Instance) -> &[Local] {
         self.generated_loop_modifies.get(&(instance, register_fn)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether codegen declares `local` of the transformed body of `instance` again at each
+    /// `StorageLive` of it (see [TransformPass::take_loop_scoped_locals]).
+    pub fn is_loop_scoped_local(&self, instance: Instance, local: Local) -> bool {
+        self.loop_scoped_locals.get(&instance).is_some_and(|locals| locals.contains(&local))
     }
 
     /// The instance of the register function of the loop whose loop modifies clause is the
@@ -347,6 +370,19 @@ pub(crate) trait TransformPass: Debug {
     /// transformed, with the instance of the register function of their loop. See
     /// `LoopContractPass::find_loop_modifies_bindings`.
     fn take_loop_modifies_bindings(&mut self) -> Vec<(Local, Instance)> {
+        Vec::new()
+    }
+
+    /// Before this pass transforms a body: the `kani_loop_modifies` bindings that earlier passes
+    /// found in it (`take_loop_modifies_bindings`), with the register function of their loop.
+    fn note_loop_modifies_bindings(&mut self, _bindings: &[(Local, Instance)]) {}
+
+    /// Take the locals of the body that this pass last transformed that codegen must declare
+    /// again at each `StorageLive` of them, instead of only once at the function's entry: the
+    /// aliasing checks' locals that a loop with a contract writes, made live at the loop's head,
+    /// so that the loop's contract instrumentation sees them as the loop's own (see
+    /// `AliasingPass::scope_loop_ghost_locals`).
+    fn take_loop_scoped_locals(&mut self) -> Vec<Local> {
         Vec::new()
     }
 

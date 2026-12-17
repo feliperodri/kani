@@ -374,6 +374,16 @@ impl GotocCtx<'_, '_> {
             // This approach will also work when there are multiple occurrences of StorageLive (or
             // StorageDead) on a path, or across control-flow branches, and even when StorageDead
             // occurs without a preceding StorageLive.
+            // A local of the aliasing checks that a loop with a contract writes, made live at the
+            // loop's head: declared again there, so that CBMC's instrumentation of the loop's
+            // contract takes it for a local of the loop (see `scope_loop_ghost_locals`).
+            StatementKind::StorageLive(var_id)
+                if self
+                    .transformer
+                    .is_loop_scoped_local(self.current_fn().instance_stable(), *var_id) =>
+            {
+                Stmt::decl(self.codegen_local(*var_id, location), None, location)
+            }
             StatementKind::StorageLive(var_id) => {
                 if !self.current_fn().is_address_taken_local(*var_id) {
                     Stmt::skip(location)

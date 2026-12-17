@@ -1,0 +1,3 @@
+Status: FAILURE\
+Description: "Kani's aliasing checks cannot check this loop invariant: a `kani::alias` predicate in it names a pointer whose tag they do not know, of a pointer created from an integer or of a wildcard tree"
+VERIFICATION:- FAILED

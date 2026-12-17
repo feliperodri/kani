@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this inner call of the recursive function whose footprint the harness proves
+Verification failed for - check_ping

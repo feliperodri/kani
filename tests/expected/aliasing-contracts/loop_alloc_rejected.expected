@@ -1,0 +1,3 @@
+Status: FAILURE\
+Description: "dynamic allocation is allowed"
+VERIFICATION:- FAILED

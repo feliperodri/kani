@@ -1,0 +1,3 @@
+Status: FAILURE\
+Description: "Kani's aliasing checks cannot check this loop invariant: its evaluation runs a loop whose invariant uses `kani::alias`"
+VERIFICATION:- FAILED

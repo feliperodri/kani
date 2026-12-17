@@ -1882,7 +1882,7 @@ fn find_closure_call_expr(instance: &Instance, gcx: &mut GotocCtx, loc: Location
 }
 
 /// Find the closure Instance from the quantifier function's generic args.
-fn find_closure_instance(instance: &Instance) -> Option<Instance> {
+pub(crate) fn find_closure_instance(instance: &Instance) -> Option<Instance> {
     for arg in instance.args().0.iter() {
         let arg_ty = arg.ty()?;
         let kind = arg_ty.kind();

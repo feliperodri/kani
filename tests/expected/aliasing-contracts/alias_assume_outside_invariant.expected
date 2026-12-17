@@ -1,0 +1,3 @@
+Status: FAILURE\
+Description: "Kani's aliasing checks cannot check this `kani::alias` predicate: they evaluate the predicates only in a loop invariant, with `-Z aliasing-footprints` and `-Z loop-contracts`"
+VERIFICATION:- FAILED

@@ -62,6 +62,16 @@ pub enum KaniIntrinsic {
 /// Kani models are Rust functions that model some runtime behavior used by Kani instrumentation.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, IntoStaticStr, EnumIter, EnumString, Hash)]
 pub enum KaniModel {
+    #[strum(serialize = "AliasAboveModel")]
+    AliasAbove,
+    #[strum(serialize = "AliasKnownModel")]
+    AliasKnown,
+    #[strum(serialize = "AliasOnPathModel")]
+    AliasOnPath,
+    #[strum(serialize = "AliasUsableRdModel")]
+    AliasUsableRd,
+    #[strum(serialize = "AliasUsableWrModel")]
+    AliasUsableWr,
     #[strum(serialize = "AliasingAccessModel")]
     AliasingAccess,
     #[strum(serialize = "AliasingAccessBytesModel")]
@@ -204,6 +214,12 @@ pub enum KaniModel {
     WatchedFpBegin,
     #[strum(serialize = "WatchedFpCheckModel")]
     WatchedFpCheck,
+    #[strum(serialize = "WatchedFpDepthModel")]
+    WatchedFpDepth,
+    #[strum(serialize = "WatchedFpDirectCallModel")]
+    WatchedFpDirectCall,
+    #[strum(serialize = "WatchedFpDirectTakeModel")]
+    WatchedFpDirectTake,
     #[strum(serialize = "WatchedFpEnterModel")]
     WatchedFpEnter,
     #[strum(serialize = "WatchedFpEventModel")]
@@ -216,6 +232,16 @@ pub enum KaniModel {
     WatchedFpIndirect,
     #[strum(serialize = "WatchedFpInitModel")]
     WatchedFpInit,
+    #[strum(serialize = "WatchedFpInvAssumeModel")]
+    WatchedFpInvAssume,
+    #[strum(serialize = "WatchedFpInvBeginModel")]
+    WatchedFpInvBegin,
+    #[strum(serialize = "WatchedFpInvEntryModel")]
+    WatchedFpInvEntry,
+    #[strum(serialize = "WatchedFpInvHeadModel")]
+    WatchedFpInvHead,
+    #[strum(serialize = "WatchedFpInvLatchModel")]
+    WatchedFpInvLatch,
     #[strum(serialize = "WatchedFpGenTagModel")]
     WatchedFpGenTag,
     #[strum(serialize = "WatchedFpGenNoteModel")]
@@ -242,6 +268,30 @@ pub enum KaniModel {
     WatchedFpKept,
     #[strum(serialize = "WatchedFpLeaveModel")]
     WatchedFpLeave,
+    #[strum(serialize = "WatchedFpLoopBeginModel")]
+    WatchedFpLoopBegin,
+    #[strum(serialize = "WatchedFpLoopClauseModel")]
+    WatchedFpLoopClause,
+    #[strum(serialize = "WatchedFpLoopConsistentModel")]
+    WatchedFpLoopConsistent,
+    #[strum(serialize = "WatchedFpLoopConsistentTagModel")]
+    WatchedFpLoopConsistentTag,
+    #[strum(serialize = "WatchedFpLoopFillModel")]
+    WatchedFpLoopFill,
+    #[strum(serialize = "WatchedFpLoopKeyModel")]
+    WatchedFpLoopKey,
+    #[strum(serialize = "WatchedFpLoopKeyTagModel")]
+    WatchedFpLoopKeyTag,
+    #[strum(serialize = "WatchedFpLoopMasksModel")]
+    WatchedFpLoopMasks,
+    #[strum(serialize = "WatchedFpLoopRelModel")]
+    WatchedFpLoopRel,
+    #[strum(serialize = "WatchedFpLoopRelClauseModel")]
+    WatchedFpLoopRelClause,
+    #[strum(serialize = "WatchedFpLoopSetMasksModel")]
+    WatchedFpLoopSetMasks,
+    #[strum(serialize = "WatchedFpLoopTagModel")]
+    WatchedFpLoopTag,
     #[strum(serialize = "WatchedFpSepModel")]
     WatchedFpSep,
     #[strum(serialize = "WatchedFpSepBeginModel")]

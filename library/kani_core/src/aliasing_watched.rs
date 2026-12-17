@@ -991,7 +991,10 @@ macro_rules! kani_aliasing_watched {
                 super::any_raw(),
                 super::any_raw(),
             );
-            let v_unknown_exposed = super::any_raw::<u8>() & 1 == 1;
+            // In the proof of a footprint, an exposure fails as undecided (footprints do not
+            // describe exposures), so no iteration of an execution that passes exposes anything:
+            // the head keeps the exposure fields, which the proof's end check requires unchanged.
+            let v_unknown_exposed = (super::any_raw::<u8>() & 1 == 1) & !fp_in_proof();
             let ok = wselect!(
                 watched_v1::watched_loop_head(
                     wv1!(),

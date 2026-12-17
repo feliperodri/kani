@@ -1,0 +1,2 @@
+error: the predicates of `kani::alias` are not supported in the predicate of a quantifier
+alias_in_forall.rs:20:

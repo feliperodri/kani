@@ -174,6 +174,39 @@ macro_rules! kani_aliasing_footprint {
             sk_where: [u8; FP_MAX_KEEPS],
             sk_tag: [u8; FP_MAX_KEEPS],
             sk_seen: u8,
+            /// Loops with a contract that carry pointers (`watched_fp_loop_begin`): the head of the
+            /// current loop fills `W`, free where the loop started, with a node that an earlier
+            /// iteration created (or the checks would miss undefined behavior at its tag), whose
+            /// ancestors among the slots are `lc_anc` (`W` included).
+            lc_fill: bool,
+            lc_anc: u8,
+            /// A loop head havocked the tags of the pointers its loop carries: from then on, every
+            /// wildcard access at the tracked byte fails as undecided, and an exposure that the
+            /// run's slots cannot follow marks the run instead of stopping it, as after a footprint
+            /// stub; no later stub's gate is lifted (`watched_fp_gate_ok`).
+            loop_havocked: bool,
+            /// Recursion: the proof's target is about to be called directly by its own body (the
+            /// modifies wrapper of its check closure). Its entry at an inner call takes the flag,
+            /// and fails closed without it (mutual recursion stays unsupported).
+            direct: bool,
+            /// The predicates of `kani::alias` evaluate the state (in loop invariants): footprints
+            /// are on, so the mask monitor runs; without them every predicate fails as unsupported
+            /// (`fp_alias`).
+            alias_on: bool,
+            /// How the predicates of `kani::alias` evaluate (`ALIAS_CTX_*`): outside a
+            /// loop invariant they fail as unsupported; in the loop contract's own evaluations of
+            /// one they are true; in the checks' evaluations they are checked or assumed.
+            alias_ctx: u8,
+            /// In an evaluation that checks them: a predicate that the instance decides is false.
+            alias_fail: bool,
+            /// In an evaluation that checks them: a predicate that no instance decides.
+            alias_undecided: bool,
+            /// One of the checks' own evaluations of a loop invariant runs: from
+            /// `watched_fp_inv_begin` to `watched_fp_inv_entry` or `watched_fp_inv_latch`, and
+            /// from `watched_fp_inv_head` to `watched_fp_inv_assume`. An invariant whose evaluation
+            /// runs a loop with predicates of its own would begin that loop's evaluation inside,
+            /// which would replace the flags above: it fails as unsupported instead.
+            alias_busy: bool,
         }
 
         // Contracts' `modifies` checks must let the instrumentation write this state, and
@@ -240,6 +273,15 @@ macro_rules! kani_aliasing_footprint {
             sk_where: [0; FP_MAX_KEEPS],
             sk_tag: [0; FP_MAX_KEEPS],
             sk_seen: 0,
+            lc_fill: false,
+            lc_anc: 0,
+            loop_havocked: false,
+            direct: false,
+            alias_on: false,
+            alias_ctx: ALIAS_CTX_OUTSIDE,
+            alias_fail: false,
+            alias_undecided: false,
+            alias_busy: false,
         };
 
         macro_rules! wfp {
@@ -368,6 +410,7 @@ macro_rules! kani_aliasing_footprint {
             }
             let f = wfp!();
             f.lift_gate = lift_gate;
+            f.alias_on = true;
             f.exposed_before_stub = false;
             f.depth = 0;
             f.after_call = watched_m::watched_fp_after_call_new();
@@ -383,6 +426,10 @@ macro_rules! kani_aliasing_footprint {
             f.freed = false;
             f.pk_seen = 0;
             f.sk_seen = 0;
+            f.lc_fill = false;
+            f.lc_anc = 0;
+            f.loop_havocked = false;
+            f.direct = false;
         }
 
         /// The entry of a call of the proof's target, once its argument tags are read. Returns 1
@@ -601,10 +648,6 @@ macro_rules! kani_aliasing_footprint {
             (wfp_calls!(spec) != 0) | (wfp!().depth == 0)
         }
 
-        const MSG_FP_CHECK_DEPTH: &str = "Kani's aliasing checks cannot check this proof of a \
-            footprint: the function's check closure runs at a call other than the harness's \
-            call of the function";
-
         /// The start of the proof's check closure: the snapshot, and its copy for the
         /// footprint's accesses. Only in the top-level call.
         #[kanitool::fn_marker = "WatchedFpBeginModel"]
@@ -614,9 +657,9 @@ macro_rules! kani_aliasing_footprint {
             if wfp_calls!(spec) != 0 {
                 return;
             }
-            // The check closure runs only at the top-level call of the target, in a footprint
-            // proof. Elsewhere, as in an automatic harness, it would check a call from a state
-            // that is not the havoc's: it fails closed.
+            // Recursion: the check closure runs only at the top-level call of the target;
+            // elsewhere (its tracker reset by the program) it would check a call from a state
+            // that is not the havoc's.
             if f.depth != 1 {
                 super::unsupported(MSG_FP_CHECK_DEPTH);
             }
@@ -1023,6 +1066,9 @@ macro_rules! kani_aliasing_footprint {
             // exists, and no pointer into the tracked allocation was exposed before the first
             // stub.
             let fragment = !f.exposed_before_stub & !wfp_m!().exposed_values;
+            // Nor any loop head that havocked carried tags: the theorem's events are a program's,
+            // and such a head is an abstraction of many.
+            let fragment = fragment & !f.loop_havocked;
             // A stub inside a call of the target of a footprint proof runs from the proof's
             // havoc, and the proof's end check relies on what it does: the theorem behind
             // lifting the gate starts from the monitor's initial state and does not cover that.
@@ -1577,7 +1623,8 @@ macro_rules! kani_aliasing_footprint {
         /// undecided in the proof of a footprint or after a stub (footprints describe no exposure).
         fn fp_wild_undecided(tag: u8, may_wild: bool) -> bool {
             let f = wfp!();
-            ((f.depth != 0) | f.stubbed) && watched_m::watched_fp_wild(wfp_m!(), tag, may_wild)
+            ((f.depth != 0) | f.stubbed | f.loop_havocked)
+                && watched_m::watched_fp_wild(wfp_m!(), tag, may_wild)
         }
 
         /// In assume mode, assume that the access result `code` is not undefined behavior; in the
@@ -1654,12 +1701,724 @@ macro_rules! kani_aliasing_footprint {
             }
         }
 
+        const MSG_FP_CHECK_DEPTH: &str = "Kani's aliasing checks cannot check this proof of a \
+            footprint: the function's check closure runs at a call other than the harness's call of \
+            the function";
+
+        /// Recursion: the body of the proof's target calls it directly, as every inner call must.
+        #[kanitool::fn_marker = "WatchedFpDirectCallModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_direct_call")]
+        fn watched_fp_direct_call() {
+            if wfp_calls!(spec) == 0 {
+                wfp!().direct = true;
+            }
+        }
+
+        /// Recursion: at an inner call of the proof's target, whether its body called it directly
+        /// (the flag of `watched_fp_direct_call`, cleared): any other inner call fails closed.
+        #[kanitool::fn_marker = "WatchedFpDirectTakeModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_direct_take")]
+        fn watched_fp_direct_take() -> bool {
+            let f = wfp!();
+            let direct = f.direct;
+            f.direct = false;
+            direct
+        }
+
+        /// How many calls of the proof's target are running (`FootprintState::depth`).
+        #[kanitool::fn_marker = "WatchedFpDepthModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_depth")]
+        fn watched_fp_depth() -> u8 {
+            wfp!().depth
+        }
+
+        /// Whether a call of the proof's target is running (contract depth 1 or more).
+        fn fp_in_proof() -> bool {
+            wfp!().depth != 0
+        }
+
+        // Loops with a contract that carry pointers (`-Z aliasing-footprints`; the compiler's
+        // `Action::FpLoop`). A carried pointer is a pointer local that the loop assigns and that is
+        // live at its head; without footprints, the head of a loop with a contract gives it the
+        // unknown tag. With them it gets any tag consistent with the head instead: after the head's
+        // `ForgetAll`, the choice of a `W` that an earlier iteration filled
+        // (`watched_fp_loop_begin`) and the tag of each carried pointer (`watched_fp_loop_tag`);
+        // then the head's roots and `LoopHead`; then that `W`'s node (`watched_fp_loop_fill`), and
+        // the clauses below, assumed. Where the loop starts and where each iteration ends, the
+        // clauses are checked, failing as undecided: each carried pointer has a tag the havoc can
+        // choose (`known`) and every filled slot above it allows the strongest access the program
+        // may make through it (`usable`, `watched_fp_loop_clause`); and the relations between the
+        // slots above the loop's pointers that held where the loop started still hold
+        // (`watched_fp_loop_rel_clause`): each tag is havocked on its own, and without them a
+        // carried pointer could lose a slot that another pointer, carried or not, keeps, which
+        // would make their accesses foreign to each other.
+
+        /// The key of the pointer `ptr`, tagged `tag`, in the relations between the pointers of a
+        /// loop: the slots above it if it points into the tracked object with a tag of the
+        /// allocation's own tree, `FP_KEY_NONE` otherwise (it is in every relation).
+        const FP_KEY_NONE: u8 = 0x40;
+
+        const MSG_FP_LOOP_LIFTED_GATE: &str = "Kani's aliasing checks cannot check this loop \
+            where the gate of footprint stubs is lifted: the stub soundness proof covers no loop \
+            that carries pointers from one iteration to the next inside the proof of a footprint \
+            or after a footprint stub";
+
+        /// The head of a loop that carries pointers starts, after CBMC havocked the loop's write
+        /// set: whether `W`, free where the loop started (`snapshot`), holds a node that an earlier
+        /// iteration created, and which slots filled where the loop started are its ancestors; and
+        /// the mark that a loop head havocked carried tags (`loop_havocked`).
+        #[kanitool::fn_marker = "WatchedFpLoopBeginModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_begin")]
+        fn watched_fp_loop_begin(snapshot: *const WatchedStates) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let f = wfp!();
+            // Where the gate is lifted (not in this version), not in a proof or after a stub: its
+            // theorem is about a program's events, which a loop head's abstraction is not.
+            if f.lift_gate & ((f.depth != 0) | f.stubbed) {
+                super::unsupported(MSG_FP_LOOP_LIFTED_GATE);
+            }
+            // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
+            // wrote.
+            let e = unsafe { &(*snapshot).m };
+            let (fill, anc, ok) = watched_m::watched_fp_loop_w(
+                e,
+                super::any_raw::<u8>() & 1 == 1,
+                super::any_raw(),
+            );
+            super::assume(ok);
+            f.lc_fill = fill;
+            f.lc_anc = anc;
+            f.loop_havocked = true;
+        }
+
+        /// The tag of the carried pointer `ptr` at the head: if it points into the
+        /// tracked object (CBMC havocked it), any tag of the allocation's own tree consistent
+        /// with the slots of the head, those filled where the loop started (`snapshot`) and the
+        /// `W` of `watched_fp_loop_begin`; otherwise `WATCHED_OTHER_TAG`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpLoopTagModel"]
+        fn watched_fp_loop_tag<T: MetaSized>(snapshot: *const WatchedStates, ptr: *const T) -> u8 {
+            if wfp_calls!(spec) != 0 {
+                return watched_m::WATCHED_UNKNOWN_TAG;
+            }
+            let obj = super::mem::pointer_object(ptr as *const u8);
+            if (obj == 0) | (obj != wfp_m!().tracked_object_id) {
+                return watched_m::WATCHED_OTHER_TAG;
+            }
+            let f = wfp!();
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            let (tag, ok) =
+                watched_m::watched_fp_loop_tag(e, f.lc_fill, f.lc_anc, super::any_raw());
+            super::assume(ok);
+            tag
+        }
+
+        /// After the head's `LoopHead`, which reset the slots to those filled where the loop
+        /// started: `W`'s node, if `watched_fp_loop_begin` chose that an earlier iteration
+        /// filled it.
+        #[kanitool::fn_marker = "WatchedFpLoopFillModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_fill")]
+        fn watched_fp_loop_fill() {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let f = wfp!();
+            if f.lc_fill {
+                let ok = watched_m::watched_fp_loop_fill(
+                    wfp_m!(),
+                    f.lc_anc,
+                    super::any_raw(),
+                    super::any_raw(),
+                    super::any_raw(),
+                    super::any_raw(),
+                    super::any_raw(),
+                );
+                super::assume(ok);
+            }
+        }
+
+        /// The clauses of the carried pointer `ptr`, tagged `tag`: `known`, its tag is one
+        /// the head's havoc can choose (of the allocation's own tree if it points into the
+        /// tracked object), and `usable`, every filled slot above it allows a local
+        /// access of the strongest kind the program may make through it or a pointer derived
+        /// from it (a write if `is_write`). Where the loop starts and where an iteration ends
+        /// (`check`), returns 0 if both hold, 1 if `known` fails and 2 if `usable` does; at the
+        /// head, assumes both and returns 0.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpLoopClauseModel"]
+        fn watched_fp_loop_clause<T: MetaSized>(
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            check: bool,
+        ) -> u8 {
+            if wfp_calls!(spec) != 0 {
+                return 0;
+            }
+            let s = wfp_m!();
+            let obj = super::mem::pointer_object(ptr as *const u8);
+            let in_tracked = (obj != 0) & (obj == s.tracked_object_id);
+            let known = !in_tracked | watched_m::watched_fp_own_tag(s, tag);
+            let usable = watched_m::watched_fp_usable(s, tag, is_write);
+            if check {
+                if !known {
+                    1
+                } else if !usable {
+                    2
+                } else {
+                    0
+                }
+            } else {
+                super::assume(known & usable);
+                0
+            }
+        }
+
+        /// The key of the pointer `ptr`, tagged `tag`, in the relations of a loop (see
+        /// `FP_KEY_NONE`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpLoopKeyModel"]
+        fn watched_fp_loop_key<T: MetaSized>(tag: u8, ptr: *const T) -> u8 {
+            let s = wfp_m!();
+            let obj = super::mem::pointer_object(ptr as *const u8);
+            let in_tracked = (obj != 0) & (obj == s.tracked_object_id);
+            if in_tracked & watched_m::watched_fp_own_tag(s, tag) {
+                watched_m::watched_below(tag)
+            } else {
+                FP_KEY_NONE
+            }
+        }
+
+        /// The key of a pointer that the compiler cannot give, from its tag alone (as if it
+        /// pointed into the tracked object).
+        #[kanitool::fn_marker = "WatchedFpLoopKeyTagModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_key_tag")]
+        fn watched_fp_loop_key_tag(tag: u8) -> u8 {
+            if watched_m::watched_fp_own_tag(wfp_m!(), tag) {
+                watched_m::watched_below(tag)
+            } else {
+                FP_KEY_NONE
+            }
+        }
+
+        /// Where a loop that carries pointers starts, after the compiler evaluated the loop's roots
+        /// with the tags its pointers have there (once: each head's havocked tags would give other
+        /// roots): those roots, as `watched_aliasing_loop_head` returns them, which every head of
+        /// the loop uses (`watched_fp_loop_set_masks`).
+        #[kanitool::fn_marker = "WatchedFpLoopMasksModel"]
+        fn watched_fp_loop_masks() -> (u64, u64, u64) {
+            (wfp_calls!(loop_common), wfp_calls!(loop_writers), wfp_calls!(loop_actives))
+        }
+
+        // A loop invariant that uses `kani::alias`. CBMC's loop contracts run a loop's
+        // first iteration from the state where the loop starts, then check the invariant
+        // evaluated there, havoc the loop's write set, assume the invariant, and run an
+        // arbitrary iteration from the head, after which they check the invariant again. The
+        // checks' own state is not in the write set: the checks havoc it at the head, after that
+        // assumption. So the loop contract's own evaluations see every predicate as true
+        // (`ALIAS_CTX_IGNORE`), and prove the invariant with the predicates replaced by true.
+        // The checks evaluate the invariant themselves where the loop starts, at the head after
+        // their havoc, and where each iteration ends: each predicate it evaluates is a clause of
+        // its own, checked there in the instance that decides it (`ALIAS_CTX_CHECK`) and assumed
+        // at the head (`ALIAS_CTX_ASSUME`), then true. Both are inductions on their own, so the
+        // invariant holds whatever its form; for one whose predicates are conjuncts the clauses
+        // are the invariant's. The clauses are checked where every iteration ends, the first
+        // included, so that each head's assumption is justified by a check on the same path also
+        // where CBMC unwinds the loop instead (a function it does not instrument); with the loop
+        // contract, the first iteration starts from a head that assumed them where they held at
+        // the entry, an instance of the arbitrary one, so this costs no precision. The state of
+        // each such loop (`INV_*`): the invariant and its clauses held where the loop started, an
+        // iteration ended, and the clauses failed or were undecided where the loop started.
+        const INV_ENTRY_OK: u8 = 1;
+        const INV_ITERATED: u8 = 2;
+        const INV_ENTRY_FAIL: u8 = 4;
+        const INV_ENTRY_UNDECIDED: u8 = 8;
+        // The failures `watched_fp_inv_latch` reports.
+        const INV_CODE_ENTRY: u8 = 1;
+        const INV_CODE_STEP: u8 = 2;
+        const INV_CODE_UNDECIDED: u8 = 4;
+
+        /// Before the checks evaluate the invariant of a loop where it starts or where an
+        /// iteration ends: they check its clauses.
+        #[kanitool::fn_marker = "WatchedFpInvBeginModel"]
+        fn watched_fp_inv_begin() {
+            let f = wfp!();
+            if f.alias_busy {
+                super::unsupported(MSG_ALIAS_NESTED);
+            }
+            f.alias_busy = true;
+            f.alias_ctx = ALIAS_CTX_CHECK;
+            f.alias_fail = false;
+            f.alias_undecided = false;
+        }
+
+        /// Where a loop whose invariant uses `kani::alias` starts, after the checks evaluated
+        /// the invariant (`holds`): the loop's state.
+        #[kanitool::fn_marker = "WatchedFpInvEntryModel"]
+        fn watched_fp_inv_entry(holds: bool) -> u8 {
+            let f = wfp!();
+            f.alias_busy = false;
+            f.alias_ctx = ALIAS_CTX_IGNORE;
+            let ok = holds & !f.alias_fail & !f.alias_undecided;
+            (ok as u8) * INV_ENTRY_OK
+                | (f.alias_fail as u8) * INV_ENTRY_FAIL
+                | (f.alias_undecided as u8) * INV_ENTRY_UNDECIDED
+        }
+
+        /// At the head of a loop whose invariant uses `kani::alias`, after the checks' havoc:
+        /// whether the head assumes the invariant's clauses: after an iteration ended (where they
+        /// were checked), and in the first one if they held where the loop started (the head's
+        /// state is then a havoc of that state).
+        #[kanitool::fn_marker = "WatchedFpInvHeadModel"]
+        fn watched_fp_inv_head(state: u8) -> bool {
+            let f = wfp!();
+            if f.alias_busy {
+                super::unsupported(MSG_ALIAS_NESTED);
+            }
+            f.alias_busy = true;
+            let assume = state & (INV_ENTRY_OK | INV_ITERATED) != 0;
+            f.alias_ctx = if assume { ALIAS_CTX_ASSUME } else { ALIAS_CTX_IGNORE };
+            assume
+        }
+
+        /// After the head's evaluation of the invariant (`holds`): the head assumes it too, if
+        /// it assumes its clauses (`assume`).
+        #[kanitool::fn_marker = "WatchedFpInvAssumeModel"]
+        fn watched_fp_inv_assume(assume: bool, holds: bool) {
+            let f = wfp!();
+            f.alias_busy = false;
+            f.alias_ctx = ALIAS_CTX_OUTSIDE;
+            super::assume(!assume | holds);
+        }
+
+        /// Where an iteration of a loop whose invariant uses `kani::alias` ends, after the
+        /// checks' evaluation of the invariant: the failures (`INV_CODE_*`) to report, those of
+        /// the clauses there and, where the first one ends, those where the loop started, which
+        /// the loop contract checks there (a loop that never runs needs no invariant).
+        #[kanitool::fn_marker = "WatchedFpInvLatchModel"]
+        fn watched_fp_inv_latch(state: *mut u8) -> u8 {
+            let f = wfp!();
+            f.alias_busy = false;
+            f.alias_ctx = ALIAS_CTX_IGNORE;
+            // SAFETY: the compiler passes the address of the loop's state.
+            let s = unsafe { *state };
+            let here =
+                (f.alias_fail as u8) * INV_CODE_STEP | (f.alias_undecided as u8) * INV_CODE_UNDECIDED;
+            if s & INV_ITERATED == 0 {
+                unsafe { *state = s | INV_ITERATED };
+                here | ((s & INV_ENTRY_FAIL != 0) as u8) * INV_CODE_ENTRY
+                    | ((s & INV_ENTRY_UNDECIDED != 0) as u8) * INV_CODE_UNDECIDED
+            } else {
+                here
+            }
+        }
+
+        /// At the head of a loop that carries pointers, instead of evaluating its roots: the
+        /// roots recorded where the loop started (`watched_fp_loop_masks`), for
+        /// `watched_aliasing_loop_head`.
+        #[kanitool::fn_marker = "WatchedFpLoopSetMasksModel"]
+        fn watched_fp_loop_set_masks(common: u64, writers: u64, actives: u64) {
+            wfp_calls!(loop_common = common);
+            wfp_calls!(loop_writers = writers);
+            wfp_calls!(loop_actives = actives);
+        }
+
+        /// Whether a carried root of a loop, tagged `tag`, makes only accesses that the roots
+        /// recorded where the loop started (`common`, `writers`, `actives`, with the state
+        /// `snapshot` there) allow: its tag is below every slot filled there that only
+        /// the loop's own accesses reach, and if the loop may write through it (`is_write`),
+        /// below every such slot that only sees local writes, and its writes are local only to
+        /// slots the roots let become active (every slot for the root tag, as
+        /// `watched_aliasing_loop_root_tag` has it). The unknown tag stops an execution and
+        /// `WATCHED_OTHER_TAG` never reaches the tracked byte; a tag outside the allocation's own
+        /// tree fails.
+        fn fp_loop_consistent(
+            snapshot: *const WatchedStates,
+            common: u64,
+            writers: u64,
+            actives: u64,
+            tag: u8,
+            is_write: bool,
+        ) -> bool {
+            if (tag == watched_m::WATCHED_UNKNOWN_TAG) | (tag == watched_m::WATCHED_OTHER_TAG) {
+                return true;
+            }
+            if !watched_m::watched_fp_own_tag(wfp_m!(), tag) {
+                return false;
+            }
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            let below = watched_m::watched_below(tag);
+            let filled = e.chosen;
+            let act = if tag == watched_m::WATCHED_ROOT_TAG {
+                watched_m::WATCHED_ALL_SLOTS
+            } else {
+                watched_m::watched_holders(e, below)
+            };
+            ((common as u8) & !below & filled == 0)
+                & (!is_write
+                    | (((writers as u8) & !below & filled == 0)
+                        & (act & !(actives as u8) & filled == 0)))
+        }
+
+        /// The clause of `fp_loop_consistent` for the carried root tagged `tag` that `ptr` points
+        /// with: at the head (`check` false) assumed, where an iteration ends returned. A pointer
+        /// outside the tracked object never reaches the tracked byte.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpLoopConsistentModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn watched_fp_loop_consistent<T: MetaSized>(
+            snapshot: *const WatchedStates,
+            common: u64,
+            writers: u64,
+            actives: u64,
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            check: bool,
+        ) -> bool {
+            if wfp_calls!(spec) != 0 {
+                return true;
+            }
+            let obj = super::mem::pointer_object(ptr as *const u8);
+            let in_tracked = (obj != 0) & (obj == wfp_m!().tracked_object_id);
+            let ok = !in_tracked
+                | fp_loop_consistent(snapshot, common, writers, actives, tag, is_write);
+            if !check {
+                super::assume(ok);
+            }
+            ok
+        }
+
+        /// `watched_fp_loop_consistent` for a carried root whose pointer the compiler cannot
+        /// name: as if it pointed into the tracked object.
+        #[kanitool::fn_marker = "WatchedFpLoopConsistentTagModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn watched_fp_loop_consistent_tag(
+            snapshot: *const WatchedStates,
+            common: u64,
+            writers: u64,
+            actives: u64,
+            tag: u8,
+            is_write: bool,
+            check: bool,
+        ) -> bool {
+            if wfp_calls!(spec) != 0 {
+                return true;
+            }
+            let ok = fp_loop_consistent(snapshot, common, writers, actives, tag, is_write);
+            if !check {
+                super::assume(ok);
+            }
+            ok
+        }
+
+        /// Whether the relation between two pointers of a loop with keys `a` and `b` holds: the
+        /// slots above `a` among those filled where the loop started (`snapshot`), and `W` if
+        /// `with_w`, are above `b`. A pointer outside the tracked object, or whose tag is outside
+        /// the allocation's own tree, is in every relation.
+        fn fp_loop_rel(snapshot: *const WatchedStates, a: u8, b: u8, with_w: bool) -> bool {
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            let m = e.chosen | (with_w as u8);
+            (a >= FP_KEY_NONE) | (b >= FP_KEY_NONE) | (a & !b & m == 0)
+        }
+
+        /// Where a loop that carries pointers starts: whether the relation between two of its
+        /// pointers, with keys `a` and `b`, holds there (`fp_loop_rel`).
+        #[kanitool::fn_marker = "WatchedFpLoopRelModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_rel")]
+        fn watched_fp_loop_rel(snapshot: *const WatchedStates, a: u8, b: u8, with_w: bool) -> bool {
+            fp_loop_rel(snapshot, a, b, with_w)
+        }
+
+        /// Where an iteration ends (`check`): whether a relation that held where the loop started
+        /// (`held`) still holds for the keys `a` and `b`; at the head, assume that it does.
+        #[kanitool::fn_marker = "WatchedFpLoopRelClauseModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_rel_clause")]
+        fn watched_fp_loop_rel_clause(
+            snapshot: *const WatchedStates,
+            held: bool,
+            a: u8,
+            b: u8,
+            with_w: bool,
+            check: bool,
+        ) -> bool {
+            if wfp_calls!(spec) != 0 {
+                return true;
+            }
+            let ok = !held | fp_loop_rel(snapshot, a, b, with_w);
+            if !check {
+                super::assume(ok);
+            }
+            ok
+        }
+
+        // The predicates of `kani::alias`, which describe the aliasing checks' state for
+        // the pointer stored at the address they get (a reference to the pointer variable), at
+        // the tracked byte, with the tag stored for that variable: for a pointer whose address
+        // the program takes, the tag the checks store at each assignment; for one that a loop
+        // invariant captures, the tag the checks store where the loop starts, at its head and
+        // where each iteration ends. Each instance decides the predicates of the pointers into
+        // its tracked object; a tag that is unknown, of a pointer created from an integer or of
+        // a wildcard tree leaves one undecided everywhere. They are only evaluated in a loop
+        // invariant (see `watched_fp_inv_begin`): elsewhere a fixed value for the instances that
+        // do not decide one would be wrong under a negation or an assumption.
+        const ALIAS_USABLE_RD: u8 = 0;
+        const ALIAS_USABLE_WR: u8 = 1;
+        const ALIAS_ON_PATH: u8 = 2;
+        const ALIAS_ABOVE: u8 = 3;
+        const ALIAS_KNOWN: u8 = 4;
+        // How they evaluate (`FootprintState::alias_ctx`).
+        const ALIAS_CTX_OUTSIDE: u8 = 0;
+        const ALIAS_CTX_IGNORE: u8 = 1;
+        const ALIAS_CTX_CHECK: u8 = 2;
+        const ALIAS_CTX_ASSUME: u8 = 3;
+        // What an instance decides (`fp_alias_value`), besides true (1).
+        const ALIAS_FALSE: u8 = 0;
+        const ALIAS_OTHER: u8 = 2;
+        const ALIAS_UNDECIDED: u8 = 3;
+        const MSG_ALIAS_NESTED: &str = "Kani's aliasing checks cannot check this loop invariant: \
+            its evaluation runs a loop whose invariant uses `kani::alias`";
+        const MSG_ALIAS_OUTSIDE: &str = "Kani's aliasing checks cannot check this `kani::alias` \
+            predicate: they evaluate the predicates only in a loop invariant, with \
+            `-Z aliasing-footprints` and `-Z loop-contracts`";
+
+        /// The supertrait that seals `AliasPointer`: only Kani's library implements it, so a user
+        /// type cannot give a predicate a range that describes no byte, which would turn it into a
+        /// check of nothing.
+        pub mod sealed {
+            pub trait Sealed {}
+        }
+
+        /// The pointers whose variables the predicates of `kani::alias` describe. A reference or
+        /// a `Box` (`RANGED`) accesses only its pointee's bytes: the predicates describe it there,
+        /// and an instance that tracks another byte does not decide them. A raw pointer may access
+        /// any byte of its allocation. The trait has only constants: the predicates compute the
+        /// pointee's size without calls, since a call of a function outside the aliasing model
+        /// from a loop invariant gets CBMC's contract instrumentation with an arbitrary write set,
+        /// which makes the formula explode.
+        pub trait AliasPointer: sealed::Sealed {
+            /// Whether accesses through the pointer stay within its pointee.
+            const RANGED: bool;
+            /// The size of the pointee, or of an element of a slice pointee.
+            const ELEM: usize;
+            /// Whether the pointee is a slice (or a `str`), whose length the pointer carries.
+            const SLICE: bool;
+        }
+
+        impl<T> sealed::Sealed for &T {}
+
+        impl<T> AliasPointer for &T {
+            const RANGED: bool = true;
+            const ELEM: usize = core::mem::size_of::<T>();
+            const SLICE: bool = false;
+        }
+
+        impl<T> sealed::Sealed for &mut T {}
+
+        impl<T> AliasPointer for &mut T {
+            const RANGED: bool = true;
+            const ELEM: usize = core::mem::size_of::<T>();
+            const SLICE: bool = false;
+        }
+
+        impl<T> sealed::Sealed for &[T] {}
+
+        impl<T> AliasPointer for &[T] {
+            const RANGED: bool = true;
+            const ELEM: usize = core::mem::size_of::<T>();
+            const SLICE: bool = true;
+        }
+
+        impl<T> sealed::Sealed for &mut [T] {}
+
+        impl<T> AliasPointer for &mut [T] {
+            const RANGED: bool = true;
+            const ELEM: usize = core::mem::size_of::<T>();
+            const SLICE: bool = true;
+        }
+
+        impl sealed::Sealed for &str {}
+
+        impl AliasPointer for &str {
+            const RANGED: bool = true;
+            const ELEM: usize = 1;
+            const SLICE: bool = true;
+        }
+
+        impl sealed::Sealed for &mut str {}
+
+        impl AliasPointer for &mut str {
+            const RANGED: bool = true;
+            const ELEM: usize = 1;
+            const SLICE: bool = true;
+        }
+
+        impl<T: ?Sized> sealed::Sealed for *const T {}
+
+        impl<T: ?Sized> AliasPointer for *const T {
+            const RANGED: bool = false;
+            const ELEM: usize = 0;
+            const SLICE: bool = false;
+        }
+
+        impl<T: ?Sized> sealed::Sealed for *mut T {}
+
+        impl<T: ?Sized> AliasPointer for *mut T {
+            const RANGED: bool = false;
+            const ELEM: usize = 0;
+            const SLICE: bool = false;
+        }
+
+        impl<T: ?Sized> sealed::Sealed for core::ptr::NonNull<T> {}
+
+        impl<T: ?Sized> AliasPointer for core::ptr::NonNull<T> {
+            const RANGED: bool = false;
+            const ELEM: usize = 0;
+            const SLICE: bool = false;
+        }
+
+        /// The number of bytes from where the pointer in the variable `*p` points at which the
+        /// predicates describe it (`AliasPointer`): its pointee's, or `usize::MAX` for all.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_alias_range<P: AliasPointer>(p: &P) -> usize {
+            if !P::RANGED {
+                return usize::MAX;
+            }
+            if !P::SLICE {
+                return P::ELEM;
+            }
+            if P::ELEM == 0 {
+                return 0;
+            }
+            // SAFETY: a reference or a `Box` to a slice is laid out as its data pointer and its
+            // length.
+            let len = unsafe { (*(p as *const P as *const [usize; 2]))[1] };
+            if len > usize::MAX / P::ELEM { usize::MAX } else { len * P::ELEM }
+        }
+
+        /// The tag stored for the pointer at `slot` and whether the tracked byte is one of the
+        /// `range` bytes from where the pointer points (`AliasPointer`).
+        #[kanitool::disable_checks(pointer)]
+        fn fp_alias_tag(slot: *const u8, range: usize) -> (u8, bool) {
+            let tag = aliasing_load_tag(slot);
+            // SAFETY: the predicates get a reference to the pointer variable.
+            let ptr = unsafe { *(slot as *const *const u8) };
+            let obj = super::mem::pointer_object(ptr);
+            let start = super::mem::pointer_offset(ptr);
+            let s = wfp_m!();
+            let in_range = (range == usize::MAX)
+                || ((s.tracked_offset >= start) && (s.tracked_offset - start < range));
+            (tag, (obj != 0) & (obj == s.tracked_object_id) & in_range)
+        }
+
+        /// The predicate `kind` of `kani::alias` for the pointers stored at `p` (described at
+        /// `range` bytes) and `q`, as the instance that runs decides it: true (1) or
+        /// `ALIAS_FALSE`; `ALIAS_OTHER` if another instance decides it (the tracked byte is not one
+        /// at which `*p` is described); or `ALIAS_UNDECIDED`.
+        fn fp_alias_value(kind: u8, p: *const u8, range: usize, q: *const u8) -> u8 {
+            let (tag, in_tracked) = fp_alias_tag(p, range);
+            if !in_tracked {
+                return ALIAS_OTHER;
+            }
+            let s = wfp_m!();
+            let own = watched_m::watched_fp_own_tag(s, tag);
+            if kind == ALIAS_KNOWN {
+                return ((tag == watched_m::WATCHED_OTHER_TAG) | own) as u8;
+            }
+            if !own {
+                return ALIAS_UNDECIDED;
+            }
+            let below = watched_m::watched_below(tag);
+            let value = match kind {
+                ALIAS_USABLE_RD => watched_m::watched_fp_usable(s, tag, false),
+                ALIAS_USABLE_WR => watched_m::watched_fp_usable(s, tag, true),
+                ALIAS_ON_PATH => s.chosen & s.valid & !below == 0,
+                _ => {
+                    // The relation is the tree's, the same at every byte of the object.
+                    let (tag_q, in_q) = fp_alias_tag(q, usize::MAX);
+                    if in_q & !watched_m::watched_fp_own_tag(s, tag_q) {
+                        return ALIAS_UNDECIDED;
+                    }
+                    // A pointer into another object is above no tag of this one's tree.
+                    in_q & (below & s.chosen & !watched_m::watched_below(tag_q) == 0)
+                }
+            };
+            value as u8
+        }
+
+        /// The predicate `kind` of `kani::alias` for the pointers stored at `p` and `q`: a
+        /// clause checked or assumed as the evaluation does (`alias_ctx`), then true. `known` is
+        /// never assumed: the head of a loop may make a tag unknown that is not.
+        fn fp_alias(kind: u8, p: *const u8, range: usize, q: *const u8) -> bool {
+            let ctx = if wfp!().alias_on { wfp!().alias_ctx } else { ALIAS_CTX_OUTSIDE };
+            if ctx == ALIAS_CTX_OUTSIDE {
+                super::unsupported(MSG_ALIAS_OUTSIDE);
+            }
+            if ctx == ALIAS_CTX_IGNORE {
+                return true;
+            }
+            let value = fp_alias_value(kind, p, range, q);
+            if ctx == ALIAS_CTX_CHECK {
+                let f = wfp!();
+                f.alias_fail |= value == ALIAS_FALSE;
+                f.alias_undecided |= value == ALIAS_UNDECIDED;
+            } else if kind != ALIAS_KNOWN {
+                super::assume(value != ALIAS_FALSE);
+            }
+            true
+        }
+
+        /// `kani::alias::usable_rd`: every filled slot above the pointer `*p` is not Disabled.
+        #[kanitool::fn_marker = "AliasUsableRdModel"]
+        pub fn alias_usable_rd<P: AliasPointer>(p: &P) -> bool {
+            let p_ptr = p as *const P as *const u8;
+            fp_alias(ALIAS_USABLE_RD, p_ptr, fp_alias_range(p), p_ptr)
+        }
+
+        /// `kani::alias::usable_wr`: every filled slot above the pointer `*p` is not Disabled,
+        /// not Frozen, and not protected and conflicted.
+        #[kanitool::fn_marker = "AliasUsableWrModel"]
+        pub fn alias_usable_wr<P: AliasPointer>(p: &P) -> bool {
+            let p_ptr = p as *const P as *const u8;
+            fp_alias(ALIAS_USABLE_WR, p_ptr, fp_alias_range(p), p_ptr)
+        }
+
+        /// `kani::alias::on_path`: every filled slot that is not Disabled is above the pointer
+        /// `*p`.
+        #[kanitool::fn_marker = "AliasOnPathModel"]
+        pub fn alias_on_path<P: AliasPointer>(p: &P) -> bool {
+            let p_ptr = p as *const P as *const u8;
+            fp_alias(ALIAS_ON_PATH, p_ptr, fp_alias_range(p), p_ptr)
+        }
+
+        /// `kani::alias::above`: the filled slots above the pointer `*p` are above `*q`.
+        #[kanitool::fn_marker = "AliasAboveModel"]
+        pub fn alias_above<P: AliasPointer, Q: AliasPointer>(p: &P, q: &Q) -> bool {
+            fp_alias(ALIAS_ABOVE, p as *const P as *const u8, fp_alias_range(p), q as *const Q as *const u8)
+        }
+
+        /// `kani::alias::known`: the checks know the tag of the pointer `*p`: one of the
+        /// allocation's own tree, or another allocation's, or `*p` points outside the tracked
+        /// object.
+        #[kanitool::fn_marker = "AliasKnownModel"]
+        pub fn alias_known<P: AliasPointer>(p: &P) -> bool {
+            let p_ptr = p as *const P as *const u8;
+            fp_alias(ALIAS_KNOWN, p_ptr, fp_alias_range(p), p_ptr)
+        }
+
         /// Whether an exposure that the run's exposure slots cannot follow, which stops the run,
         /// marks it instead (`watched_aliasing_expose` sets `many_exposed`, which makes every
         /// later wildcard access undecided). After a footprint stub, the stub's run does not
-        /// hold the exposure slots the body's would, so stopping could lose every later check. And
-        /// after the head of any loop with a contract (`WATCHED_PAST_LOOP_HEAD`): the head resets
-        /// the slots to the snapshot's, so those that CBMC's run of the first iteration filled are
+        /// hold the exposure slots the body's would, so stopping could lose every later check.
+        /// After a loop head that havocked carried tags, the head freed the slots that
+        /// earlier iterations filled, which the run would need to follow the exposures. And after
+        /// the head of any loop with a contract (`WATCHED_PAST_LOOP_HEAD`): the head resets the
+        /// slots to the snapshot's, so those that CBMC's run of the first iteration filled are
         /// free again.
         ///
         /// It reads the flags directly, with the pointer checks off, as the wrappers access the
@@ -1667,7 +2426,7 @@ macro_rules! kani_aliasing_footprint {
         /// or without footprints, and adds no check to the program.
         #[kanitool::disable_checks(pointer)]
         fn fp_expose_stop() -> bool {
-            unsafe { WATCHED_FP.stubbed | WATCHED_PAST_LOOP_HEAD }
+            unsafe { WATCHED_FP.stubbed | WATCHED_FP.loop_havocked | WATCHED_PAST_LOOP_HEAD }
         }
     };
 }

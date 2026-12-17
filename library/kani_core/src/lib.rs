@@ -77,6 +77,17 @@ macro_rules! kani_lib {
                 kani_core::kani_valid_value!(core);
             }
 
+            /// Predicates of the aliasing checks' state for loop invariants (`-Z aliasing-checks`
+            /// with `-Z aliasing-footprints` and `-Z loop-contracts`); see the `kani` crate's
+            /// `kani::alias`.
+            pub mod alias {
+                pub use super::aliasing::{
+                    AliasPointer, alias_above as above, alias_known as known,
+                    alias_on_path as on_path, alias_usable_rd as usable_rd,
+                    alias_usable_wr as usable_wr,
+                };
+            }
+
             // The monitor writes `x = x & m` so that its Verus proof states the same expressions.
             #[allow(clippy::assign_op_pattern)]
             mod aliasing {
@@ -162,6 +173,53 @@ macro_rules! kani_lib {
             //! harness, so a read of an invalid value at any byte is found by the execution that
             //! tracks that byte.
             kani_core::kani_valid_value!(std);
+        }
+
+        /// Predicates of the aliasing checks' state for loop invariants (`-Z aliasing-checks`
+        /// with `-Z aliasing-footprints` and `-Z loop-contracts`). Each takes a reference to a
+        /// variable that holds a reference, a `Box` or a raw pointer (`AliasPointer`), and
+        /// describes a reference or a `Box` at its pointee's bytes, a raw pointer at every byte of
+        /// its allocation: `usable_rd(&r)` and `usable_wr(&r)`
+        /// (every watched borrow that `r` is derived from allows a read, a write), `on_path(&r)`
+        /// (every watched borrow that is not disabled is one `r` is derived from), `above(&p, &q)`
+        /// (every watched borrow that `p` is derived from is one `q` is derived from), and
+        /// `known(&r)` (the checks know which borrow `r` comes from). The checks check each
+        /// predicate that the invariant evaluates as a clause of its own, where the loop starts
+        /// and where each iteration ends, and assume it at the head (`known` excepted); the
+        /// predicates themselves evaluate to true. So an invariant that negates a predicate, or
+        /// joins one with `||`, can fail although it holds; one whose predicates are conjuncts
+        /// (`&&`) is checked as written. Elsewhere, for a pointer whose tag the checks do not know,
+        /// and in an invariant whose evaluation runs another loop whose invariant uses them, a
+        /// predicate fails as unsupported.
+        pub mod alias {
+            pub use super::aliasing::{
+                AliasPointer, alias_above as above, alias_known as known, alias_on_path as on_path,
+                alias_usable_rd as usable_rd, alias_usable_wr as usable_wr,
+            };
+
+            impl<T> super::aliasing::sealed::Sealed for std::boxed::Box<T> {}
+
+            impl<T> AliasPointer for std::boxed::Box<T> {
+                const RANGED: bool = true;
+                const ELEM: usize = core::mem::size_of::<T>();
+                const SLICE: bool = false;
+            }
+
+            impl<T> super::aliasing::sealed::Sealed for std::boxed::Box<[T]> {}
+
+            impl<T> AliasPointer for std::boxed::Box<[T]> {
+                const RANGED: bool = true;
+                const ELEM: usize = core::mem::size_of::<T>();
+                const SLICE: bool = true;
+            }
+
+            impl super::aliasing::sealed::Sealed for std::boxed::Box<str> {}
+
+            impl AliasPointer for std::boxed::Box<str> {
+                const RANGED: bool = true;
+                const ELEM: usize = 1;
+                const SLICE: bool = true;
+            }
         }
 
         // The monitor writes `x = x & m` so that its Verus proof states the same expressions.

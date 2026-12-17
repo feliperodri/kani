@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the footprint of a recursive function that keeps pointers
+Verification failed for - check_walk_down

@@ -370,6 +370,135 @@ macro_rules! kani_aliasing_footprint_monitor {
             s.valid & !s.frozen & !s.active & s.interior & 1 != 0
         }
 
+        /// Whether `tag` is a tag of the allocation's own tree (tree 0): not unknown, not of a
+        /// pointer created from an integer, not of a wildcard tree.
+        #[cfg_attr(
+            not(verus_keep_ghost),
+            unsafe(export_name = "__VERIFIER_kani_watchedfp_own_tag")
+        )]
+        pub fn watched_fp_own_tag(s: &WatchedState, tag: u8) -> bool {
+            if tag < WATCHED_TREE_TAG {
+                (s.tree_count == 0) | (watched_tree_of(s, tag) == 0)
+            } else {
+                tag == WATCHED_TREE_TAG
+            }
+        }
+
+        /// Whether the slots in `below` contain the ancestors of each of their slots, with `anc_w`
+        /// as `W`'s ancestors.
+        fn watched_fp_closed_w(s: &WatchedState, below: u8, anc_w: u8) -> bool {
+            ((below & 1 == 0) | (anc_w & !below == 0))
+                & ((below & 2 == 0) | (s.anc_t & !below == 0))
+                & ((below & 4 == 0) | (s.anc_e1 & !below == 0))
+                & ((below & 8 == 0) | (s.anc_e2 & !below == 0))
+                & ((below & 16 == 0) | (s.anc_e3 & !below == 0))
+                & ((below & 32 == 0) | (s.anc_e4 & !below == 0))
+        }
+
+        /// The slots of the allocation's own tree.
+        fn watched_fp_main_slots(s: &WatchedState) -> u8 {
+            if s.tree_count == 0 { s.chosen } else { watched_tree_slots(s, 0) }
+        }
+
+        /// Loops: whether the head of a loop that carries pointers fills `W`, free where
+        /// the loop started (`e`), with a node that an earlier iteration created (`fill`), and its
+        /// ancestors: itself and the slots of `raw` among those of the allocation's own tree
+        /// filled at `e`, which must be closed under their ancestors. Returns whether `W` is
+        /// filled, its ancestors and whether the choice is consistent, which the caller assumes.
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_w"))]
+        pub fn watched_fp_loop_w(e: &WatchedState, fill: bool, raw: u8) -> (bool, u8, bool) {
+            let fill = fill & (e.chosen & 1 == 0);
+            let anc = raw & watched_fp_main_slots(e) & !1;
+            let ok = !fill | watched_fp_closed_w(e, anc, e.anc_w);
+            (fill, if fill { anc | 1 } else { 0 }, ok)
+        }
+
+        /// Loops: the tag of a carried pointer into the tracked object at the head, from
+        /// the nondeterministic `raw`: the slots above it (`raw`'s low bits) are slots of the
+        /// allocation's own tree filled where the loop started (`e`), or the `W` an earlier
+        /// iteration filled (`fill`, with ancestors `anc`), closed under their ancestors; its
+        /// kind (`raw`'s high bits) a plain pointer, a slot's own reference or that reference's
+        /// `Cell` mark (only for slots above it that are some filled slot's ancestors), or a
+        /// reference with no slot above it (`WATCHED_TREE_TAG`). Returns the tag and whether
+        /// `raw` gives a consistent one, which the caller assumes.
+        #[cfg_attr(
+            not(verus_keep_ghost),
+            unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_tag")
+        )]
+        pub fn watched_fp_loop_tag(e: &WatchedState, fill: bool, anc: u8, raw: u8) -> (u8, bool) {
+            let slots = watched_fp_main_slots(e) | (fill as u8);
+            let below = raw & WATCHED_ALL_SLOTS & slots;
+            let anc_w = if fill { anc } else { e.anc_w };
+            let closed = watched_fp_closed_w(e, below, anc_w);
+            let own_of = ((slots & 1 != 0) & (anc_w == below))
+                | ((slots & 2 != 0) & (e.anc_t == below))
+                | ((slots & 4 != 0) & (e.anc_e1 == below))
+                | ((slots & 8 != 0) & (e.anc_e2 == below))
+                | ((slots & 16 != 0) & (e.anc_e3 == below))
+                | ((slots & 32 != 0) & (e.anc_e4 == below));
+            let marked = closed & own_of & (below != 0);
+            match raw >> 6 {
+                0 => (below, closed),
+                1 => (WATCHED_OWN_TAG | below, marked),
+                2 => (WATCHED_CELL_TAG | below, marked),
+                _ => (WATCHED_TREE_TAG, true),
+            }
+        }
+
+        /// Loops: give `W` a node that an earlier iteration created, with ancestors `anc`
+        /// (itself included), from the nondeterministic bits given: any unprotected node of the
+        /// allocation's own tree that the monitor reaches without a violation (as
+        /// `watched_fp_havoc` gives them, unprotected), not exposed. The bookkeeping of skipped
+        /// protector ends only decides wildcard accesses, which fail as undecided after such a
+        /// head. Returns whether the bits describe such a node, which the caller assumes.
+        #[allow(clippy::too_many_arguments)]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_fill_w"))]
+        pub fn watched_fp_loop_fill(
+            s: &mut WatchedState,
+            anc: u8,
+            valid: u8,
+            active: u8,
+            frozen: u8,
+            interior: u8,
+            initialized: u8,
+        ) -> bool {
+            let (v, a, f, i, n) =
+                (valid & 1, active & 1, frozen & 1, interior & 1, initialized & 1);
+            let keep: u8 = !1;
+            s.chosen = s.chosen | 1;
+            s.valid = (s.valid & keep) | v;
+            s.active = (s.active & keep) | a;
+            s.frozen = (s.frozen & keep) | f;
+            s.conflicted = s.conflicted & keep;
+            s.interior = (s.interior & keep) | i;
+            s.protected = s.protected & keep;
+            s.strong = s.strong & keep;
+            s.initialized = (s.initialized & keep) | n;
+            s.exposed = s.exposed & keep;
+            s.maybe_disabled = s.maybe_disabled & keep;
+            s.since_write = s.since_write | 1;
+            s.after_write = (s.after_write & keep) | (s.any_write as u8);
+            s.anc_w = anc;
+            s.tree_w = 0;
+            // The `active` bit only if initialized; an interior-mutable Reserved is Frozen only
+            // from Active, and never disabled from Reserved.
+            (a & !n) | (i & f & !a) | (i & !v & !a) == 0
+        }
+
+        /// Loops (`usable`): whether every filled slot above the pointer tagged `tag` allows a
+        /// local access (a write if `is_write`): not Disabled, and for a write not Frozen and not
+        /// protected and conflicted. Tags outside the allocation's own tree have no slot above
+        /// them that the checks know: true.
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_usable"))]
+        pub fn watched_fp_usable(s: &WatchedState, tag: u8, is_write: bool) -> bool {
+            let below = watched_below(tag) & s.chosen;
+            let wm: u8 = if is_write { 0xFF } else { 0 };
+            let bad = (below & !s.valid)
+                | (wm & below & s.valid & s.frozen)
+                | (wm & below & s.protected & s.conflicted);
+            !watched_fp_own_tag(s, tag) | (bad == 0)
+        }
+
         /// Whether an access through `tag` is a wildcard access: through a pointer created from
         /// an integer (as far as the hint `may_wild` allows, see `watched_access_hint`), or
         /// through a pointer of a wildcard tree.

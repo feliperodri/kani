@@ -1,0 +1,1 @@
+error: the predicates of `kani::alias` are not supported in the predicate of a quantifier

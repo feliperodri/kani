@@ -1,0 +1,2 @@
+error: the predicates of `kani::alias` are not supported in the predicate of a quantifier
+alias_in_exists.rs:17:
