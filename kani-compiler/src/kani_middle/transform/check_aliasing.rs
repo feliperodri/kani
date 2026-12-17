@@ -3087,8 +3087,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             loops
         {
             let mut callees = Reach::default();
+            // Whether the call (or drop) that ends each block may write through what it is passed.
+            let mut call_writes: HashMap<usize, bool> = HashMap::new();
             for bb in &in_loop {
-                callees.merge(self.callee_reach(body, &blocks[*bb]));
+                let reach = self.callee_reach(body, &blocks[*bb]);
+                call_writes.insert(*bb, reach.writes_through_args());
+                callees.merge(reach);
             }
             let carried_tags: HashSet<Local> = carried
                 .iter()
@@ -3105,6 +3109,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .filter(|(source, _, _)| in_loop.contains(&source_block(source)))
                     .map(|(source, before, after)| (source, before, after)),
                 callees,
+                &call_writes,
                 &carried_tags,
                 loads_kept,
                 &root_ptrs,
@@ -6053,7 +6058,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // a callee, from what it reaches; or before the loop, in an object the loop does
                 // not write (the head forgets the tags stored in the others), whose accesses the
                 // check where the iteration ends covers.
-                let mut reach = callee_reach(Instance::resolve_drop_in_place(ty));
+                let mut reach =
+                    callee_reach(Instance::resolve_drop_in_place(ty), !self.pass.watched);
                 reach.loads &= reach.all;
                 reach
             }
@@ -6068,7 +6074,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let Ok(instance) = Instance::resolve(def, &args) else {
                     return Reach::everything();
                 };
-                callee_reach(instance)
+                callee_reach(instance, !self.pass.watched)
             }
             _ => Reach::default(),
         }
@@ -10639,17 +10645,18 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// root names, CBMC's check of the loop's inferred write set fails the run, and with a modifies
 /// clause the head forgets the objects of its targets, the only ones the loop may write
 /// (`Instrumenter::run`).
-/// A function that the loop runs (`callees`, see `Instrumenter::callee_reach`) may also
-/// access global allocations directly, through their root tags, whether or not it is passed
-/// pointers: each one it names is then a root object, and the root tag is a root if it may reach
-/// mutable memory it does not name. Each root is a write root if the loop may write through it:
-/// a write, a deallocation, or a call or a drop (whose callee may write through what it is
-/// passed, if some function the loop runs may write memory) through one of its descendants, or,
-/// for the root objects of globals and the root tag of callees, a callee that may write memory
-/// (`Reach::writes`) or a write through a pointer a call returned. Reborrows and the other accesses
-/// only read. In a loop that runs code (`Reach::runs`), each pointer the loop stores in memory is
-/// a write use too: that code may load the pointer and write through it. The write roots also
-/// give the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
+/// A function that the loop runs (`callees`, see `Instrumenter::callee_reach`) may also access
+/// global allocations directly, through their root tags, whether or not it is passed pointers: each
+/// one it names is then a root object, and the root tag is a root if it may reach mutable memory it
+/// does not name or load a pointer from memory. Each root is a write root if the loop may write
+/// through it: a write, a deallocation, or a call or a drop (whose callee may write through what it
+/// is passed, `Reach::writes_args`) through one of its descendants, or, for the root objects of
+/// globals, a callee that may write memory (`Reach::writes`), and for the root tag, a callee that
+/// may write through a pointer it did not get from what the loop passes (`Reach::writes_unknown`),
+/// or, for both, a write through a pointer a call returned. Reborrows and the other accesses only
+/// read. In a loop that runs code (`Reach::runs`), each pointer the loop stores in memory is a
+/// write use too: that code may load the pointer and write through it. The write roots also give
+/// the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
 /// `aliasing_loop_latch` checks the result where each iteration ends.
 ///
 /// A reference made only to be passed to a call has the tag of the pointer it is made through,
@@ -10692,6 +10699,7 @@ fn source_block(source: &SourceInstruction) -> usize {
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,
+    call_writes: &HashMap<usize, bool>,
     carried: &HashSet<Local>,
     loads_kept: Option<&HashSet<Local>>,
     root_ptrs: &HashMap<Local, Place>,
@@ -10712,7 +10720,7 @@ fn loop_roots<'w>(
     let mut calls_write = false;
     // The tags of the pointers that the loop stores in memory.
     let mut stores: Vec<TagValue> = vec![];
-    for (_, before, after) in &instructions {
+    for (source, before, after) in &instructions {
         let actions: Vec<&Action> = before.iter().chain(after.iter()).collect();
         let call_tags: Vec<TagValue> = actions
             .iter()
@@ -10747,10 +10755,12 @@ fn loop_roots<'w>(
                 Action::DropRetag { place, parent, .. } => {
                     uses.push((parent.clone(), Some(place.clone()), true, false));
                 }
-                // A callee may write through what it is passed, unless no function the loop runs
-                // writes memory (`Reach::writes`).
+                // A callee may write through what it is passed, unless its scan shows that it
+                // writes through none of it (`Reach::writes_args`): what else it writes, through
+                // what it loads or names, the root tag stands for (below).
                 Action::PushCall { tags, .. } => {
-                    let is_write = callees.all || callees.writes;
+                    let is_write = callees.all
+                        || call_writes.get(&source_block(source)).copied().unwrap_or(true);
                     uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write, false)));
                 }
                 // A reference passed through to a call has the tag of the pointer it is created
@@ -10939,12 +10949,17 @@ fn loop_roots<'w>(
     // from what the loop passes), the root tag. A call returns a pointer derived from its
     // arguments (`Def::Call`), a pointer into a global it names, or one into memory the scan
     // cannot name or loaded from memory: only then can the loop's write through it be foreign to
-    // the arguments' roots. The globals and the root tag are write roots if a callee may write
-    // memory or the loop writes through a pointer a call returned; otherwise the callees only
-    // read through them, which disables no tag.
+    // the arguments' roots. The globals are write roots if a callee may write memory or the loop
+    // writes through a pointer a call returned, and the root tag if a callee may write through a
+    // pointer it did not get from what the loop passes (one it loads, for instance:
+    // `Reach::writes_unknown`) or the loop writes through a pointer a call returned; otherwise
+    // they only read through them, which disables no tag. A callee's writes through what the
+    // loop passes it are write uses of those pointers (above), and its writes to its own frame
+    // reach nothing the loop accesses later.
     let globals_write = callees.all || callees.writes || calls_write;
+    let root_write = callees.all || callees.writes_unknown || calls_write;
     if callees.all || callees.loads {
-        tags.push((TagValue::Const(ROOT_TAG), globals_write, false, None));
+        tags.push((TagValue::Const(ROOT_TAG), root_write, false, None));
     }
     let globals: Vec<MirConst> =
         callees.globals.into_iter().map(|(_, constant)| constant).collect();
@@ -11092,7 +11107,7 @@ const MAX_SCANNED_BODIES: usize = 256;
 
 /// What the functions that a loop runs may access beyond their arguments, before they return
 /// (`callee_reach`).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Reach {
     /// Mutable memory that the checks cannot name: through a static that may hold pointers, a
     /// thread-local, a pointer created from an integer, or a function they cannot resolve. The
@@ -11102,11 +11117,21 @@ struct Reach {
     /// constant pointer to its start (from a callee's body). Each is then a root object of the
     /// loop.
     globals: Vec<(AllocId, MirConst)>,
-    /// Whether they may write memory other than their own locals: they write through a
-    /// pointer, call an intrinsic that is passed pointers, or run what the scan cannot read
-    /// (`all`). Otherwise their accesses through the root tag only read, which disables no
-    /// tag, so the global allocations and the root tag are not write roots of the loop.
+    /// Whether they may write memory other than their own frames' locals: they write through a
+    /// pointer that is not the address of one of those locals, free memory, call an intrinsic
+    /// that writes through what it is passed, or run what the scan cannot read (`all`).
+    /// Otherwise their accesses through the root tag only read, which disables no tag, so the
+    /// global allocations are not write roots of the loop.
     writes: bool,
+    /// Whether they may write through a pointer that is neither derived, without a load, from
+    /// what the loop passes them nor the address of one of their own locals: one loaded from
+    /// memory, a constant (a global), one made from an integer or by a transmute, one a call
+    /// returned, or one the scan cannot follow. The root tag is then a write root of the loop.
+    writes_unknown: bool,
+    /// For one call (empty once merged): whether the callee may write through each of its
+    /// arguments, through a pointer derived from it without a load (`ReachScan`). The pointers
+    /// the loop passes to the call are then write uses of the loop.
+    writes_args: Vec<bool>,
     /// Whether they may allocate memory: call the allocator, or run what the scan cannot read
     /// (`all`).
     allocates: bool,
@@ -11126,12 +11151,27 @@ struct Reach {
 
 impl Reach {
     fn everything() -> Reach {
-        Reach { all: true, globals: vec![], writes: true, allocates: true, loads: true, runs: true }
+        Reach {
+            all: true,
+            globals: vec![],
+            writes: true,
+            writes_unknown: true,
+            writes_args: vec![],
+            allocates: true,
+            loads: true,
+            runs: true,
+        }
+    }
+
+    /// Whether a call with this reach may write through what it is passed.
+    fn writes_through_args(&self) -> bool {
+        self.all || self.writes_unknown || self.writes_args.iter().any(|w| *w)
     }
 
     fn merge(&mut self, other: Reach) {
         self.all |= other.all;
         self.writes |= other.writes;
+        self.writes_unknown |= other.writes_unknown;
         self.allocates |= other.allocates;
         self.loads |= other.loads;
         self.runs |= other.runs;
@@ -11143,126 +11183,117 @@ impl Reach {
     }
 }
 
+/// Where the value of a pointer in a function's body may come from (`ReachScan`).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Origins {
+    /// Bit `i`: derived, without a load, from the function's argument `i`.
+    args: u64,
+    /// The address of one of the function's own locals (its frame).
+    own: bool,
+    /// Anything else (see `Reach::writes_unknown`).
+    unknown: bool,
+}
+
+impl Origins {
+    const UNKNOWN: Origins = Origins { args: 0, own: false, unknown: true };
+
+    /// Add `other`; whether that changed anything.
+    fn join(&mut self, other: Origins) -> bool {
+        let before = *self;
+        self.args |= other.args;
+        self.own |= other.own;
+        self.unknown |= other.unknown;
+        *self != before
+    }
+}
+
 /// What running `start` may access that its arguments do not reach, before it returns: the
 /// global allocations it names, and whether it may reach mutable memory it does not name
-/// (`Reach`). It reads the blocks of `start`'s body from which the body can return, and the
-/// bodies of the functions those blocks call or drop, as rustc gives them, up to
-/// `MAX_SCANNED_BODIES`, and answers `everything` beyond. A path that never returns (a panic)
-/// ends the execution before the loop runs again, so what it accesses does not matter for the
-/// loop's roots. Constants that only point to immutable memory (string literals, promoted
-/// constants, functions, vtables) and that it does not name lead to nothing a later access
-/// depends on. It chooses the roots of loops with contracts (`loop_roots`), which
-/// `aliasing_loop_latch` checks where each iteration ends: a wrong answer (a stub, say) makes a
-/// loop inconclusive, never verified.
-fn callee_reach(start: Instance) -> Reach {
-    struct Scan {
-        reach: Reach,
-        /// The locals of the body being scanned.
-        locals: Vec<rustc_public::mir::LocalDecl>,
-    }
-    impl Scan {
-        /// A value that may hold a pointer, read through a dereference: a pointer loaded from
-        /// memory, which the callee may access through or return.
-        fn loads_pointer(&mut self, place: &Place) {
-            if place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
-                && place.ty(&self.locals).map_or(true, |ty| !holds_no_pointers(ty, 0))
-            {
-                self.reach.loads = true;
-            }
+/// (`Reach`), and through which of its arguments it may write. It reads the blocks of `start`'s
+/// body from which the body can return, and the bodies of the functions those blocks call or
+/// drop, as rustc gives them, up to `MAX_SCANNED_BODIES`, and answers `everything` beyond (and
+/// for recursion). A path that never returns (a panic) ends the execution before the loop runs
+/// again, so what it accesses does not matter for the loop's roots. Constants that only point to
+/// immutable memory (string literals, promoted constants, functions, vtables) and that it does
+/// not name lead to nothing a later access depends on. It chooses the roots of loops with
+/// contracts (`loop_roots`), which `aliasing_loop_latch` checks where each iteration ends: a
+/// wrong answer (a stub, say) makes a loop inconclusive, never verified. It also chooses the
+/// objects whose stored tags the head forgets (`Action::ForgetObjects`), which the latch does
+/// not check, so every write it lists as through an argument or a frame's own locals must be
+/// one: see `ReachScan`. With `frames`, a write to a function's own frame through a pointer
+/// counts as one through an unknown pointer: the tag-table monitor needs that (its check where
+/// an iteration ends sees the tags of the callees' locals, one object across calls, change).
+fn callee_reach(start: Instance, frames: bool) -> Reach {
+    ReachScan { memo: HashMap::new(), active: HashSet::new(), bodies: 0, frames }.summary(start)
+}
+
+/// The scan behind `callee_reach`: a summary per function, with what it may write through each
+/// of its arguments. In each body, the origins of every local's value (`Origins`), over all its
+/// assignments (a local whose address the body takes may change through pointers: its value is
+/// `unknown`), give the pointer each write goes through: one dereference of a local's value is
+/// that value's origins, more than one goes through a loaded pointer (`unknown`), and so does a
+/// pointer with no known origin. A write through a pointer derived from argument `i` is a write
+/// through that argument; through the address of the function's own local, a write to its own
+/// frame, which no later access can reach (a local's storage is dead once its function
+/// returns); through anything else, `Reach::writes_unknown`. A call of a function maps its
+/// summary's writes through arguments onto the origins of the operands passed (a spread tuple's
+/// elements onto the tuple); an intrinsic that writes, a deallocation and a drop's glue write
+/// through what they are passed.
+struct ReachScan {
+    memo: HashMap<Instance, Reach>,
+    /// The functions being scanned: a recursive call answers `everything`.
+    active: HashSet<Instance>,
+    bodies: usize,
+    /// Writes to a function's own frame count as writes through unknown pointers (`callee_reach`).
+    frames: bool,
+}
+
+impl ReachScan {
+    fn summary(&mut self, instance: Instance) -> Reach {
+        if let Some(known) = self.memo.get(&instance) {
+            return known.clone();
         }
-    }
-    impl MirVisitor for Scan {
-        fn visit_operand(&mut self, operand: &Operand, location: Location) {
-            if let Operand::Copy(place) | Operand::Move(place) = operand {
-                self.loads_pointer(place);
-            }
-            self.super_operand(operand, location);
-        }
-        fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
-            match constant.kind() {
-                ConstantKind::Allocated(alloc) => {
-                    if alloc.provenance.ptrs.is_empty() {
-                        return;
-                    }
-                    match global_object(constant, alloc) {
-                        Some((id, leads_to_mutable)) => {
-                            self.reach.merge(Reach {
-                                all: leads_to_mutable,
-                                globals: vec![(id, constant.clone())],
-                                writes: leads_to_mutable,
-                                allocates: false,
-                                loads: false,
-                                runs: false,
-                            });
-                        }
-                        None => self.reach.all |= !points_to_immutable(alloc),
-                    }
-                }
-                ConstantKind::ZeroSized | ConstantKind::Ty(_) => {}
-                ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => self.reach.all = true,
-            }
-        }
-        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
-            if matches!(
-                rvalue,
-                Rvalue::ThreadLocalRef(_)
-                    | Rvalue::Cast(CastKind::PointerWithExposedProvenance, _, _)
-            ) {
-                self.reach.all = true;
-            }
-            if let Rvalue::CopyForDeref(place) = rvalue {
-                self.loads_pointer(place);
-            }
-            self.super_rvalue(rvalue, location);
-        }
-        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
-            // A write through a pointer, which may point to a global allocation. Writes to the
-            // callee's own locals (no dereference) cannot.
-            let written = match &stmt.kind {
-                StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => {
-                    Some(place)
-                }
-                _ => None,
-            };
-            if written.is_some_and(|place| {
-                place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref))
-            }) || matches!(
-                stmt.kind,
-                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_))
-            ) {
-                self.reach.writes = true;
-            }
-            self.super_statement(stmt, location);
-        }
-    }
-    let mut scan = Scan { reach: Reach::default(), locals: vec![] };
-    let mut seen: HashSet<Instance> = HashSet::new();
-    let mut work = vec![start];
-    while let Some(instance) = work.pop() {
-        if !seen.insert(instance) {
-            continue;
-        }
-        if seen.len() > MAX_SCANNED_BODIES {
+        if !self.active.insert(instance) {
             return Reach::everything();
         }
+        self.bodies += 1;
+        let reach = if self.bodies > MAX_SCANNED_BODIES {
+            Reach::everything()
+        } else {
+            self.scan(instance)
+        };
+        self.active.remove(&instance);
+        self.memo.insert(instance, reach.clone());
+        reach
+    }
+
+    fn scan(&mut self, instance: Instance) -> Reach {
         // Kani's hooks and intrinsics are implemented by Kani (their accesses, if any, are
         // instrumented at the call); its models are ordinary code, and `kani::any` runs
         // `Arbitrary` impls.
         match KaniFunction::try_from(instance) {
-            Ok(KaniFunction::Hook(_)) => continue,
+            Ok(KaniFunction::Hook(_)) => return Reach::default(),
             Ok(KaniFunction::Intrinsic(intrinsic))
                 if intrinsic != KaniIntrinsic::AutomaticHarness =>
             {
-                continue;
+                return Reach::default();
             }
             _ => {}
         }
         if instance.is_foreign_item() {
-            // The allocator, which the checks model (`__rust_alloc` and friends).
+            // The allocator, which the checks model (`__rust_alloc` and friends): a deallocation
+            // or a reallocation frees memory through its first argument.
             if let Some(name) = rust_alloc_fn(instance) {
-                scan.reach.allocates |=
-                    matches!(name, "__rust_alloc" | "__rust_alloc_zeroed" | "__rust_realloc");
-                continue;
+                let frees = matches!(name, "__rust_dealloc" | "__rust_realloc");
+                return Reach {
+                    allocates: matches!(
+                        name,
+                        "__rust_alloc" | "__rust_alloc_zeroed" | "__rust_realloc"
+                    ),
+                    writes: frees,
+                    writes_args: vec![frees],
+                    ..Reach::default()
+                };
             }
             return Reach::everything();
         }
@@ -11270,23 +11301,33 @@ fn callee_reach(start: Instance) -> Reach {
             return Reach::everything();
         }
         let Some(body) = instance.body() else { return Reach::everything() };
-        scan.reach.runs = true;
+        let origins = body_origins(&body);
+        let mut visit = Scan {
+            reach: Reach {
+                runs: true,
+                writes_args: vec![false; body.arg_locals().len()],
+                ..Reach::default()
+            },
+            locals: body.locals().to_vec(),
+            origins: &origins,
+            frames: self.frames,
+        };
         let returns = returning_blocks(&body);
-        scan.locals = body.locals().to_vec();
         for (bb, block) in body.blocks.iter().enumerate() {
             if !returns[bb] {
                 continue;
             }
-            scan.visit_basic_block(block);
+            visit.visit_basic_block(block);
             match &block.terminator.kind {
                 TerminatorKind::Call { func, args: call_args, destination, .. } => {
                     // A call that returns its value through a pointer writes it.
-                    if destination.projection.iter().any(|e| matches!(e, ProjectionElem::Deref)) {
-                        scan.reach.writes = true;
+                    if has_deref(destination) {
+                        visit.write_to(destination);
                     }
-                    let passes_pointers = call_args.iter().any(|arg| {
+                    let holds_pointers = |arg: &Operand| {
                         arg.ty(body.locals()).map_or(true, |ty| !holds_no_pointers(ty, 0))
-                    });
+                    };
+                    let passes_pointers = call_args.iter().any(holds_pointers);
                     let Some(RigidTy::FnDef(def, args)) =
                         func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
                     else {
@@ -11298,7 +11339,9 @@ fn callee_reach(start: Instance) -> Reach {
                     if let Some(intrinsic) = def.as_intrinsic() {
                         let name = intrinsic.fn_name();
                         if passes_pointers && !NON_WRITING_INTRINSICS.contains(&name.as_str()) {
-                            scan.reach.writes = true;
+                            for arg in call_args.iter().filter(|arg| holds_pointers(arg)) {
+                                visit.write_through(operand_origins(&origins, arg));
+                            }
                         }
                         // One that reads a value through a pointer it is passed (`ptr::read`'s
                         // `read_via_copy`, volatile and atomic loads and exchanges) loads a
@@ -11309,7 +11352,7 @@ fn callee_reach(start: Instance) -> Reach {
                                 .ty(body.locals())
                                 .map_or(true, |ty| !holds_no_pointers(ty, 0))
                         {
-                            scan.reach.loads = true;
+                            visit.reach.loads = true;
                         }
                         continue;
                     }
@@ -11330,23 +11373,307 @@ fn callee_reach(start: Instance) -> Reach {
                             )
                         )
                     {
-                        scan.reach.writes = true;
+                        for arg in call_args.iter().filter(|arg| holds_pointers(arg)) {
+                            visit.write_through(operand_origins(&origins, arg));
+                        }
                     }
-                    work.push(callee);
+                    let summary = self.summary(callee);
+                    let passed: Vec<Origins> =
+                        call_args.iter().map(|arg| operand_origins(&origins, arg)).collect();
+                    visit.apply(summary, &passed);
                 }
                 TerminatorKind::Drop { place, .. } => {
                     let Ok(ty) = place.ty(body.locals()) else { return Reach::everything() };
-                    work.push(Instance::resolve_drop_in_place(ty));
+                    let summary = self.summary(Instance::resolve_drop_in_place(ty));
+                    // The glue gets a mutable reference to the dropped place.
+                    visit.apply(summary, &[place_address_origins(&origins, place)]);
                 }
                 TerminatorKind::InlineAsm { .. } => return Reach::everything(),
                 _ => {}
             }
+            if visit.reach.all {
+                return Reach::everything();
+            }
         }
-        if scan.reach.all {
-            return Reach::everything();
+        visit.reach
+    }
+}
+
+/// The visitor of one body for `ReachScan`.
+struct Scan<'o> {
+    reach: Reach,
+    /// The locals of the body being scanned.
+    locals: Vec<rustc_public::mir::LocalDecl>,
+    origins: &'o [Origins],
+    /// See `ReachScan::frames`.
+    frames: bool,
+}
+
+impl Scan<'_> {
+    /// A value that may hold a pointer, read through a dereference: a pointer loaded from
+    /// memory, which the callee may access through or return.
+    fn loads_pointer(&mut self, place: &Place) {
+        if has_deref(place) && place.ty(&self.locals).map_or(true, |ty| !holds_no_pointers(ty, 0)) {
+            self.reach.loads = true;
         }
     }
-    scan.reach
+
+    /// A write (or a deallocation) through a pointer with origins `origins`.
+    fn write_through(&mut self, origins: Origins) {
+        let known = origins.args != 0 || origins.own;
+        if !known || origins.unknown || (origins.own && self.frames) {
+            self.reach.writes = true;
+            self.reach.writes_unknown = true;
+        }
+        for (i, written) in self.reach.writes_args.iter_mut().enumerate() {
+            if i < 64 && origins.args & (1 << i) != 0 {
+                *written = true;
+            }
+        }
+        if origins.args != 0 {
+            self.reach.writes = true;
+        }
+        // Bits of arguments past the 64th are never set (`body_origins` gives them `unknown`).
+    }
+
+    /// A write to `place`, which goes through a pointer (it has a dereference).
+    fn write_to(&mut self, place: &Place) {
+        let origins = place_pointer_origins(self.origins, place);
+        self.write_through(origins);
+    }
+
+    /// The effects of a callee with summary `summary`, passed operands with origins `passed`.
+    fn apply(&mut self, summary: Reach, passed: &[Origins]) {
+        for (j, written) in summary.writes_args.iter().enumerate() {
+            if !*written {
+                continue;
+            }
+            // A spread tuple's elements are the callee's arguments from its position on.
+            match passed.get(j).or(passed.last()) {
+                Some(origins) => self.write_through(*origins),
+                None => self.write_through(Origins::UNKNOWN),
+            }
+        }
+        let Reach { all, globals, writes, writes_unknown, allocates, loads, runs, .. } = summary;
+        self.reach.merge(Reach {
+            all,
+            globals,
+            writes,
+            writes_unknown,
+            writes_args: vec![],
+            allocates,
+            loads,
+            runs,
+        });
+    }
+}
+
+impl MirVisitor for Scan<'_> {
+    fn visit_operand(&mut self, operand: &Operand, location: Location) {
+        if let Operand::Copy(place) | Operand::Move(place) = operand {
+            self.loads_pointer(place);
+        }
+        self.super_operand(operand, location);
+    }
+    fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
+        match constant.kind() {
+            ConstantKind::Allocated(alloc) => {
+                if alloc.provenance.ptrs.is_empty() {
+                    return;
+                }
+                match global_object(constant, alloc) {
+                    Some((id, leads_to_mutable)) => {
+                        self.reach.merge(Reach {
+                            all: leads_to_mutable,
+                            globals: vec![(id, constant.clone())],
+                            writes: leads_to_mutable,
+                            writes_unknown: leads_to_mutable,
+                            ..Reach::default()
+                        });
+                    }
+                    None => self.reach.all |= !points_to_immutable(alloc),
+                }
+            }
+            ConstantKind::ZeroSized | ConstantKind::Ty(_) => {}
+            ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => self.reach.all = true,
+        }
+    }
+    fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+        if matches!(
+            rvalue,
+            Rvalue::ThreadLocalRef(_) | Rvalue::Cast(CastKind::PointerWithExposedProvenance, _, _)
+        ) {
+            self.reach.all = true;
+        }
+        if let Rvalue::CopyForDeref(place) = rvalue {
+            self.loads_pointer(place);
+        }
+        self.super_rvalue(rvalue, location);
+    }
+    fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+        // A write through a pointer, which may point to a global allocation. Writes to the
+        // callee's own locals (no dereference) cannot.
+        match &stmt.kind {
+            StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. }
+                if has_deref(place) =>
+            {
+                self.write_to(place)
+            }
+            StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) => {
+                self.write_through(operand_origins(self.origins, &copy.dst))
+            }
+            _ => {}
+        }
+        self.super_statement(stmt, location);
+    }
+}
+
+/// The origins of the value of every local of `body` (`ReachScan`), over all its assignments: an
+/// argument's own value comes from the caller (its bit), a local whose address the body takes
+/// may change through pointers (`unknown`), a call's result and an output of inline assembly are
+/// `unknown`, and an assignment adds the origins of its value (`rvalue_origins`).
+fn body_origins(body: &Body) -> Vec<Origins> {
+    let mut origins = vec![Origins::default(); body.locals().len()];
+    for i in 0..body.arg_locals().len() {
+        if i < 64 {
+            origins[i + 1].args |= 1 << i;
+        } else {
+            origins[i + 1].unknown = true;
+        }
+    }
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            if let StatementKind::Assign(_, Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place)) =
+                &stmt.kind
+                && !has_deref(place)
+            {
+                origins[place.local].unknown = true;
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for block in &body.blocks {
+            for stmt in &block.statements {
+                // What a write through a pointer stores is not followed: a load gives `unknown`.
+                if let StatementKind::Assign(lhs, rvalue) = &stmt.kind
+                    && !has_deref(lhs)
+                {
+                    let value = rvalue_origins(&origins, rvalue);
+                    changed |= origins[lhs.local].join(value);
+                }
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Call { destination, .. } if !has_deref(destination) => {
+                    changed |= origins[destination.local].join(Origins::UNKNOWN);
+                }
+                TerminatorKind::InlineAsm { operands, .. } => {
+                    for place in operands.iter().filter_map(|operand| operand.out_place.as_ref()) {
+                        if !has_deref(place) {
+                            changed |= origins[place.local].join(Origins::UNKNOWN);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            return origins;
+        }
+    }
+}
+
+/// The origins of the value of `operand`: a place read through a dereference is loaded from
+/// memory (`unknown`), a constant that may hold a pointer points to a global (`unknown`).
+fn operand_origins(origins: &[Origins], operand: &Operand) -> Origins {
+    match operand {
+        Operand::Copy(place) | Operand::Move(place) => {
+            if has_deref(place) {
+                Origins::UNKNOWN
+            } else {
+                origins[place.local]
+            }
+        }
+        Operand::Constant(constant) => {
+            if holds_no_pointers(constant.ty(), 0) {
+                Origins::default()
+            } else {
+                Origins::UNKNOWN
+            }
+        }
+        _ => Origins::UNKNOWN,
+    }
+}
+
+/// The origins of the pointer that a place with a dereference goes through: the value of its
+/// local for one dereference, a loaded pointer (`unknown`) for more.
+fn place_pointer_origins(origins: &[Origins], place: &Place) -> Origins {
+    let derefs = place.projection.iter().filter(|e| matches!(e, ProjectionElem::Deref)).count();
+    if derefs == 1 { origins[place.local] } else { Origins::UNKNOWN }
+}
+
+/// The origins of the address of `place`: the body's own local without a dereference.
+fn place_address_origins(origins: &[Origins], place: &Place) -> Origins {
+    if has_deref(place) {
+        place_pointer_origins(origins, place)
+    } else {
+        Origins { own: true, ..Origins::default() }
+    }
+}
+
+/// The origins of the value of `rvalue` (`body_origins`): copies, references, pointer casts and
+/// offsets keep the origins of what they come from, aggregates join their operands' (but those
+/// of unions, which can make a pointer out of other bytes), a transmute adds `unknown`, and any
+/// other value that may be a pointer is `unknown`.
+fn rvalue_origins(origins: &[Origins], rvalue: &Rvalue) -> Origins {
+    match rvalue {
+        Rvalue::Use(operand, ..) | Rvalue::Repeat(operand, _) => operand_origins(origins, operand),
+        Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place) => {
+            place_address_origins(origins, place)
+        }
+        // A bitwise copy of the value at the place.
+        Rvalue::CopyForDeref(place) | Rvalue::Reborrow(_, _, place) => {
+            if has_deref(place) {
+                Origins::UNKNOWN
+            } else {
+                origins[place.local]
+            }
+        }
+        Rvalue::Cast(kind, operand, _) => match kind {
+            CastKind::PtrToPtr
+            | CastKind::FnPtrToPtr
+            | CastKind::Subtype
+            | CastKind::PointerCoercion(_) => operand_origins(origins, operand),
+            CastKind::Transmute => {
+                let mut value = operand_origins(origins, operand);
+                value.unknown = true;
+                value
+            }
+            CastKind::IntToInt
+            | CastKind::FloatToInt
+            | CastKind::FloatToFloat
+            | CastKind::IntToFloat
+            | CastKind::PointerExposeAddress => Origins::default(),
+            _ => Origins::UNKNOWN,
+        },
+        Rvalue::BinaryOp(BinOp::Offset, operand, _) => operand_origins(origins, operand),
+        Rvalue::Aggregate(kind, operands) => {
+            let mut value = Origins::default();
+            for operand in operands {
+                value.join(operand_origins(origins, operand));
+            }
+            if matches!(kind, AggregateKind::Adt(def, ..) if def.kind() == AdtKind::Union) {
+                value.unknown = true;
+            }
+            value
+        }
+        Rvalue::BinaryOp(..)
+        | Rvalue::CheckedBinaryOp(..)
+        | Rvalue::UnaryOp(..)
+        | Rvalue::Discriminant(_)
+        | Rvalue::Len(_) => Origins::default(),
+        _ => Origins::UNKNOWN,
+    }
 }
 
 /// The blocks of `body` from which it can return.
