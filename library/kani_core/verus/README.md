@@ -877,9 +877,9 @@ the theorems leave to the instrumentation and to tests:
   entry retags of a function's reference and `Box` arguments (`entry_retags`); the caller's
   protections of the places a call passes in place, its `move` arguments and its destination
   (`in_place_protections`); and the caller's retags, at its own type, of the references and
-  `Box`es in an argument that the callee declares at another type (`caller_type_retags`), whose
-  tags the callee's entry retags then take as parents. The caller's protections start the call's
-  frame: the caller performs them
+  `Box`es in an argument that the callee declares at another type, or in any argument of a call
+  through a function pointer (`caller_type_retags`), whose tags the callee's entry retags then
+  take as parents. The caller's protections start the call's frame: the caller performs them
   right before the call, and the callee's entry code runs next, before its other instrumented
   instructions. A protector ends only where a call returns: the callee's `Return` terminator
   ends the protectors of `protector_tags` (one per entry retag) right before the return, and
