@@ -107,6 +107,10 @@ macro_rules! kani_aliasing {
             /// The tags of that loop that a write of the loop may be local to: the ancestors and
             /// the descendants of the roots it may write through.
             loop_actives: u64,
+            /// The tags of that loop that an access of the loop at the tracked byte may be local
+            /// to: the ancestors of the roots that reach the tracked byte. Only a local access
+            /// initializes a tag, so a protected tag outside them stays as it was there.
+            loop_inits: u64,
             /// The objects that start with a large union, which the compiler marks
             /// (`aliasing_union_object`): the first `union_count` of these four. A count above
             /// four means that more were marked than they hold.
@@ -133,6 +137,7 @@ macro_rules! kani_aliasing {
             tracked_exposed: 0,
             loop_writers: 0,
             loop_actives: 0,
+            loop_inits: 0,
             union_object0: 0,
             union_object1: 0,
             union_object2: 0,
@@ -229,6 +234,7 @@ macro_rules! kani_aliasing {
             calls!(loop_common = if all { 0 } else { u64::MAX });
             calls!(loop_writers = if all { 0 } else { u64::MAX });
             calls!(loop_actives = if all { u64::MAX } else { 0 });
+            calls!(loop_inits = if all { u64::MAX } else { 0 });
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it does
@@ -246,6 +252,7 @@ macro_rules! kani_aliasing {
                 calls!(loop_common = 0);
                 calls!(loop_writers = 0);
                 calls!(loop_actives = u64::MAX);
+                calls!(loop_inits = u64::MAX);
                 return;
             }
             // Accesses through `tag` act through `monitor_eff(tag)`, the tag itself unless it is a
@@ -253,6 +260,9 @@ macro_rules! kani_aliasing {
             let eff = monitor_eff(s, tag);
             let ancestors = s.ancestors[eff as usize];
             calls!(loop_common &= ancestors);
+            // An access through a descendant of `eff` is local to the ancestors of `eff`, and to
+            // tags the loop creates, which are dropped at the next head.
+            calls!(loop_inits |= ancestors);
             if is_write {
                 calls!(loop_writers &= ancestors);
                 // A write through a descendant of `eff` is local to the tags on its path from the
@@ -325,13 +335,16 @@ macro_rules! kani_aliasing {
         /// only a foreign write disables a tag. The tags that no write is local to stay Reserved
         /// if they were, or become Disabled: only a local write makes a Reserved tag Active, and
         /// only an Active one becomes Frozen.
-        /// Returns the roots, the writers' ancestors and the tags writes may be local to that it
-        /// used, which `aliasing_loop_latch` checks where the iteration ends.
+        /// The protected tags no access of the loop at the tracked byte is local to (outside
+        /// `loop_inits`) keep their initialization: only a local access initializes a tag.
+        /// Returns the roots, the writers' ancestors, the tags writes may be local to and the
+        /// tags accesses may be local to that it used, which `aliasing_loop_latch` checks where
+        /// the iteration ends.
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
-        fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64, u64) {
+        fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64, u64, u64) {
             if calls!(spec) != 0 {
-                return (0, 0, 0);
+                return (0, 0, 0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `aliasing_loop_entry` wrote.
             let e = unsafe { &*snapshot };
@@ -341,12 +354,15 @@ macro_rules! kani_aliasing {
             // (`lemma_loop_head_sound_reserved`).
             let writers = calls!(loop_writers);
             let actives = calls!(loop_actives);
+            let inits = calls!(loop_inits);
+            // Only the protected tags of `inits` may become initialized
+            // (`lemma_loop_head_sound_inits`).
             let v = LoopHavoc {
                 valid: super::any_raw::<u64>() | writers,
                 active: super::any_raw::<u64>() & actives,
                 frozen: super::any_raw(),
                 conflicted: super::any_raw(),
-                initialized: super::any_raw(),
+                initialized: super::any_raw::<u64>() & (inits | !e.protected),
                 exposed: super::any_raw(),
                 stored: super::any_raw(),
                 unknown_exposed: super::any_raw::<u8>() & 1 == 1,
@@ -359,14 +375,15 @@ macro_rules! kani_aliasing {
             let exposed = state!().exposed;
             calls!(tracked_exposed = exposed);
             super::assume(ok);
-            (common, writers, actives)
+            (common, writers, actives, inits)
         }
 
         /// Where an iteration of a loop with a contract ends, before it jumps back to the head:
         /// whether the roots `common` that `aliasing_loop_head` returned kept their permissions
         /// in `snapshot`, the state where the loop started, the tags of `writers` that were
-        /// valid there still are, and the tags outside `actives` that were Reserved there are
-        /// Reserved or Disabled. The head's state is complete only for such iterations
+        /// valid there still are, the tags outside `actives` that were Reserved there are
+        /// Reserved or Disabled, and the protected tags outside `inits` that were not
+        /// initialized there are not (`monitor_loop_init`). The head's state is complete only for such iterations
         /// (`monitor_loop_latch`, `lemma_loop_latch`, `monitor_loop_valid`,
         /// `monitor_loop_reserved` and `lemma_loop_head_sound_reserved` in
         /// `verus/aliasing_monitor.rs`): the compiler's account of what the loop accesses and
@@ -379,6 +396,7 @@ macro_rules! kani_aliasing {
             common: u64,
             writers: u64,
             actives: u64,
+            inits: u64,
         ) -> bool {
             if calls!(spec) != 0 {
                 return true;
@@ -388,6 +406,7 @@ macro_rules! kani_aliasing {
             monitor_loop_latch(state!(), e, common)
                 && monitor_loop_valid(state!(), e, writers)
                 && monitor_loop_reserved(state!(), e, actives)
+                && monitor_loop_init(state!(), e, inits)
         }
 
         /// Start (`true`) or end (`false`) the evaluation of a specification, such as a loop

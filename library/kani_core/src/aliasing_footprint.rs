@@ -1909,8 +1909,13 @@ macro_rules! kani_aliasing_footprint {
         /// roots): those roots, as `watched_aliasing_loop_head` returns them, which every head of
         /// the loop uses (`watched_fp_loop_set_masks`).
         #[kanitool::fn_marker = "WatchedFpLoopMasksModel"]
-        fn watched_fp_loop_masks() -> (u64, u64, u64) {
-            (wfp_calls!(loop_common), wfp_calls!(loop_writers), wfp_calls!(loop_actives))
+        fn watched_fp_loop_masks() -> (u64, u64, u64, u64) {
+            (
+                wfp_calls!(loop_common),
+                wfp_calls!(loop_writers),
+                wfp_calls!(loop_actives),
+                wfp_calls!(loop_inits),
+            )
         }
 
         // A loop invariant that uses `kani::alias`. CBMC's loop contracts run a loop's
@@ -2020,10 +2025,11 @@ macro_rules! kani_aliasing_footprint {
         /// roots recorded where the loop started (`watched_fp_loop_masks`), for
         /// `watched_aliasing_loop_head`.
         #[kanitool::fn_marker = "WatchedFpLoopSetMasksModel"]
-        fn watched_fp_loop_set_masks(common: u64, writers: u64, actives: u64) {
+        fn watched_fp_loop_set_masks(common: u64, writers: u64, actives: u64, inits: u64) {
             wfp_calls!(loop_common = common);
             wfp_calls!(loop_writers = writers);
             wfp_calls!(loop_actives = actives);
+            wfp_calls!(loop_inits = inits);
         }
 
         /// Whether a carried root of a loop, tagged `tag`, makes only accesses that the roots

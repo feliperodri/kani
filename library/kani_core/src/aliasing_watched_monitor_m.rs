@@ -1028,13 +1028,14 @@ macro_rules! kani_aliasing_watched_monitor_m {
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[allow(clippy::too_many_arguments)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedm_loop_head"))]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == mhead_fn(*e, common, writers, may_activate, v_valid, v_active, v_frozen, v_conflicted, v_initialized, v_unknown_exposed),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == mhead_fn(*e, common, writers, may_activate, inits, v_valid, v_active, v_frozen, v_conflicted, v_initialized, v_unknown_exposed),))]
         pub fn watched_loop_head(
             s: &mut WatchedState,
             e: &WatchedState,
             common: u8,
             writers: u8,
             may_activate: u8,
+            inits: u8,
             v_valid: u8,
             v_active: u8,
             v_frozen: u8,
@@ -1047,7 +1048,7 @@ macro_rules! kani_aliasing_watched_monitor_m {
             let active = keep & (e.active | (v_active & may_activate));
             let frozen = keep & (e.frozen | (v_frozen & !common));
             let conflicted = keep & (e.conflicted | (v_conflicted & e.protected & !common));
-            let initialized = keep & (e.initialized | v_initialized);
+            let initialized = keep & (e.initialized | (v_initialized & (inits | !e.protected)));
             *s = watched_copy(e);
             s.valid = valid;
             s.active = active;
@@ -1069,13 +1070,14 @@ macro_rules! kani_aliasing_watched_monitor_m {
         /// `kani_aliasing_watched_monitor!` for every slot, on the masks).
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedm_loop_latch"))]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == mlatch_fn(*s, *e, common, writers, may_activate),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == mlatch_fn(*s, *e, common, writers, may_activate, inits),))]
         pub fn watched_loop_latch(
             s: &WatchedState,
             e: &WatchedState,
             common: u8,
             writers: u8,
             may_activate: u8,
+            inits: u8,
         ) -> bool {
             let x_active = s.valid & !s.frozen & s.active;
             let x_same_reserved = s.valid
@@ -1090,8 +1092,11 @@ macro_rules! kani_aliasing_watched_monitor_m {
             let lost = writers & e.valid & !s.valid;
             let activated =
                 !may_activate & e.valid & !e.frozen & !e.active & s.valid & (s.frozen | s.active);
+            // A protected slot no access of the loop at the tracked byte is local to does not
+            // become initialized (`watched_loop_head`).
+            let inited = !inits & e.protected & !e.initialized & s.initialized;
             // An iteration that loses a protected reference fails the latch.
-            (e.chosen & ((common & !keep) | lost | activated) == 0) & (e.lost | !s.lost)
+            (e.chosen & ((common & !keep) | lost | activated | inited) == 0) & (e.lost | !s.lost)
         }
 
         /// The slots the loop's accesses through the pointer tagged `tag` are local to: more
