@@ -199,7 +199,9 @@ fn footprint_feature_keeps_checks(feature: kani_metadata::UnstableFeature) -> bo
         | F::FloatLib
         | F::ConcretePlayback
         | F::ExportJson
-        | F::GenC => true,
+        | F::GenC
+        // It runs the formatting code of the print macros, which is skipped otherwise.
+        | F::PrintFormatting => true,
         F::AsyncLib
         | F::Autoharness
         | F::CFfi
