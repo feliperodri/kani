@@ -65,7 +65,7 @@ use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction,
 };
 use crate::kani_middle::transform::check_uninit::{is_harness, raw_ptr_arg};
-use crate::kani_middle::transform::rustc_intrinsics::is_panic_function;
+use crate::kani_middle::transform::rustc_intrinsics::{fmt_derive_helper_model, is_panic_function};
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
@@ -2263,6 +2263,11 @@ struct Instrumenter<'a, 'tcx> {
     dead_after_call: HashSet<Local>,
     /// References whose tag can be dropped when their storage ends (`dead_at_storage_dead`).
     dead_at_storage_dead: HashSet<Local>,
+    /// References created only to be passed to a call whose callee retags them with a protector
+    /// where it starts, with nothing between that could change their permission: they get the
+    /// tag of the pointer they are created through (`pass_through_reborrows`). Each with the place
+    /// it is created through, which the roots of a loop see as a reborrow's (`loop_roots`).
+    pass_through: HashMap<Local, Place>,
     /// The locals of loop invariants (`loop_invariant_locals`), which are not instrumented.
     spec_locals: HashSet<Local>,
     /// The bindings of loop modifies clauses (`loop_modifies_bindings`), whose values are not
@@ -2359,6 +2364,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             ret_fresh: vec![],
             dead_after_call: HashSet::new(),
             dead_at_storage_dead: HashSet::new(),
+            pass_through: HashMap::new(),
             spec_locals: HashSet::new(),
             modifies_bindings: HashSet::new(),
             modifies_temps: HashSet::new(),
@@ -2598,6 +2604,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 && !self.address_taken.contains(local)
                 && !shared_tag.contains(local)
         });
+        let parents;
+        (self.pass_through, parents) = self.pass_through_reborrows(body);
+        // They hold the tag of the reference they are created through, which therefore is not
+        // dropped where that reference dies either (as for `shared_tag`).
+        for local in self.pass_through.keys().chain(&parents) {
+            self.dead_after_call.remove(local);
+            self.dead_at_storage_dead.remove(local);
+            self.owned_temps.remove(local);
+        }
 
         // Collect the instrumentation of the original instructions, then insert it from the last
         // instruction to the first so that earlier positions stay valid.
@@ -2965,6 +2980,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         self.drop_reached.clear();
         // The pointers that have each tag local's tag, for the roots (`loop_roots`).
         let root_ptrs = self.root_pointers(body);
+        // The places the references passed through to calls are created through, by the tag
+        // locals of the references, for the roots (`loop_roots`).
+        let through: HashMap<Local, Place> = self
+            .pass_through
+            .iter()
+            .filter_map(|(local, place)| {
+                Some((self.dest_tag(&Place::from(*local))?, place.clone()))
+            })
+            .collect();
         // The pointers each loop saves where it starts, for the objects its head forgets.
         let mut loop_saves: HashMap<Local, Vec<(Local, Place)>> = HashMap::new();
         // The binding of each loop's `#[kani::loop_modifies]` clause, if it has one.
@@ -3014,6 +3038,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 &carried_tags,
                 loads_kept,
                 &root_ptrs,
+                &through,
                 &mutated,
             );
             // What the head forgets of the tags stored in memory. CBMC havocs what the loop may
@@ -4735,6 +4760,176 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         (temps, ret)
     }
 
+    /// The references of `dead_after_call` that need no tag of their own: each is created by a
+    /// reborrow, with a new tag, in the block whose call then consumes it, where the callee, which
+    /// the checks instrument, retags it with a protector when it starts (Miri's function-entry
+    /// retag). Such a reborrow and that retag give the reference two tags, the reborrow's, held by
+    /// nothing but the reference until the call consumes it, and its child, the callee's: both
+    /// read the referent through their parent, and the child starts with the permission of a fresh
+    /// reference of the same type, with a protector. Without the reborrow's tag, the callee's retag
+    /// reads the same bytes through the reborrow's parent and gives the child to it. That allows
+    /// and forbids the same accesses:
+    /// - between the reborrow and the callee's retag only reads happen (the statements after the
+    ///   reborrow are moves, copies and constants between locals outside memory, with no retag,
+    ///   or have no effect; nothing is passed in place; the call reads its `copy` arguments and
+    ///   the callee's retags only read), which leave a fresh reference's permission as it was and
+    ///   are each the same read either way, so the retag's read through the reborrow's tag is the
+    ///   read through its parent (it cannot fail where that one does not, the reborrow's tag being
+    ///   fresh). The statements between also leave the exposed tags as they were: a read through
+    ///   a pointer made from an integer passes if a tag exposed when it runs allows it, so after
+    ///   an exposing cast between them (`&raw const x as usize` as another argument) the callee's
+    ///   read could pass where the reborrow's fails. Any other statement ends the window;
+    /// - after it, nothing accesses memory through the reborrow's tag itself, so every access is
+    ///   local to both tags or foreign to both, and the reborrow's tag, which started with the
+    ///   child's permission and has no protector, forbids nothing the child allows.
+    ///
+    /// The read the reborrow does is the retag's, which then comes right after it with only reads
+    /// between: the reborrow keeps no read either.
+    ///
+    /// Only for direct calls of a function with a body that the checks instrument (not a Kani
+    /// function, an intrinsic, a foreign function, a shim, a function that cannot return, or a
+    /// `Formatter` helper that `RustcIntrinsicsPass` sends to a Kani model after this pass,
+    /// `fmt_derive_helper_model`, so that the body the checks instrument does not run) whose
+    /// argument slot for the reference is one the callee reads its tag from (`arg_slots`, below
+    /// `MAX_ARG_TAGS`): its entry retag is certain. And only if the reference's type is exactly the
+    /// type of the callee's parameter: the entry retag then reads the same bytes and gives the
+    /// same permission as the reborrow. A call can pass another type: `FnMut::call_mut` of an `Fn`
+    /// closure resolves to the closure's body, which takes `&F` where the caller passes `&mut F`,
+    /// so that the entry retag reads no `UnsafeCell` byte and is Frozen where the reborrow is
+    /// Reserved, and the reborrow's own checks would be lost. A call whose `move` arguments or destination
+    /// are not locals outside memory may pass places in place, whose protection writes them
+    /// before the callee starts (`in_place_protections`), so it is left out.
+    ///
+    /// Only for the watched-tag monitor, which drops no tag: the tag-table monitor drops the
+    /// callee's entry tag with the reborrow's after the call (`aliasing_drop_tag` drops every tag
+    /// from the given one up), so without the reborrow's tag it would keep every call's entry tag
+    /// and run out of tags. And not with footprint contracts: their machinery has no entry retags
+    /// (`FpContext::transparent`), and their proofs and stubs describe the retags a call makes.
+    ///
+    /// Returns the references, each with the place it is created through, and the locals of
+    /// those places.
+    fn pass_through_reborrows(
+        &self,
+        body: &MutableBody,
+    ) -> (HashMap<Local, Place>, HashSet<Local>) {
+        if !self.pass.watched || self.fp.enabled {
+            return (HashMap::new(), HashSet::new());
+        }
+        let dropped: HashSet<Local> = body
+            .blocks()
+            .iter()
+            .filter_map(|block| match &block.terminator.kind {
+                TerminatorKind::Drop { place, .. } => Some(place.local),
+                _ => None,
+            })
+            .collect();
+        let outside_memory = |local: Local| {
+            !self.address_taken.contains(&local)
+                && !self.in_memory.contains(&local)
+                && !dropped.contains(&local)
+        };
+        let plain = |place: &Place| place.projection.is_empty() && outside_memory(place.local);
+        let mut pass_through = HashMap::new();
+        let mut parents = HashSet::new();
+        for block in body.blocks() {
+            let TerminatorKind::Call { func, args, destination, .. } = &block.terminator.kind
+            else {
+                continue;
+            };
+            let Some(instance) = direct_callee(body, func) else { continue };
+            if !matches!(instance.kind, InstanceKind::Item)
+                || instance.is_foreign_item()
+                || !instance.has_body()
+                || !is_instrumented(instance)
+                || is_panic_only(instance)
+                || fmt_derive_helper_model(&self.tcx, instance.def.def_id()).is_some()
+                || !plain(destination)
+                || args.iter().any(|arg| matches!(arg, Operand::Move(place) if !plain(place)))
+            {
+                continue;
+            }
+            let layout = arg_layout(self.tcx, instance);
+            // The types of the callee's parameters, as its body declares them: the first one is
+            // also the environment of a closure body, whose callers pass the other arguments as a
+            // tuple.
+            let mut params: Option<Vec<Ty>> = None;
+            let mut slot = 0;
+            let mut candidates = vec![];
+            for (index, arg) in args.iter().enumerate() {
+                let ty = arg.ty(body.locals()).unwrap();
+                if let Operand::Move(place) = arg
+                    && place.projection.is_empty()
+                    && self.dead_after_call.contains(&place.local)
+                    && (layout == ArgLayout::Locals || index == 0)
+                    && slot < MAX_ARG_TAGS
+                    && self.retag_kind(ty, &[]).is_some()
+                    && params
+                        .get_or_insert_with(|| {
+                            instance.body().map_or(vec![], |callee| {
+                                callee.arg_locals().iter().map(|decl| decl.ty).collect()
+                            })
+                        })
+                        .get(index)
+                        == Some(&ty)
+                {
+                    candidates.push(place.local);
+                }
+                slot += self.flat_paths(ty).len();
+            }
+            for local in candidates {
+                let Some((position, parent)) =
+                    block.statements.iter().enumerate().find_map(|(position, stmt)| {
+                        match &stmt.kind {
+                            StatementKind::Assign(lhs, Rvalue::Ref(_, kind, place))
+                                if lhs.local == local
+                                    && lhs.projection.is_empty()
+                                    && self.ref_creates_tag(body, kind, place) =>
+                            {
+                                Some((position, place.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
+                else {
+                    continue;
+                };
+                // Between the reborrow and the call: moves, copies and constants between locals
+                // outside memory, with no retag, and statements with no effect. None accesses
+                // memory, creates a tag or exposes one; anything else, a cast or a reference
+                // in particular, ends the window.
+                let only_moves =
+                    block.statements[position + 1..].iter().all(|stmt| match &stmt.kind {
+                        StatementKind::Assign(
+                            lhs,
+                            Rvalue::Use(operand, rustc_public::mir::WithRetag::No),
+                        ) => {
+                            plain(lhs)
+                                && match operand {
+                                    Operand::Copy(place) | Operand::Move(place) => plain(place),
+                                    Operand::Constant(_) => true,
+                                    Operand::RuntimeChecks(_) => false,
+                                }
+                        }
+                        StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
+                            outside_memory(*local)
+                        }
+                        StatementKind::PlaceMention(place) => plain(place),
+                        StatementKind::Nop
+                        | StatementKind::FakeRead(..)
+                        | StatementKind::AscribeUserType { .. }
+                        | StatementKind::Coverage(_)
+                        | StatementKind::ConstEvalCounter => true,
+                        _ => false,
+                    });
+                if only_moves {
+                    parents.insert(parent.local);
+                    pass_through.insert(local, parent);
+                }
+            }
+        }
+        (pass_through, parents)
+    }
+
     /// The retag of the pointer at `ptr` of kind `kind` and tag `parent`, without the new tag,
     /// when the parent's tag is held by nothing but the value retagged: a child without protector
     /// of a tag nothing else reaches allows and forbids the same accesses as its parent, since
@@ -6171,6 +6366,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         let ty = place.ty(body.locals()).unwrap();
                         if self.ref_copies_parent_tag(borrow_kind, ty) {
                             // No new tag. `run` keeps the parent's tag alive for this copy.
+                            new_tag = Some(parent);
+                        } else if lhs.projection.is_empty()
+                            && self.pass_through.contains_key(&lhs.local)
+                        {
+                            // The callee's entry retag reads the same bytes through the same
+                            // parent and creates the reference's tag (`pass_through_reborrows`).
                             new_tag = Some(parent);
                         } else {
                             actions.extend(self.reborrow(
@@ -10186,6 +10387,12 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// give the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
 /// `aliasing_loop_latch` checks the result where each iteration ends.
 ///
+/// A reference made only to be passed to a call has the tag of the pointer it is made through,
+/// with no reborrow of its own (`through`, by tag local, see `pass_through_reborrows`): its uses
+/// are those of a reborrow of the place it is made through. A reference to a local (such as the
+/// closure that the body of a loop becomes when its invariant uses `prev` or `on_entry`, which
+/// each iteration calls) then names the local's object, not the root tag of every allocation.
+///
 /// The tag of a pointer that the loop carries (`carried`, with footprints) is also a root
 /// with the value the head gives it: a use in an iteration may see that value, or one the
 /// iteration defined (the other pointers the loop assigns have the unknown tag at the head). With
@@ -10218,6 +10425,7 @@ fn loop_roots<'w>(
     carried: &HashSet<Local>,
     loads_kept: Option<&HashSet<Local>>,
     root_ptrs: &HashMap<Local, Place>,
+    through: &HashMap<Local, Place>,
     mutated: &HashSet<Local>,
 ) -> (Action, Action) {
     enum Def {
@@ -10274,8 +10482,14 @@ fn loop_roots<'w>(
                     let is_write = callees.all || callees.writes;
                     uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write, false)));
                 }
+                // A reference passed through to a call has the tag of the pointer it is created
+                // through (`through`, see `pass_through_reborrows`): its uses are those of a
+                // reborrow of that place. Without the place, the root tag of a local the
+                // reference points into would be a root that names no object.
                 Action::SetTag { tag_local, value } => {
-                    defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), None));
+                    defs.entry(*tag_local)
+                        .or_default()
+                        .push(Def::Tag(value.clone(), through.get(tag_local).cloned()));
                 }
                 Action::SetTags { assignments } => {
                     for (tag_local, value) in assignments {
