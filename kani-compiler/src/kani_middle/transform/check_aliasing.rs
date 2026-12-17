@@ -10656,10 +10656,10 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// memory (`Reach::writes`), and for the root tag, a callee that may write through a pointer it did
 /// not get from what the loop passes (`Reach::writes_unknown`), or, for both, a write through a
 /// pointer a call returned. Reborrows and the other accesses only read. In a loop that runs code
-/// (`Reach::runs`), each pointer the loop stores in memory is a write use too: that code may load
-/// the pointer and write through it. The write roots also give the tags that a write of the loop
-/// may be local to (see `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where
-/// each iteration ends.
+/// which may write through a pointer it loads, each pointer the loop stores in memory is a write
+/// use too: that code may load the pointer and write through it. The write roots also give the tags
+/// that a write of the loop may be local to (see `aliasing_loop_root_tag`). `aliasing_loop_latch`
+/// checks the result where each iteration ends.
 ///
 /// A reference made only to be passed to a call has the tag of the pointer it is made through,
 /// with no reborrow of its own (`through`, by tag local, see `pass_through_reborrows`): its uses
@@ -10812,16 +10812,18 @@ fn loop_roots<'w>(
         .into_iter()
         .map(|(tag, place, is_write, exact)| (tag, place, is_write, false, exact))
         .collect();
-    // In a loop that runs code (`Reach::runs`), a pointer that the loop stores in memory may be
-    // loaded and written through by that code in ways its scan does not list: by a drop's glue,
-    // or through a copy that moves the pointer's tag (`mem::swap`, `ptr::copy_nonoverlapping`
-    // of one element). The head forgets the tags stored in the objects the loop may write
-    // (`Action::ForgetObjects`, or every stored tag), so such code reaches the tracked byte
-    // through a pointer stored in one of them only if the pointer was stored in the iteration:
-    // by the loop, whose store is then a write use, or by a callee, from what it is passed,
-    // names, loads or allocates. A pointer stored before the loop in another object keeps its
-    // tag, and the check where each iteration ends covers what the roots miss through it.
-    if callees.runs {
+    // In a loop that runs code which may write through a pointer it loads (`Reach::writes_unknown`:
+    // a drop's glue, say, or code the scan cannot read), a pointer that the loop stores in memory
+    // may be loaded and written through by that code, after a copy that moves the pointer's tag
+    // (`mem::swap`, `ptr::copy_nonoverlapping` of one element) or not. The head forgets the tags
+    // stored in the objects the loop may write (`Action::ForgetObjects`, or every stored tag), so
+    // such code reaches the tracked byte through a pointer stored in one of them only if the
+    // pointer was stored in the iteration: by the loop, whose store is then a write use, or by a
+    // callee, from what it is passed, names, loads or allocates. A pointer stored before the loop
+    // in another object keeps its tag, and the check where each iteration ends covers what the
+    // roots miss through it. Code that only reads through what it loads needs no write use: the
+    // root tag stands for its reads (below).
+    if callees.all || callees.writes_unknown {
         work.extend(stores.into_iter().map(|tag| (tag, None, true, true, false)));
     }
     while let Some((tag, place, is_write, stored, exact)) = work.pop() {
