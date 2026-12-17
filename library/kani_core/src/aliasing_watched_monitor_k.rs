@@ -1606,7 +1606,14 @@ macro_rules! kani_aliasing_watched_monitor_k {
             let k = e.expose_slots;
             // An iteration that loses a protected reference fails the latch.
             (e.lost | !s.lost)
-                & watched_slot_loop_latch(&s.w, &e.w, common & 1 != 0, writers & 1 != 0, may_activate & 1 != 0, inits & 1 != 0)
+                & watched_slot_loop_latch(
+                    &s.w,
+                    &e.w,
+                    common & 1 != 0,
+                    writers & 1 != 0,
+                    may_activate & 1 != 0,
+                    inits & 1 != 0,
+                )
                 & watched_slot_loop_latch(
                     &s.t,
                     &e.t,

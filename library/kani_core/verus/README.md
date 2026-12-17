@@ -112,8 +112,10 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   condition), the state where an iteration ends has a head state that passes the head's check
   and stands for it. The roots give four masks: `common`, `writers`, `may_activate`, and
   `inits`, the slots an access of the loop at the tracked byte may be local to (the ancestors of
-  the roots that reach it). A protected slot outside `inits` keeps the head's initialization,
-  and the latch check fails if an iteration initialized it.
+  the roots that reach it; for a loop inside another one with a contract, Kani keeps only those
+  of the outer loop's `inits` too). The theorem holds for any masks: a protected slot outside
+  `inits` keeps the head's initialization, and the latch check fails if an iteration
+  initialized it.
 - `watched_kloopr.rs`: `theorem_kloop_cover` (theorem 21 along runs): in any run, at every end
   of an iteration whose latch check passes, on a prefix the tree accepts, the head covers the
   state; the slots filled at entry move forward by the code's steps alone (`lemma_kfw_run`).

@@ -340,9 +340,21 @@ macro_rules! kani_aliasing {
         /// Returns the roots, the writers' ancestors, the tags writes may be local to and the
         /// tags accesses may be local to that it used, which `aliasing_loop_latch` checks where
         /// the iteration ends.
+        /// `outer_inits` is the `inits` of the innermost loop with a contract around this one in
+        /// the same function (every tag if none), and bounds this loop's: any mask is sound, as
+        /// the latch checks the one the head used, and only the protected tags that were not
+        /// initialized where this loop started depend on it, which were protected and not
+        /// initialized where the outer loop started too (both in the frame of this function).
+        /// Without the bound, the head would let such a tag outside the outer loop's mask become
+        /// initialized (an inner root that covers the whole object, such as a raw pointer the
+        /// loop offsets), and the outer loop's latch would fail although no access initialized
+        /// it; with it, this loop's latch checks the accesses that would.
         #[kanitool::fn_marker = "AliasingLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_head")]
-        fn aliasing_loop_head(snapshot: *const MonitorState) -> (u64, u64, u64, u64) {
+        fn aliasing_loop_head(
+            snapshot: *const MonitorState,
+            outer_inits: u64,
+        ) -> (u64, u64, u64, u64) {
             if calls!(spec) != 0 {
                 return (0, 0, 0, 0);
             }
@@ -354,7 +366,7 @@ macro_rules! kani_aliasing {
             // (`lemma_loop_head_sound_reserved`).
             let writers = calls!(loop_writers);
             let actives = calls!(loop_actives);
-            let inits = calls!(loop_inits);
+            let inits = calls!(loop_inits) & outer_inits;
             // Only the protected tags of `inits` may become initialized
             // (`lemma_loop_head_sound_inits`).
             let v = LoopHavoc {
@@ -383,8 +395,8 @@ macro_rules! kani_aliasing {
         /// in `snapshot`, the state where the loop started, the tags of `writers` that were
         /// valid there still are, the tags outside `actives` that were Reserved there are
         /// Reserved or Disabled, and the protected tags outside `inits` that were not
-        /// initialized there are not (`monitor_loop_init`). The head's state is complete only for such iterations
-        /// (`monitor_loop_latch`, `lemma_loop_latch`, `monitor_loop_valid`,
+        /// initialized there are not (`monitor_loop_init`). The head's state is complete only for
+        /// such iterations (`monitor_loop_latch`, `lemma_loop_latch`, `monitor_loop_valid`,
         /// `monitor_loop_reserved` and `lemma_loop_head_sound_reserved` in
         /// `verus/aliasing_monitor.rs`): the compiler's account of what the loop accesses and
         /// writes, directly or through the functions it calls, decides the roots, the writers and

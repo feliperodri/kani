@@ -1989,8 +1989,9 @@ enum Action {
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
     /// reach from `snapshot` (see `aliasing_loop_head`). The roots, the writers' ancestors, the
     /// tags writes may be local to and the tags accesses at the tracked byte may be local to that
-    /// it used go to `common`, a 4-tuple.
-    LoopHead { snapshot: Local, common: Local },
+    /// it used go to `common`, a 4-tuple. `outer` is the `common` of the innermost loop with a
+    /// contract around this one in the body, whose last mask bounds this loop's.
+    LoopHead { snapshot: Local, common: Local, outer: Option<Local> },
     /// An iteration of a loop with a contract ends: check that the roots in `common` kept their
     /// permissions in `snapshot`, that the writers' ancestors valid there still are, that the
     /// tags no write is local to that were Reserved there are Reserved or Disabled, and that the
@@ -2969,6 +2970,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // The binding of each loop's `#[kani::loop_modifies]` clause, if it has one.
         let loop_heads: Vec<usize> = loops.iter().map(|(head, ..)| *head).collect();
         let clauses = self.loop_modifies_clauses(body, &loop_heads);
+        // The innermost loop with a contract around each one, if any: its head's mask of the tags
+        // accesses may be local to bounds the inner head's (see `aliasing_loop_head`). Natural
+        // loops with different heads are disjoint or nested, so the innermost one around a head
+        // is the smallest whose blocks contain it.
+        let outer_loops: HashMap<usize, Local> = loops
+            .iter()
+            .filter_map(|(head, ..)| {
+                loops
+                    .iter()
+                    .filter(|(other, _, _, _, _, in_other, ..)| {
+                        other != head && in_other.contains(head)
+                    })
+                    .min_by_key(|(_, _, _, _, _, in_other, ..)| in_other.len())
+                    .map(|(_, _, _, outer, ..)| (*head, *outer))
+            })
+            .collect();
         // The roots of each loop are known once the instrumentation of all its blocks is.
         let mut next_latches = vec![];
         let mut entry_roots: HashMap<Local, (Action, Local)> = HashMap::new();
@@ -3165,7 +3182,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Some(masks) => actions.push(Action::FpLoopSetMasks { common: masks }),
                 None => actions.push(roots),
             }
-            actions.push(Action::LoopHead { snapshot, common });
+            actions.push(Action::LoopHead {
+                snapshot,
+                common,
+                outer: outer_loops.get(&head).copied(),
+            });
             if let Some(carried) = carried {
                 actions.push(Action::FpLoop { at: FpLoopAt::HeadAfter, snapshot, carried });
             }
@@ -7556,18 +7577,30 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
             }
-            Action::LoopHead { snapshot, common } => {
+            Action::LoopHead { snapshot, common, outer } => {
                 let model = self.model(KaniModel::AliasingLoopHead, vec![]);
                 let ptr = body.insert_assignment(
                     Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
                     source,
                     position,
                 );
+                // The outer loop's mask of the tags accesses may be local to, or every tag.
+                let outer_inits = match outer {
+                    Some(outer) => Operand::Copy(Place {
+                        local: outer,
+                        projection: vec![ProjectionElem::Field(3, Ty::unsigned_ty(UintTy::U64))],
+                    }),
+                    None => Operand::Constant(ConstOperand {
+                        span,
+                        user_ty: None,
+                        const_: MirConst::try_from_uint(u64::MAX as u128, UintTy::U64).unwrap(),
+                    }),
+                };
                 body.insert_call(
                     &model,
                     source,
                     position,
-                    vec![Operand::Move(Place::from(ptr))],
+                    vec![Operand::Move(Place::from(ptr)), outer_inits],
                     Place::from(common),
                 );
             }
