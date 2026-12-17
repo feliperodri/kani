@@ -417,7 +417,8 @@ enum FpLoopAt {
     Entry,
     /// Where an iteration ends: the clauses and relations are checked.
     Latch,
-    /// At the head, after `ForgetAll` and before the roots: the carried tags are havocked.
+    /// At the head, after the head forgets stored tags and before the roots: the carried tags are
+    /// havocked.
     Head,
     /// At the head, after `LoopHead`: the `W` an earlier iteration filled, then the clauses and
     /// relations assumed.
