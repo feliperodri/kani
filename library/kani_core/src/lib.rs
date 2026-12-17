@@ -579,9 +579,9 @@ macro_rules! kani_intrinsics {
         #[inline(never)]
         #[doc(hidden)]
         pub fn any_modifies<T>() -> T {
-            // This function should not be reacheable.
-            // Users must include `#[kani::recursion]` in any function contracts for recursive functions;
-            // otherwise, this might not be properly instantiate. We mark this as unreachable to make
+            // This function should not be reachable: Kani replaces every call to it in the
+            // contract replacements that a harness may run (a verified stub, or the recursive
+            // calls of the function under verification). We mark this as unreachable to make
             // sure Kani doesn't report any false positives.
             unreachable!()
         }
@@ -873,10 +873,9 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[doc(hidden)]
             pub unsafe fn write_any<T: ?Sized>(_pointer: *mut T) {
-                // This function should not be reacheable.
-                // Users must include `#[kani::recursion]` in any function contracts for recursive functions;
-                // otherwise, this might not be properly instantiate. We mark this as unreachable to make
-                // sure Kani doesn't report any false positives.
+                // This function should not be reachable: Kani replaces every call to it in the
+                // contract replacements that a harness may run. We mark this as unreachable to
+                // make sure Kani doesn't report any false positives.
                 super::kani_intrinsic()
             }
 
@@ -1128,10 +1127,11 @@ macro_rules! kani_intrinsics {
             /// Keep the original body.
             pub const ORIGINAL: Mode = 0;
 
-            /// Run the check with recursion support.
+            /// Run the check with recursion support. No longer selected: the re-entries of the
+            /// function under contract verification are dispatched by [contract_check_mode].
             pub const RECURSION_CHECK: Mode = 1;
 
-            /// Run the simple check with no recursion support.
+            /// Run the check of the function under contract verification.
             pub const SIMPLE_CHECK: Mode = 2;
 
             /// Stub the body with its contract.
@@ -1139,6 +1139,80 @@ macro_rules! kani_intrinsics {
 
             /// Insert the contract into the body of the function as assertion(s).
             pub const ASSERT: Mode = 4;
+
+            /// Fail verification: the function under contract verification re-entered itself,
+            /// but Kani did not detect this recursion at compile time, so it cannot use the
+            /// contract for the recursive call. Only used as the `reentry` mode of
+            /// [contract_check_mode]; the compiler checks for this value after the call.
+            pub const UNDETECTED_RECURSION: Mode = 5;
+
+            /// Identifies the instance of the function under contract verification whose
+            /// check is in progress, or `0` if none is. Set by [contract_check_mode] when the
+            /// harness calls the function, and cleared by [end_contract_check] when the check
+            /// returns. A call made while the check is in progress is a re-entry if it is a
+            /// call to the same instance, and any other call otherwise.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefix, so it is not havocked by `--nondet-static`) and
+            /// reset at harness entry by [reset_contract_clause_depth].
+            #[unsafe(export_name = "__CPROVER_kani_contract_checked_instance")]
+            static mut CONTRACT_CHECKED_INSTANCE: usize = 0;
+
+            /// The mode of a call to an instance of the function under contract verification.
+            ///
+            /// Kani replaces the mode selection of every instance of that function with a call
+            /// to this function, where `instance` is a nonzero identifier of the instance. The
+            /// first call checks the contract (`SIMPLE_CHECK`) and records the instance. While
+            /// the check is in progress, a call to the same instance is a re-entry and uses
+            /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or
+            /// `UNDETECTED_RECURSION` if Kani did not detect the recursion at compile time), and
+            /// a call to another instance uses `nested`. Calls made while evaluating a contract clause
+            /// use the original body.
+            ///
+            /// See [enter_contract_clause] regarding the symbol name.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ContractCheckModeModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_contract_check_mode")]
+            pub fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
+                unsafe {
+                    if CONTRACT_CLAUSE_DEPTH > 0 {
+                        ORIGINAL
+                    } else if CONTRACT_CHECKED_INSTANCE == 0 {
+                        CONTRACT_CHECKED_INSTANCE = instance;
+                        SIMPLE_CHECK
+                    } else if CONTRACT_CHECKED_INSTANCE == instance {
+                        reentry
+                    } else {
+                        nested
+                    }
+                }
+            }
+
+            /// Mark the end of the contract check started by [contract_check_mode].
+            ///
+            /// See [enter_contract_clause] regarding the symbol name.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "EndContractCheckModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_end_contract_check")]
+            pub fn end_contract_check() {
+                unsafe {
+                    CONTRACT_CHECKED_INSTANCE = 0;
+                }
+            }
+
+            /// Run the check closure of the function under contract verification, then mark
+            /// the end of the check. Kani uses this body for `kani_register_contract` when it
+            /// registers that closure.
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[kanitool::fn_marker = "RunContractCheckModel"]
+            fn run_contract_check_fn<T, F: FnOnce() -> T>(func: F) -> T {
+                let result = func();
+                end_contract_check();
+                result
+            }
 
             /// Tracks whether execution is currently evaluating a contract
             /// clause (requires / ensures / modifies expression). Nesting is
@@ -1166,6 +1240,7 @@ macro_rules! kani_intrinsics {
             pub fn reset_contract_clause_depth() {
                 unsafe {
                     CONTRACT_CLAUSE_DEPTH = 0;
+                    CONTRACT_CHECKED_INSTANCE = 0;
                     PANICS_ONLY_IF_SET = false;
                     PANICS_ONLY_IF = false;
                     PANICS_IF = false;

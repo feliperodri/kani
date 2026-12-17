@@ -6,26 +6,24 @@
 
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
-use syn::{Expr, ImplItemFn, Stmt};
+use syn::ImplItemFn;
 
-use super::{ContractConditionsHandler, INTERNAL_RESULT_IDENT, helpers::*};
+use super::{ContractConditionsHandler, helpers::*};
 use crate::sysroot::clause_exits::clause_marker_fns;
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Generate initial contract.
     ///
-    /// 1. Generating the body for the recursion closure used by contracts.
-    ///    - The recursion closure body will contain the check and replace closure.
+    /// Generate the function body that dispatches to the check, replace and assert closures, or
+    /// to the original body, according to the contract mode that Kani picks.
     pub fn handle_untouched(&mut self) {
         let replace_name = &self.replace_name;
         let modifies_name = &self.modify_name;
-        let recursion_name = &self.recursion_name;
         let check_name = &self.check_name;
         let assert_name = &self.assert_name;
 
         let replace_closure = self.replace_closure();
         let check_closure = self.check_closure();
-        let recursion_closure = self.new_recursion_closure(&replace_closure, &check_closure);
         let assert_closure = self.assert_closure();
 
         let span = Span::call_site();
@@ -33,7 +31,6 @@ impl<'a> ContractConditionsHandler<'a> {
         let clause_markers = clause_marker_fns();
         let replace_ident = Ident::new(&self.replace_name, span);
         let check_ident = Ident::new(&self.check_name, span);
-        let recursion_ident = Ident::new(&self.recursion_name, span);
         let assert_ident = Ident::new(&self.assert_name, span);
 
         // The order of `attrs` and `kanitool::{checked_with,
@@ -46,7 +43,6 @@ impl<'a> ContractConditionsHandler<'a> {
         self.output.extend(quote!(
             #(#attrs)*
             #footprint_marker
-            #[kanitool::recursion_check = #recursion_name]
             #[kanitool::checked_with = #check_name]
             #[kanitool::replaced_with = #replace_name]
             #[kanitool::asserted_with = #assert_name]
@@ -90,10 +86,6 @@ impl<'a> ContractConditionsHandler<'a> {
                 }
                 let kani_contract_mode = kani_contract_mode();
                 match kani_contract_mode {
-                    kani::internal::RECURSION_CHECK => {
-                        #recursion_closure;
-                        kani_register_contract(#recursion_ident)
-                    }
                     kani::internal::REPLACE => {
                         #replace_closure;
                         kani_register_contract(#replace_ident)
@@ -122,9 +114,6 @@ impl<'a> ContractConditionsHandler<'a> {
             annotated_fn.attrs.push(syn::parse_quote!(#marker));
         }
         let ImplItemFn { block, .. } = &mut annotated_fn;
-        let recursion_closure = expect_closure_in_match(&mut block.stmts, "recursion_check");
-        self.expand_recursion(recursion_closure);
-
         let replace_closure = expect_closure_in_match(&mut block.stmts, "replace");
         self.expand_replace(replace_closure);
 
@@ -144,74 +133,5 @@ impl<'a> ContractConditionsHandler<'a> {
             let text = self.attr_copy.to_string();
             quote!(#[kanitool::footprint = #text])
         })
-    }
-
-    /// Generate the tokens for the recursion closure.
-    fn new_recursion_closure(
-        &self,
-        replace_closure: &TokenStream,
-        check_closure: &TokenStream,
-    ) -> TokenStream {
-        let ImplItemFn { sig, .. } = self.annotated_fn;
-        let output = &sig.output;
-        let span = Span::call_site();
-        let result = Ident::new(INTERNAL_RESULT_IDENT, span);
-        let replace_ident = Ident::new(&self.replace_name, span);
-        let check_ident = Ident::new(&self.check_name, span);
-        let recursion_ident = Ident::new(&self.recursion_name, span);
-        // The check and replace closures below contain the function's body and its contract
-        // clauses. The tracker is declared in a block of its own, so that this code cannot name
-        // it: a user item of the same name (a `static mut REENTRY` of the crate, say) stays the
-        // user's, instead of being shadowed by the tracker inside the closures. The dispatch
-        // reaches the tracker through a pointer bound with definition-site hygiene: user code
-        // cannot name the binding, and no user item can collide with it either (with call-site or
-        // mixed-site hygiene, a user static of that name makes the `let` fail to compile, and a
-        // user constant makes it a constant pattern, for every function with a contract, since
-        // this closure is always generated).
-        let tracker = Ident::new("kani_recursion_tracker", proc_macro::Span::def_site().into());
-
-        quote!(
-            #[kanitool::is_contract_generated(recursion_check)]
-            #[allow(dead_code, unused_variables, unused_mut)]
-            let mut #recursion_ident = kani_force_fn_once(|| #output
-            {
-                let #tracker = {
-                    #[kanitool::recursion_tracker]
-                    static mut REENTRY: bool = false;
-                    &raw mut REENTRY
-                };
-                if unsafe { *#tracker } {
-                    #replace_closure
-                    #replace_ident()
-                } else {
-                    unsafe { *#tracker = true };
-                    #check_closure
-                    let #result = #check_ident();
-                    unsafe { *#tracker = false };
-                    #result
-                }
-            });
-        )
-    }
-
-    /// Expand an existing recursion closure with the new condition.
-    fn expand_recursion(&self, closure: &mut Stmt) {
-        // TODO: Need to enter if / else. Make this traverse body and return list statements :(
-        let body = closure_body(closure);
-        let stmts = &mut body.block.stmts;
-        let if_reentry = stmts
-            .iter_mut()
-            .find_map(|stmt| {
-                if let Stmt::Expr(Expr::If(if_expr), ..) = stmt { Some(if_expr) } else { None }
-            })
-            .unwrap();
-
-        let replace_closure = expect_closure(&mut if_reentry.then_branch.stmts, "replace");
-        self.expand_replace(replace_closure);
-
-        let else_branch = if_reentry.else_branch.as_mut().unwrap();
-        let Expr::Block(else_block) = else_branch.1.as_mut() else { unreachable!() };
-        let check_closure = expect_closure(&mut else_block.block.stmts, "check");
-        self.expand_check(check_closure);
     }
 }

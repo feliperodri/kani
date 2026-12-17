@@ -7,10 +7,9 @@
 // downstream crates to enable these features as well.
 // So we have to enable this on the commandline (see kani-rustc) with:
 //   RUSTFLAGS="-Zcrate-attr=feature(register_tool) -Zcrate-attr=register_tool(kanitool)"
-// Only the `sysroot` module uses these (`proc_macro_def_site` gives the contracts' recursion
-// tracker a binding that no user item can collide with), and it is `#[cfg(kani_sysroot)]`, so
-// declaring them unconditionally makes the ordinary build trip `unused_features`.
-#![cfg_attr(kani_sysroot, feature(proc_macro_diagnostic, proc_macro_def_site))]
+// Only the `sysroot` module uses these, and it is `#[cfg(kani_sysroot)]`, so declaring them
+// unconditionally makes the ordinary build trip `unused_features`.
+#![cfg_attr(kani_sysroot, feature(proc_macro_diagnostic))]
 mod derive;
 mod derive_bounded;
 
@@ -53,11 +52,11 @@ pub fn should_panic(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::should_panic(attr, item)
 }
 
-/// Specifies that a function contains recursion for contract instrumentation.**
+/// Deprecated: specifies that a function with a contract is recursive.**
 ///
-/// This attribute is only used for function-contract instrumentation. Kani uses
-/// this annotation to identify recursive functions and properly instantiate
-/// `kani::any_modifies` to check such functions using induction.
+/// This attribute has no effect, and Kani warns when it is used. Kani detects recursion
+/// when it checks a contract, and verifies the contract of a recursive function by
+/// induction: the check of the body assumes that recursive calls satisfy the contract.
 #[proc_macro_attribute]
 pub fn recursion(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::recursion(attr, item)

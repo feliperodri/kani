@@ -414,6 +414,8 @@ pub enum KaniModel {
     CheckUpperExpFmt,
     #[strum(serialize = "CheckUpperHexFmtModel")]
     CheckUpperHexFmt,
+    #[strum(serialize = "ContractCheckModeModel")]
+    ContractCheckMode,
     #[strum(serialize = "CopyInitStateModel")]
     CopyInitState,
     #[strum(serialize = "CopyInitStateSingleModel")]
@@ -426,6 +428,8 @@ pub enum KaniModel {
     InitializeMemoryInitializationState,
     #[strum(serialize = "InitializeUntypedWriteStateModel")]
     InitializeUntypedWriteState,
+    #[strum(serialize = "EndContractCheckModel")]
+    EndContractCheck,
     #[strum(serialize = "EnterContractClauseModel")]
     EnterContractClause,
     #[strum(serialize = "EnterContractClauseGuardModel")]
@@ -460,6 +464,8 @@ pub enum KaniModel {
     RestorePanicPermission,
     #[strum(serialize = "RunContractModel")]
     RunContract,
+    #[strum(serialize = "RunContractCheckModel")]
+    RunContractCheck,
     #[strum(serialize = "RunLoopContractModel")]
     RunLoopContract,
     #[strum(serialize = "SetPtrInitializedModel")]

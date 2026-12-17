@@ -1236,6 +1236,12 @@ impl AliasingPass {
             } else {
                 0
             };
+            // The replacement of the function whose footprint the unit proves replaces its
+            // re-entries (`kani::internal::contract_check_mode`): it is the stub of an inner call.
+            let recursion = recursion
+                || footprints
+                    .target
+                    .is_some_and(|target| owner == rustc_internal::internal(tcx, target.def_id()));
             fp.stub = Some(FpStub {
                 recursion,
                 window,
@@ -11722,7 +11728,6 @@ fn contract_closure_named(
         vec![
             contract.replaced_with,
             contract.checked_with,
-            contract.recursion_check,
             contract.modifies_wrapper,
             contract.asserted_with,
         ]
