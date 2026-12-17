@@ -1,0 +1,5 @@
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+Verification failed for - caller
+Verification failed for - caller_direct
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

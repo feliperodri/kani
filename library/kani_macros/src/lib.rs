@@ -490,6 +490,29 @@ pub fn modifies(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::modifies(attr, item)
 }
 
+/// The accesses a function makes through its pointer arguments, in order, for the aliasing
+/// checks (`-Z aliasing-checks -Z aliasing-footprints`): `rd(src)` and `wr(src)` through an
+/// argument or a pointer field of one, over its whole pointee, elements `src[lo..hi]` of it, or
+/// bytes `src.bytes[lo..hi]`, and `if cond { .. } else { .. }`.
+///
+/// A [`proof_for_contract`][macro@proof_for_contract] harness checks the body against the
+/// footprint for every borrow state of the caller; [`stub_verified`][macro@stub_verified]
+/// replays the footprint's accesses against the caller's state.
+#[proc_macro_attribute]
+pub fn footprint(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attr_impl::footprint(attr, item)
+}
+
+/// The generated pointer harness of a footprint proof (`#[kani::pointer_harness(N)]` on a
+/// [`proof_for_contract`][macro@proof_for_contract] harness): each raw pointer and reference
+/// argument of the call to the function is either the harness's own or a pointer into one buffer
+/// of `N` bytes with arbitrary contents, so that the proof covers every relative placement of
+/// those arguments within `N` bytes.
+#[proc_macro_attribute]
+pub fn pointer_harness(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attr_impl::pointer_harness(attr, item)
+}
+
 /// Add a loop invariant to this loop.
 ///
 /// The contents of the attribute is a condition that should be satisfied at the
@@ -517,12 +540,25 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
 mod sysroot {
     use proc_macro2_diagnostics::{Diagnostic, Level};
 
+    mod clause_exits;
     mod contracts;
     mod loop_contracts;
 
     pub use contracts::{
-        ensures, modifies, panics_if, panics_only_if, proof_for_contract, requires, stub_verified,
+        ensures, footprint, modifies, panics_if, panics_only_if, proof_for_contract, requires,
+        stub_verified,
     };
+
+    /// `#[kani::pointer_harness(N)]` becomes `#[kanitool::pointer_harness = "N"]`.
+    pub fn pointer_harness(attr: TokenStream, item: TokenStream) -> TokenStream {
+        let args = proc_macro2::TokenStream::from(attr).to_string();
+        let fn_item = parse_macro_input!(item as ItemFn);
+        quote!(
+            #[kanitool::pointer_harness = #args]
+            #fn_item
+        )
+        .into()
+    }
     pub use loop_contracts::{loop_decreases, loop_invariant, loop_modifies};
 
     use super::*;
@@ -745,6 +781,8 @@ mod regular {
     no_op!(panics_if);
     no_op!(ensures);
     no_op!(modifies);
+    no_op!(footprint);
+    no_op!(pointer_harness);
     no_op!(proof_for_contract);
     no_op!(stub_verified);
     no_op!(use_stub_set);

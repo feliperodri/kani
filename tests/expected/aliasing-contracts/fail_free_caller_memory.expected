@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this deallocation in the proof of a footprint: it frees memory that existed when the function was called, which no `frees` item of the footprint names (footprints describe the deallocation of `Box` arguments only)
+VERIFICATION:- FAILED

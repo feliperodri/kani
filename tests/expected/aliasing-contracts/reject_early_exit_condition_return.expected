@@ -1,0 +1,1 @@
+`return` is not allowed in a `#[kani::footprint]` clause outside of a closure or an `async` block

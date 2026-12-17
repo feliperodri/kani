@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the footprint of a function with more pointers in its arguments than they pass tags for
+VERIFICATION:- FAILED

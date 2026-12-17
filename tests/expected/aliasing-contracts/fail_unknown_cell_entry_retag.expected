@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the call of the function whose footprint the harness proves: it passes a reference into this memory's allocation whose provenance they do not know
+VERIFICATION:- FAILED

@@ -151,8 +151,11 @@ pub fn build_ensures(data: &ExprClosure) -> (TokenStream2, Expr) {
 
     let remembers_stmts: TokenStream2 =
         remembers_exprs.iter().fold(quote!(), |collect, (ident, expr)| {
-            let bracketed =
-                crate::sysroot::contracts::helpers::bracket_clause_expr(quote!((#expr).clone()));
+            let bracketed = crate::sysroot::contracts::helpers::bracket_clause_expr(
+                crate::sysroot::contracts::helpers::in_own_closure(
+                    &syn::parse_quote!((#expr).clone()),
+                ),
+            );
             quote!(let #ident = #bracketed; #collect)
         });
 
@@ -195,26 +198,31 @@ struct OldVisitor<'a, T> {
     remembers_exprs: &'a mut HashMap<Ident, Expr>,
 }
 
+/// Whether `call` is a call of `old`, whose argument the postcondition evaluates before the call:
+/// a path of the single segment `old`, without a leading `::` or a `Self` type. `OldVisitor` moves
+/// exactly these calls out of the postcondition.
+pub fn is_old_call(call: &ExprCall) -> bool {
+    matches!(
+        call.func.as_ref(),
+        Expr::Path(ExprPath { qself: None, path: Path { leading_colon: None, segments }, .. })
+            if segments.len() == 1 && segments[0].ident == "old"
+    )
+}
+
 impl<T: OldTrigger> syn::visit_mut::VisitMut for OldVisitor<'_, T> {
     fn visit_expr_mut(&mut self, ex: &mut Expr) {
         let trigger = match &*ex {
-            Expr::Call(call @ ExprCall { func, attrs, args, .. }) => match func.as_ref() {
-                Expr::Path(ExprPath {
-                    attrs: func_attrs,
-                    qself: None,
-                    path: Path { leading_colon: None, segments },
-                }) if segments.len() == 1
-                    && segments.first().is_some_and(|sgm| sgm.ident == "old") =>
-                {
-                    let first_segment = segments.first().unwrap();
-                    assert_spanned_err!(first_segment.arguments.is_empty(), first_segment);
-                    assert_spanned_err!(attrs.is_empty(), call);
-                    assert_spanned_err!(func_attrs.is_empty(), func);
-                    assert_spanned_err!(args.len() == 1, call);
-                    true
-                }
-                _ => false,
-            },
+            Expr::Call(call @ ExprCall { func, attrs, args, .. }) if is_old_call(call) => {
+                let Expr::Path(ExprPath { attrs: func_attrs, path, .. }) = func.as_ref() else {
+                    unreachable!("a call of `old` is a call of a path")
+                };
+                let first_segment = path.segments.first().unwrap();
+                assert_spanned_err!(first_segment.arguments.is_empty(), first_segment);
+                assert_spanned_err!(attrs.is_empty(), call);
+                assert_spanned_err!(func_attrs.is_empty(), func);
+                assert_spanned_err!(args.len() == 1, call);
+                true
+            }
             _ => false,
         };
         if trigger {
@@ -247,8 +255,9 @@ impl OldTrigger for OldLifter {
         denier.visit_expr_mut(e);
         let mut hasher = DefaultHasher::new();
         e.hash(&mut hasher);
+        // Hygienic (`clause_ident`), as the other names the macros bind around user code.
         let ident =
-            Ident::new(&format!("remember_kani_internal_{:x}", hasher.finish()), Span::call_site());
+            super::helpers::clause_ident(&format!("remember_kani_internal_{:x}", hasher.finish()));
         // save the original expression to be lifted into the past remember environment
         remembers_exprs.insert(ident.clone(), (*e).clone());
         // change the expression to refer to the new remember variable

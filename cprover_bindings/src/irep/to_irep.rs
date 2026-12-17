@@ -658,6 +658,14 @@ impl goto_program::Symbol {
                 IrepId::CSpecAssigns,
                 Irep::just_sub(contract.assigns.iter().map(|req| req.to_irep(mm)).collect()),
             );
+            if !contract.frees.is_empty() {
+                typ = typ.with_named_sub(
+                    IrepId::CSpecFrees,
+                    Irep::just_sub(
+                        contract.frees.iter().map(|target| target.to_irep(mm)).collect(),
+                    ),
+                );
+            }
         }
         if self.is_static_const {
             // Add a `const` to the type.

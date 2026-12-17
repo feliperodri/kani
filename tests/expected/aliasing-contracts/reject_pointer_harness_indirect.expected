@@ -1,0 +1,1 @@
+a `#[kani::pointer_harness]` harness must call the function whose contract it proves directly

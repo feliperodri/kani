@@ -1,0 +1,1 @@
+a footprint cannot keep a pointer of a result that holds references (`returns`): the contract's stub cannot create references; return raw pointers instead

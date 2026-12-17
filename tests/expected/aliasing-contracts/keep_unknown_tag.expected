@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: a pointer it keeps (`returns`, `stores`) has, when the function returns, a tag they do not know or the tag of a pointer created from an integer
+VERIFICATION:- FAILED

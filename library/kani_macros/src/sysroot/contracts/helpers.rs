@@ -233,13 +233,58 @@ macro_rules! assert_spanned_err {
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     // The guard is dropped explicitly: otherwise it lives until the end of the statement that
     // contains this block, so that the clause would also cover what that statement does with the
-    // value (e.g. a reborrow of it), which is not part of the clause.
+    // value (e.g. a reborrow of it), which is not part of the clause. Both bindings are
+    // hygienic (`clause_ident`): the clause cannot name them, so it cannot forget the guard.
+    //
+    // The value passes through a call (`identity`), so that the clause's temporaries end with the
+    // `let`, before the guard's drop. As the initializer of a `let`, an extending expression (a
+    // borrow, a cast, a tuple: `&D as *const D as usize`) would make its temporary live to the end
+    // of the block, after the drop, where its own drop would run outside specification mode.
+    let guard = clause_ident("__kani_clause_guard");
+    let value = clause_ident("__kani_clause_value");
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
-        let __kani_clause_value = #expr;
-        ::core::mem::drop(__kani_clause_guard);
-        __kani_clause_value
+        let #guard = kani::internal::enter_contract_clause_guard();
+        let #value = ::core::convert::identity(#expr);
+        ::core::mem::drop(#guard);
+        #value
     })
+}
+
+/// Evaluate the expression of a clause in a closure of its own, called on the spot. The syntactic
+/// check of `clause_exits` rejects the control flow that would leave the code Kani generates for
+/// the clause; this also contains the control flow that the check cannot see, such as a macro
+/// whose expansion contains a `return`, which then only leaves this closure. The closure is at
+/// the location of the expression, and its value keeps the type of the expression, so that type
+/// errors are reported as before (e.g. a non-`bool` precondition). It resolves as the macro call,
+/// so that it captures variables as the other closures of the contract do, also in crates of
+/// older editions, where a closure captures whole variables. It goes through
+/// `kani_force_fn_once`, like the other closures of the contract, so that the compiler knows it
+/// as contract code and elides the pointer checks of its capture loads, which cannot fail.
+pub fn in_own_closure(expr: &syn::Expr) -> proc_macro2::TokenStream {
+    use syn::spanned::Spanned;
+    let span = expr.span().resolved_at(proc_macro2::Span::call_site());
+    quote::quote_spanned!(span=> kani_force_fn_once(|| (#expr))())
+}
+
+/// The clause in the value that `bracket_clause_expr` binds (`identity(clause)`), or `expr` itself
+/// if it is no such value.
+pub fn bracketed_clause(expr: &Expr) -> &Expr {
+    if let Expr::Call(call) = expr
+        && let Expr::Path(path) = call.func.as_ref()
+        && path.path.segments.last().is_some_and(|segment| segment.ident == "identity")
+        && call.args.len() == 1
+        && let Some(clause) = call.args.first()
+    {
+        return clause;
+    }
+    expr
+}
+
+/// A name that the contract macros bind around user code: with the mixed-site hygiene of
+/// `macro_rules!`, which the user code inside cannot name (a precondition that forgot the clause
+/// guard would keep specification mode on after the clause).
+pub fn clause_ident(name: &str) -> proc_macro2::Ident {
+    proc_macro2::Ident::new(name, proc_macro2::Span::mixed_site())
 }
 
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
@@ -254,8 +299,9 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
 /// https://github.com/model-checking/kani/issues/3009). The guard is still
 /// dropped on all exits from the scope, including unwinding.
 pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_ident("__kani_clause_guard");
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
+        let #guard = kani::internal::enter_contract_clause_guard();
         #stmt
     })
 }

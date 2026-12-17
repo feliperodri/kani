@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check this access in the harness of a footprint proof: the call of the function whose footprint the harness proves may have changed this memory's borrow state, which the proof does not follow past the call
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+VERIFICATION:- FAILED
+Verification failed for - check_store_one

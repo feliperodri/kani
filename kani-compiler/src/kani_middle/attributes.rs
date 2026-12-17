@@ -96,14 +96,13 @@ pub fn attr_span(attr: &Attribute) -> Span {
 }
 
 /// With the aliasing checks (`-Z aliasing-checks`), every `kanitool::*` attribute of the crate
-/// must come from an expansion of Kani's macros (`from_kani_expansion`): Kani recognizes its
-/// models, hooks, specifications and harnesses by these attributes, and the checks rely on them
-/// (a function with a model's marker, for one, is not instrumented), so code must not be able to
-/// write them directly. Every attribute of the crate's HIR is checked, whatever it is attached
-/// to, and no crate is exempt by its name (a crate can have any name, `core` or `kani` included):
-/// Kani's own library crates are compiled without these checks, and the Kani library that
-/// `-Z verify-std` adds to `core` is an expansion of `kani_core`'s macros
-/// (`kani_core::kani_lib!(core)`).
+/// must come from an expansion of Kani's macros (`from_kani_expansion`): Kani recognizes the
+/// contract machinery, the specifications and the harnesses by these attributes, and the checks
+/// rely on them, so code must not be able to write them directly. Every attribute of the crate's
+/// HIR is checked, whatever it is attached to, and no crate is exempt by its name (a crate can
+/// have any name, `core` or `kani` included): Kani's own library crates are compiled without
+/// these checks, and the Kani library that `-Z verify-std` adds to `core` is an expansion of
+/// `kani_core`'s macros (`kani_core::kani_lib!(core)`).
 pub fn check_kanitool_provenance(tcx: TyCtxt) {
     for owner in tcx.hir_crate_items(()).owners() {
         for (_, attrs) in tcx.hir_attr_map(owner).map.iter() {
@@ -135,8 +134,7 @@ pub const KANI_CRATES: &[&str] = &["kani_macros", "kani_core", "kani"];
 /// Whether `span` comes from an expansion of one of Kani's macros (`kani_macros`, or the
 /// `macro_rules!` of `kani` and `kani_core`, such as `kani::stub_set!`), through the chain of
 /// expansions that produced it. The macros' crates are recognized by where the compiler loaded
-/// them from (`is_kani_crate`), not by their names. Code that the program writes, even inside the
-/// input of one of Kani's macros, keeps its own spans and is not.
+/// them from (`is_kani_crate`), not by their names.
 pub fn from_kani_expansion(tcx: TyCtxt, span: Span) -> bool {
     from_kani_crate_expansion(tcx, span, KANI_CRATES)
 }
@@ -173,42 +171,37 @@ pub fn kani_defined(tcx: TyCtxt, def_id: DefId) -> bool {
 }
 
 thread_local! {
-    /// `is_kani_crate`'s answers, by the crate's `StableCrateId` (its identity across sessions).
-    static KANI_CRATE_CACHE: std::cell::RefCell<FxHashMap<rustc_span::def_id::StableCrateId, bool>> =
+    static KANI_CRATE_DIRS: Vec<std::path::PathBuf> = kani_library_dirs();
+    static KANI_CRATE_CACHE: std::cell::RefCell<FxHashMap<rustc_span::def_id::CrateNum, bool>> =
         std::cell::RefCell::new(FxHashMap::default());
     static KANI_DEFINED: std::cell::RefCell<FxHashMap<DefId, bool>> =
         std::cell::RefCell::new(FxHashMap::default());
 }
 
 /// Kani's library directories: `lib` and `no_core/lib` of the installation that holds the running
-/// compiler (`<base>/bin/kani-compiler`), where `kani-driver` points the compiler for Kani's
-/// crates (`session::lib_folder`).
-fn kani_library_dirs() -> &'static [std::path::PathBuf] {
-    static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
-    DIRS.get_or_init(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.canonicalize().ok())
-            .and_then(|exe| exe.parent()?.parent().map(|base| base.to_path_buf()))
-            .map(|base| {
-                [base.join("lib"), base.join("no_core").join("lib")]
-                    .into_iter()
-                    .filter_map(|dir| dir.canonicalize().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
+/// compiler (`<base>/bin/kani-compiler`), where `kani-driver` points the compiler (see
+/// `session::lib_folder`).
+fn kani_library_dirs() -> Vec<std::path::PathBuf> {
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| exe.parent()?.parent().map(|base| base.to_path_buf()));
+    base.map(|base| {
+        [base.join("lib"), base.join("no_core").join("lib")]
+            .into_iter()
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect()
     })
+    .unwrap_or_default()
 }
 
 /// Whether `krate` is one of Kani's crates (`KANI_CRATES`): an external crate with one of their
-/// names whose files are all in Kani's library directories (`kani_library_dirs`). A crate's name
+/// names whose files all are in Kani's library directories (`kani_library_dirs`). A crate's name
 /// alone does not tell, since any crate can have one of these names.
 pub fn is_kani_crate(tcx: TyCtxt, krate: rustc_span::def_id::CrateNum) -> bool {
-    let key = tcx.stable_crate_id(krate);
-    if let Some(known) = KANI_CRATE_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+    if let Some(known) = KANI_CRATE_CACHE.with(|cache| cache.borrow().get(&krate).copied()) {
         return known;
     }
-    let dirs = kani_library_dirs();
     let is_kani = krate != rustc_hir::def_id::LOCAL_CRATE
         && KANI_CRATES.contains(&tcx.crate_name(krate).as_str())
         && {
@@ -216,14 +209,16 @@ pub fn is_kani_crate(tcx: TyCtxt, krate: rustc_span::def_id::CrateNum) -> bool {
             let files: Vec<_> =
                 [&source.dylib, &source.rlib, &source.rmeta].into_iter().flatten().collect();
             !files.is_empty()
-                && files.iter().all(|file| {
-                    file.canonicalize()
-                        .ok()
-                        .and_then(|file| file.parent().map(|dir| dir.to_path_buf()))
-                        .is_some_and(|dir| dirs.contains(&dir))
+                && KANI_CRATE_DIRS.with(|dirs| {
+                    files.iter().all(|file| {
+                        file.canonicalize()
+                            .ok()
+                            .and_then(|file| file.parent().map(|dir| dir.to_path_buf()))
+                            .is_some_and(|dir| dirs.contains(&dir))
+                    })
                 })
         };
-    KANI_CRATE_CACHE.with(|cache| cache.borrow_mut().insert(key, is_kani));
+    KANI_CRATE_CACHE.with(|cache| cache.borrow_mut().insert(krate, is_kani));
     is_kani
 }
 
@@ -282,6 +277,12 @@ enum KaniAttributeKind {
     /// Used to mark functions where generating automatic pointer checks should be disabled. This is
     /// used later to automatically attach pragma statements to locations.
     DisableChecks,
+    /// A function with a footprint (`#[kani::footprint]`): its accesses through its pointer
+    /// arguments, for the aliasing checks. The value is the footprint as written.
+    Footprint,
+    /// A `proof_for_contract` harness whose pointer arguments the aliasing checks generate in a
+    /// buffer of this many bytes (`#[kani::pointer_harness(N)]`).
+    PointerHarness,
 }
 
 impl KaniAttributeKind {
@@ -295,6 +296,7 @@ impl KaniAttributeKind {
             | KaniAttributeKind::ProofForContract
             | KaniAttributeKind::StubVerified
             | KaniAttributeKind::UseStubSet
+            | KaniAttributeKind::PointerHarness
             | KaniAttributeKind::Unwind => true,
             KaniAttributeKind::Unstable
             | KaniAttributeKind::StubSet
@@ -307,6 +309,7 @@ impl KaniAttributeKind {
             | KaniAttributeKind::ModifiesWrapper
             | KaniAttributeKind::AssertedWith
             | KaniAttributeKind::IsContractGenerated
+            | KaniAttributeKind::Footprint
             | KaniAttributeKind::DisableChecks => false,
         }
     }
@@ -516,6 +519,24 @@ impl<'tcx> KaniAttributes<'tcx> {
         self.map.contains_key(&KaniAttributeKind::CheckedWith)
     }
 
+    /// Whether the function has a footprint (`#[kani::footprint]`) for the aliasing checks.
+    pub fn has_footprint(&self) -> bool {
+        self.map.contains_key(&KaniAttributeKind::Footprint)
+    }
+
+    /// The size of the buffer of the generated pointer harness (`#[kani::pointer_harness(N)]`),
+    /// if this harness has one. A malformed attribute was reported by `check_attributes`.
+    pub fn pointer_harness(&self) -> Option<u64> {
+        let attr = self.map.get(&KaniAttributeKind::PointerHarness)?.first()?;
+        attr_value_str(attr)?.as_str().trim().parse::<u64>().ok().filter(|n| *n > 0)
+    }
+
+    /// Whether this harness replaces functions with `#[kani::stub]` or a stub set.
+    pub fn has_stubs(&self) -> bool {
+        self.map.contains_key(&KaniAttributeKind::Stub)
+            || self.map.contains_key(&KaniAttributeKind::UseStubSet)
+    }
+
     /// Check that all attributes assigned to an item is valid.
     /// Returns a tuple of (stub_verified_targets_with_spans, proof_for_contract_targets).
     /// Errors will be added to the session. Invoke self.tcx.sess.abort_if_errors() to terminate
@@ -627,6 +648,25 @@ impl<'tcx> KaniAttributes<'tcx> {
                     // Marker attribute on const items generated by kani::stub_set!.
                     // No validation needed here.
                 }
+                KaniAttributeKind::Footprint => {
+                    // Generated by `#[kani::footprint]`, which validates its contents.
+                    self.attribute_value(kind);
+                }
+                KaniAttributeKind::PointerHarness => {
+                    expect_single(self.tcx, kind, attrs);
+                    if !self.map.contains_key(&KaniAttributeKind::ProofForContract) {
+                        local_error(
+                            "`pointer_harness` may only be used on a `proof_for_contract` harness"
+                                .to_string(),
+                        );
+                    } else if self.pointer_harness().is_none() {
+                        local_error(
+                            "`pointer_harness` expects a positive number of bytes, e.g. \
+                             `#[kani::pointer_harness(16)]`"
+                                .to_string(),
+                        );
+                    }
+                }
             }
         }
         (stub_verified_targets, contract_targets)
@@ -682,6 +722,26 @@ impl<'tcx> KaniAttributes<'tcx> {
                     self.tcx.dcx().span_err(attr_span(attr), msg);
                 } else {
                     self.tcx.dcx().err(msg);
+                }
+            }
+        }
+
+        // Footprints are only checked with the aliasing checks and `-Z aliasing-footprints`: a
+        // proof of a footprint run without them would verify a footprint that nothing checked,
+        // and footprint stubs rely on that proof.
+        let footprints = enabled_features.iter().any(|feature| feature == "aliasing-footprints")
+            && enabled_features.iter().any(|feature| feature == "aliasing-checks");
+        if !footprints {
+            for kind in [KaniAttributeKind::Footprint, KaniAttributeKind::PointerHarness] {
+                if let Some(attr) = self.map.get(&kind).and_then(|attrs| attrs.first()) {
+                    self.tcx.dcx().span_err(
+                        attr_span(attr),
+                        format!(
+                            "Using the {} attribute requires activating the unstable \
+                             `aliasing-footprints` and `aliasing-checks` features",
+                            kind.as_ref()
+                        ),
+                    );
                 }
             }
         }
@@ -809,6 +869,15 @@ impl<'tcx> KaniAttributes<'tcx> {
                 }
                 KaniAttributeKind::StubSet => {
                     unreachable!("`StubSet` attribute should only appear on const items generated by `kani::stub_set!`, not on harnesses")
+                }
+                KaniAttributeKind::PointerHarness => {
+                    // Used by the aliasing checks (`check_aliasing`).
+                }
+                KaniAttributeKind::Footprint => {
+                    self.tcx.dcx().span_err(
+                        self.tcx.def_span(self.item),
+                        "Footprints are not supported on harnesses.",
+                    );
                 }
             };
             harness

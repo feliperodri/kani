@@ -31,15 +31,8 @@ lazy_static! {
     /// For now, we blindly trust that the definitions in `kani_lib.c` are kept in sync with the
     /// declarations from the standard library, provided here:
     /// <https://stdrs.dev/nightly/x86_64-unknown-linux-gnu/alloc/alloc/index.html>
-    static ref RUST_ALLOC_FNS: HashSet<InternedString> = {
-        HashSet::from([
-            "__rust_alloc".into(),
-            "__rust_alloc_zeroed".into(),
-            "__rust_dealloc".into(),
-            "__rust_realloc".into(),
-            "__rust_no_alloc_shim_is_unstable_v2".into(),
-        ])
-    };
+    static ref RUST_ALLOC_FNS: HashSet<InternedString> =
+        HashSet::from(crate::kani_middle::RUST_ALLOC_FNS.map(InternedString::from));
 }
 
 impl GotocCtx<'_, '_> {

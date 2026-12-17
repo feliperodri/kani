@@ -94,16 +94,23 @@ impl Lambda {
 }
 
 /// The CBMC representation of a function contract. Represents
-/// https://diffblue.github.io/cbmc/contracts-user.html but currently only assigns clauses are
-/// supported.
+/// https://diffblue.github.io/cbmc/contracts-user.html but currently only assigns and frees
+/// clauses are supported.
 #[derive(Clone, Debug)]
 pub struct FunctionContract {
     pub(crate) assigns: Vec<Lambda>,
+    /// The pointers the function may deallocate (CBMC's `__CPROVER_frees`): each lambda's body
+    /// is a pointer to the start of an object.
+    pub(crate) frees: Vec<Lambda>,
 }
 
 impl FunctionContract {
     pub fn new(assigns: Vec<Lambda>) -> Self {
-        Self { assigns }
+        Self { assigns, frees: vec![] }
+    }
+
+    pub fn with_frees(assigns: Vec<Lambda>, frees: Vec<Lambda>) -> Self {
+        Self { assigns, frees }
     }
 }
 
@@ -183,6 +190,7 @@ impl Symbol {
         match self.contract {
             Some(ref mut prior) => {
                 prior.assigns.extend(contract.assigns);
+                prior.frees.extend(contract.frees);
             }
             None => self.contract = Some(Box::new(contract)),
         }

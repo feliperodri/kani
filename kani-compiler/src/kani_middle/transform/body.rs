@@ -204,7 +204,9 @@ impl MutableBody {
         let span = source.span(&self.blocks);
         let msg_op = self.new_str_operand(msg, span);
         let (assert_fn, args) = match check_type {
-            CheckType::SafetyCheck(assert_fn) | CheckType::SafetyCheckNoAssume(assert_fn) => {
+            CheckType::SafetyCheck(assert_fn)
+            | CheckType::SafetyCheckNoAssume(assert_fn)
+            | CheckType::FootprintCheck(assert_fn) => {
                 assert_eq!(
                     self.locals[value.unwrap()].ty,
                     Ty::bool_ty(),
@@ -536,6 +538,9 @@ pub enum CheckType {
     SafetyCheck(Instance),
     SafetyCheckNoAssume(Instance),
     UnsupportedCheck(Instance),
+    /// A check of a footprint stub, with its own property class (`KaniHook::FootprintGateCheck`
+    /// or `KaniHook::FootprintConditionalCheck`), not followed by an assumption.
+    FootprintCheck(Instance),
 }
 
 impl CheckType {
@@ -557,6 +562,15 @@ impl CheckType {
     /// This will create the type of operation-unsupported check that is available in the current
     /// crate, attempting to create a check that generates an assertion following by an assumption
     /// of the same assertion.
+    /// The check that a footprint stub was used (`gate`), or that its proof used `#[kani::stub]`
+    /// (`!gate`), each with its own property class.
+    pub fn new_footprint_check(queries: &QueryDb, gate: bool) -> CheckType {
+        let hook =
+            if gate { KaniHook::FootprintGateCheck } else { KaniHook::FootprintConditionalCheck };
+        let fn_def = queries.kani_functions()[&hook.into()];
+        CheckType::FootprintCheck(Instance::resolve(fn_def, &GenericArgs(vec![])).unwrap())
+    }
+
     pub fn new_unsupported_check_assert_assume_false(queries: &QueryDb) -> CheckType {
         let fn_def = queries.kani_functions()[&KaniHook::UnsupportedCheck.into()];
         CheckType::UnsupportedCheck(Instance::resolve(fn_def, &GenericArgs(vec![])).unwrap())

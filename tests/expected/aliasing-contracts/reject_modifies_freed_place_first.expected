@@ -1,0 +1,1 @@
+a `modifies` target cannot be the place of `b`, which a `frees` item of the footprint frees: the stub's value havoc would replace the value that the caller passed

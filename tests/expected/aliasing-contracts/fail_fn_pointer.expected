@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this call through a function pointer or `dyn` in the proof of a footprint: the callee is the harness's choice, and other callers may pass other functions
+VERIFICATION:- FAILED

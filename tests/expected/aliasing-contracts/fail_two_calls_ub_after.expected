@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the call of the function whose footprint the harness proves against the harness's own state: an earlier call of the function changed this memory's borrow state, which the proof does not follow past it
+VERIFICATION:- FAILED

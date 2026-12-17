@@ -73,6 +73,38 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsType::Modifies => {
                 ContractConditionsData::new_modifies(attr, &mut output)
             }
+            ContractConditionsType::Footprint => {
+                let mut footprint: super::footprint::Footprint = syn::parse(attr)?;
+                let args: Vec<String> = annotated_fn
+                    .sig
+                    .inputs
+                    .iter()
+                    .flat_map(|arg| match arg {
+                        syn::FnArg::Receiver(_) => vec!["self".to_string()],
+                        syn::FnArg::Typed(typed) => super::helpers::pat_to_bindings(&typed.pat)
+                            .into_iter()
+                            .map(|(_, ident)| ident.to_string())
+                            .collect(),
+                    })
+                    .collect();
+                footprint.check_sources(&args)?;
+                if footprint.keeps_result() {
+                    super::footprint::check_result_type(&annotated_fn.sig.output)?;
+                    footprint.resolve_variants(&annotated_fn.sig.output)?;
+                }
+                // A second footprint, through a renamed import of the attribute.
+                if annotated_fn
+                    .attrs
+                    .iter()
+                    .any(|attr| matches_path(attr.path(), &["kanitool", "footprint"]))
+                {
+                    return Err(syn::Error::new(
+                        proc_macro2::Span::call_site(),
+                        "a function may have at most one `#[kani::footprint]` clause",
+                    ));
+                }
+                ContractConditionsData::Footprint { footprint }
+            }
         };
 
         let fn_name = &annotated_fn.sig.ident;

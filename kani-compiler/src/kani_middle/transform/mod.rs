@@ -124,6 +124,7 @@ pub struct BodyTransformation {
 
 impl BodyTransformation {
     pub fn new(queries: &QueryDb, tcx: TyCtxt, unit: &CodegenUnit) -> Self {
+        check_aliasing::note_footprints(queries);
         let mut transformer = BodyTransformation {
             stub_passes: vec![],
             inst_passes: vec![],
@@ -176,12 +177,18 @@ impl BodyTransformation {
                 unknown_check_type: CheckType::new_safety_check_assert_assume(queries),
                 kani_functions: check_aliasing::select_monitor(
                     queries.kani_functions().clone(),
-                    check_aliasing::watched_monitor(),
+                    check_aliasing::watched_monitor(queries),
                 ),
                 loop_ghost_locals: vec![],
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
                 panic_only_cache: HashMap::new(),
-                watched: check_aliasing::watched_monitor(),
+                watched: check_aliasing::watched_monitor(queries),
+                footprints: check_aliasing::footprint_unit(tcx, queries, unit),
+                footprint_unchecked: check_aliasing::footprint_unchecked(tcx, queries, unit),
+                footprints_lift_gate: check_aliasing::footprints_lift_gate(queries),
+                footprints_should_panic: check_aliasing::footprints_should_panic(unit),
+                footprint_gate: CheckType::new_footprint_check(queries, true),
+                footprint_conditional: CheckType::new_footprint_check(queries, false),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));

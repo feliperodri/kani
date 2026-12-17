@@ -4,15 +4,18 @@
 //! Logic used for generating the code that checks a contract.
 
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use std::mem;
 use syn::{Block, Expr, FnArg, Local, LocalInit, Pat, PatIdent, ReturnType, Stmt, parse_quote};
 
 use super::{
     ContractConditionsData, ContractConditionsHandler, ContractMode, INTERNAL_RESULT_IDENT,
+    footprint::{PHASE_SIM, mark},
     helpers::*,
     shared::{build_ensures, split_for_remembers},
 };
+use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
+use syn::spanned::Spanned;
 
 const WRAPPER_ARG: &str = "_wrapper_arg";
 
@@ -27,6 +30,7 @@ impl<'a> ContractConditionsHandler<'a> {
         let Self { attr_copy, .. } = self;
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
+                let attr = in_own_closure(attr);
                 let assume_bracketed = bracket_clause_stmt(quote!(kani::assume(#attr);));
                 quote!({
                     #assume_bracketed
@@ -37,7 +41,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // Record on entry, after the preconditions are assumed, whether a panic is
                 // permitted, so that Kani checks every panic of the body against it. The
                 // permission is restored when the function returns.
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
@@ -52,7 +56,7 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::PanicsIf { attr } => {
                 // As for `panics_only_if`, and additionally check on return that the condition
                 // did not hold: if it held, the function must have panicked.
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
@@ -93,6 +97,49 @@ impl<'a> ContractConditionsHandler<'a> {
                     #return_expr
                 })
             }
+            ContractConditionsData::Footprint { footprint } => {
+                // The proof: after the preconditions, the snapshot and
+                // the footprint's accesses in the simulation, which the proof assumes allowed;
+                // after the body, the end check.
+                //
+                // The body runs in the modifies wrapper closure, which captures what it uses as
+                // precisely as it can: a write `*r = 1` captures `*r` by a reborrow `&mut *r`, a
+                // reference the function itself never creates, which the aliasing checks would
+                // see. A raw borrow of each argument makes the closure capture the argument
+                // itself, through a reference to the local that holds it.
+                self.capture_whole_arguments(&mut body_stmts);
+                // A compile error, emitted inside the body so that the closures keep the shape
+                // that the expansion of the remaining contract attributes expects.
+                let stores_error = self.check_stored_places(footprint, &body_stmts);
+                self.add_frees_targets(footprint, &mut body_stmts);
+                let return_expr = body_stmts.pop();
+                let (assumes, rest_of_body) =
+                    split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
+                let begin = mark(0);
+                let statics = footprint.statics();
+                let prepass = footprint.prepass();
+                let sources = footprint.keep_sources();
+                let sim = footprint.accesses(PHASE_SIM);
+                let sim_end = mark(1);
+                let kept = footprint.kept();
+                let keep_checks = (footprint.keeps > 0).then(|| mark(8));
+                let check = mark(2);
+                quote!({
+                    #stores_error
+                    #(#assumes)*
+                    #begin
+                    #statics
+                    #prepass
+                    #sources
+                    #sim
+                    #sim_end
+                    #(#rest_of_body)*
+                    #kept
+                    #keep_checks
+                    #check
+                    #return_expr
+                })
+            }
             ContractConditionsData::Modifies { attr } => {
                 let wrapper_arg_ident = Ident::new(WRAPPER_ARG, Span::call_site());
                 let wrapper_tuple = body_stmts.iter_mut().find_map(|stmt| {
@@ -109,7 +156,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 });
                 if let Some(Expr::Tuple(values)) = wrapper_tuple {
                     values.elems.extend(attr.iter().map(|attr| {
-                        let bracketed = bracket_clause_expr(quote!(#attr as *const _));
+                        // The target is evaluated in this closure, so it is in a region.
+                        let target = clause_region_expr(
+                            ClauseKind::Modifies,
+                            attr.span(),
+                            quote!(#attr as *const _),
+                        );
+                        let bracketed = bracket_clause_expr(target);
                         let expr: Expr = parse_quote!(#bracketed);
                         expr
                     }));
@@ -118,6 +171,133 @@ impl<'a> ContractConditionsHandler<'a> {
                 }
                 quote!({#(#body_stmts)*})
             }
+        }
+    }
+
+    /// The objects the body may deallocate, for the write-set check of the proof (CBMC's
+    /// `frees` clause): the pointee of each `Box` that a `frees` item of `footprint` names, added
+    /// to the tuple of the modifies wrapper's argument as a `kani::internal::FootprintFrees`
+    /// (see `codegen_modifies_contract`). Without it, the check rejects the deallocation of
+    /// memory the body did not allocate.
+    fn add_frees_targets(&self, footprint: &super::footprint::Footprint, body_stmts: &mut [Stmt]) {
+        let freed = footprint.freed_args();
+        if freed.is_empty() {
+            return;
+        }
+        let wrapper_arg_ident = Ident::new(WRAPPER_ARG, Span::call_site());
+        for stmt in body_stmts.iter_mut() {
+            if let Stmt::Local(Local {
+                pat: Pat::Ident(PatIdent { ident, .. }),
+                init: Some(LocalInit { expr, .. }),
+                ..
+            }) = stmt
+                && ident == &wrapper_arg_ident
+                && let Expr::Tuple(values) = expr.as_mut()
+            {
+                for arg in &freed {
+                    let arg = Ident::new(arg, Span::call_site());
+                    let target = bracket_clause_expr(quote!(kani::internal::FootprintFrees(
+                        ::core::ptr::from_ref(&*#arg)
+                    )));
+                    values.elems.push(parse_quote!(#target));
+                }
+            }
+        }
+    }
+
+    /// A compile error if a `stores` place of `footprint` is not inside one of the function's
+    /// `modifies` targets: those of the `modifies` clauses already expanded, which are in the
+    /// tuple of the modifies wrapper's argument among `body_stmts`, and those still to come,
+    /// which are attributes of the function. The places are compared as written, with
+    /// dereferences and borrows removed (`(*out).ptr` is inside `&out.ptr` and `out`). The
+    /// proof's write-set check also rejects a body that writes a place outside the targets, but
+    /// the stub relies on the value havoc of the place, which only a target has.
+    fn check_stored_places(
+        &self,
+        footprint: &super::footprint::Footprint,
+        body_stmts: &[Stmt],
+    ) -> Option<TokenStream2> {
+        let places = footprint.stored_places();
+        if places.is_empty() {
+            return None;
+        }
+        let mut targets: Vec<Vec<String>> = vec![];
+        let wrapper_arg_ident = Ident::new(WRAPPER_ARG, Span::call_site());
+        for stmt in body_stmts {
+            let Stmt::Local(Local {
+                pat: Pat::Ident(PatIdent { ident, .. }),
+                init: Some(LocalInit { expr, .. }),
+                ..
+            }) = stmt
+            else {
+                continue;
+            };
+            if ident != &wrapper_arg_ident {
+                continue;
+            }
+            let Expr::Tuple(values) = expr.as_ref() else { continue };
+            for value in &values.elems {
+                // `bracket_clause_expr(quote!(#target as *const _))`.
+                let Expr::Block(block) = value else { continue };
+                for inner in &block.block.stmts {
+                    if let Stmt::Local(Local { init: Some(LocalInit { expr, .. }), .. }) = inner
+                        && let Some(text) = super::footprint::place_text(bracketed_clause(expr))
+                    {
+                        targets.push(text);
+                    }
+                }
+            }
+        }
+        for attr in &self.annotated_fn.attrs {
+            if attr.path().segments.last().is_some_and(|segment| segment.ident == "modifies")
+                && let Ok(exprs) = attr.parse_args_with(
+                    syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
+                )
+            {
+                targets.extend(exprs.iter().filter_map(super::footprint::place_text));
+            }
+        }
+        for (place, span) in places {
+            if !targets.iter().any(|target| place.starts_with(target)) {
+                let fields: String = place[1..].iter().map(|field| format!(".{field}")).collect();
+                let message = format!(
+                    "the place `(*{}){fields}` of a `stores` item must be one of the function's \
+                     `modifies` targets, or inside one",
+                    place[0]
+                );
+                // `compile_error!` through the prelude: the body is expanded in the user's crate,
+                // where `::core` is not a path in edition 2015.
+                return Some(quote_spanned!(span=> compile_error!(#message);));
+            }
+        }
+        None
+    }
+
+    /// Make the modifies wrapper closure among `body_stmts` capture each argument as a whole (see
+    /// the footprint case of [`Self::make_check_body`]).
+    fn capture_whole_arguments(&self, body_stmts: &mut [Stmt]) {
+        let receiver = self
+            .annotated_fn
+            .sig
+            .inputs
+            .iter()
+            .any(|arg| matches!(arg, FnArg::Receiver(_)))
+            .then(|| quote!(let _ = &raw const self;));
+        let args: Vec<TokenStream2> = self
+            .arg_bindings()
+            .map(|(_, ident)| quote!(let _ = &raw const #ident;))
+            .chain(receiver)
+            .collect();
+        if let Some(wrapper) = find_contract_closure(body_stmts, "wrapper") {
+            let Stmt::Local(Local { init: Some(LocalInit { expr, .. }), .. }) = wrapper else {
+                return;
+            };
+            let Expr::Call(call) = expr.as_mut() else { return };
+            let Some(Expr::Closure(closure)) = call.args.first_mut() else { return };
+            let Expr::Block(block) = closure.body.as_mut() else { return };
+            let mut stmts: Vec<Stmt> = args.iter().map(|tokens| parse_quote!(#tokens)).collect();
+            stmts.append(&mut block.block.stmts);
+            block.block.stmts = stmts;
         }
     }
 
@@ -248,6 +428,11 @@ impl<'a> ContractConditionsHandler<'a> {
             }
         }
         result
+    }
+
+    /// The names the arguments bind (not the receiver).
+    pub fn arg_idents(&self) -> Vec<&Ident> {
+        self.arg_bindings().map(|(_, ident)| ident).collect()
     }
 
     /// Extract all arguments bindings and their mutability.

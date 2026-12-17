@@ -119,9 +119,17 @@ impl Property {
         self.property_id.class == Self::COVERAGE_PROPERTY_CLASS
     }
 
-    /// Returns true if this is a cover property
+    /// Returns true if this is a cover property: of `kani::cover!`, or one of the covers of
+    /// footprint contracts (`kani_metadata::FOOTPRINT_COVER_CLASS`), which behave the same.
     pub fn is_cover_property(&self) -> bool {
-        self.property_id.class == Self::COVER_PROPERTY_CLASS
+        self.property_id.class == Self::COVER_PROPERTY_CLASS || self.is_footprint_cover_property()
+    }
+
+    /// Returns true if this is a cover of footprint contracts, which `kani::cover!` cannot
+    /// produce: the vacuity of footprint stubs and the proof record for lifting the gate (not
+    /// done in this version) rely on these only.
+    pub fn is_footprint_cover_property(&self) -> bool {
+        self.property_id.class == kani_metadata::FOOTPRINT_COVER_CLASS
     }
 
     pub fn is_unsupported_construct_property(&self) -> bool {

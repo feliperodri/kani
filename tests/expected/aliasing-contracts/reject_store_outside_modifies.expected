@@ -1,0 +1,1 @@
+the place `(*out).ptr` of a `stores` item must be one of the function's `modifies` targets, or inside one

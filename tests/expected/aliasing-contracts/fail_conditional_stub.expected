@@ -1,0 +1,2 @@
+Failed Checks: Footprint stub used whose proof replaced functions with `#[kani::stub]`: it is only as sound as those replacements
+Verification failed for - use_set_helper

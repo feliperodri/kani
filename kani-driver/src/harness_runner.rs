@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use anyhow::Result;
-use kani_metadata::{ArtifactType, HarnessKind, HarnessMetadata};
+use kani_metadata::{ArtifactType, FootprintProof, HarnessKind, HarnessMetadata};
 use rayon::prelude::*;
 use std::fs::File;
 use std::io::{IsTerminal, Write};
@@ -36,6 +36,302 @@ pub(crate) struct HarnessRunner<'sess, 'pr> {
 pub(crate) struct HarnessResult<'pr> {
     pub harness: &'pr HarnessMetadata,
     pub result: VerificationResult,
+}
+
+/// The outcome of a footprint proof that `check_harness` needs to lift the gate, which this version
+/// does not do: its verdict (a `should_panic` proof counts as failed: Kani ends an execution at a
+/// panic, so the proof checked nothing after it), and the instantiations of the function (by symbol
+/// name) for which it satisfied each of its two covers, an execution that returns from the call and
+/// one whose pointer arguments were each alone in their allocations that returns from it
+/// (`kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX`, `FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX`).
+#[derive(Clone, Debug)]
+pub(crate) struct FootprintProofRecord {
+    status: VerificationStatus,
+    should_panic: bool,
+    returned: std::collections::BTreeMap<String, String>,
+    separate: std::collections::BTreeMap<String, String>,
+    /// For each instantiation a call of which with generated pointers returned
+    /// (`FOOTPRINT_PROOF_GENERATED_COVER_PREFIX`), the size of the generated harness: the proof is
+    /// a generated one, which the separate-allocations case (one pointer per allocation) asks for.
+    generated: std::collections::BTreeMap<String, u64>,
+    /// The same, where the proof also ran every placement of its generated pointers and its memory
+    /// predicates asked about no memory past the window (`footprint_placements_covered`): what the
+    /// generated-placement case (several pointers in the window) asks for. The separate-allocations
+    /// case rests on the harness's own allocations, whose executions neither check removes.
+    placed: std::collections::BTreeMap<String, u64>,
+}
+
+/// The size and the instantiation (by symbol name, and its text for messages) in the covers of
+/// the generated-placement case (`kani_metadata::FOOTPRINT_PROOF_GENERATED_COVER_PREFIX` and
+/// `FOOTPRINT_STUB_GENERATED_COVER_PREFIX`) of `result` that are satisfied, or, if
+/// `satisfied_only` is false, that are not shown unsatisfiable or unreachable.
+fn footprint_generated_covers(
+    result: &VerificationResult,
+    prefix: &str,
+    satisfied_only: bool,
+) -> Vec<(u64, String, String)> {
+    use crate::cbmc_output_parser::CheckStatus;
+    let Ok(properties) = &result.results else { return vec![] };
+    properties
+        .iter()
+        .filter(|property| property.is_footprint_cover_property())
+        .filter(|property| {
+            if satisfied_only {
+                property.status == CheckStatus::Satisfied
+            } else {
+                !matches!(property.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
+            }
+        })
+        .filter_map(|property| {
+            let rest = property.description.strip_prefix(prefix)?;
+            let (size, id) = rest.split_once(kani_metadata::FOOTPRINT_GENERATED_COVER_BYTES)?;
+            let size: u64 = size.parse().ok()?;
+            let name = id.strip_prefix('`')?.split('`').next()?;
+            Some((size, name.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+/// The instantiations and sizes of the generated pointer harnesses of `result` whose every
+/// placement cover (`kani_metadata::FOOTPRINT_PROOF_PLACEMENT_COVER_PREFIX`) is satisfied: for each
+/// (size, symbol name), whether the covers numbered `0` to their count all are. A placement whose
+/// executions a precondition cut entirely has its cover unsatisfied, and the proof does not stand
+/// for it. None if a memory predicate asked about memory past the buffer's window
+/// (`kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER`): a precondition can then cut part of a
+/// placement's executions by the buffer's extent.
+fn footprint_placements_covered(
+    result: &VerificationResult,
+) -> std::collections::BTreeSet<(u64, String)> {
+    use crate::cbmc_output_parser::CheckStatus;
+    let Ok(properties) = &result.results else { return Default::default() };
+    // A memory predicate asked about memory past the buffer's window: no instantiation counts.
+    if properties.iter().any(|property| {
+        property.is_footprint_cover_property()
+            && property.status == CheckStatus::Satisfied
+            && property.description == kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER
+    }) {
+        return Default::default();
+    }
+    // For each (size, instantiation): the count the covers give, the numbers satisfied (a set:
+    // two calls of one instantiation give covers with the same description), and whether the
+    // counts agree.
+    type Placements = (usize, std::collections::BTreeSet<usize>, bool);
+    let mut seen: std::collections::BTreeMap<(u64, String), Placements> = Default::default();
+    for property in properties.iter().filter(|property| property.is_footprint_cover_property()) {
+        let Some(rest) = property
+            .description
+            .strip_prefix(kani_metadata::FOOTPRINT_PROOF_PLACEMENT_COVER_PREFIX)
+        else {
+            continue;
+        };
+        let Some((size, rest)) = rest.split_once(kani_metadata::FOOTPRINT_GENERATED_COVER_BYTES)
+        else {
+            continue;
+        };
+        let Some((id, numbers)) = rest.rsplit_once(kani_metadata::FOOTPRINT_PLACEMENT_COVER_INDEX)
+        else {
+            continue;
+        };
+        let (Ok(size), Some((number, total))) = (size.parse::<u64>(), numbers.split_once(" of "))
+        else {
+            continue;
+        };
+        let (Some(name), Ok(number), Ok(total)) = (
+            id.strip_prefix('`').and_then(|id| id.split('`').next()),
+            number.parse::<usize>(),
+            total.parse::<usize>(),
+        ) else {
+            continue;
+        };
+        let entry =
+            seen.entry((size, name.to_string())).or_insert((total, Default::default(), true));
+        if entry.0 != total || number >= total {
+            entry.2 = false;
+        }
+        if property.status == CheckStatus::Satisfied {
+            entry.1.insert(number);
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, (total, satisfied, consistent))| {
+            // Every number below the count satisfied (the set holds no other).
+            *consistent && *total > 0 && satisfied.len() == *total
+        })
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// For each instantiation that a generated proof in `result` returned from a call of, the largest
+/// size of its generated harness; with `placements`, only for the (size, instantiation) pairs in
+/// it (`footprint_placements_covered`).
+fn generated_sizes(
+    result: &VerificationResult,
+    placements: Option<&std::collections::BTreeSet<(u64, String)>>,
+) -> std::collections::BTreeMap<String, u64> {
+    footprint_generated_covers(result, kani_metadata::FOOTPRINT_PROOF_GENERATED_COVER_PREFIX, true)
+        .into_iter()
+        .filter(|(size, name, _)| {
+            placements.is_none_or(|placements| placements.contains(&(*size, name.clone())))
+        })
+        .fold(std::collections::BTreeMap::new(), |mut sizes, (size, name, _)| {
+            let entry = sizes.entry(name).or_insert(0);
+            *entry = (*entry).max(size);
+            sizes
+        })
+}
+
+/// Whether an unstable feature keeps every check and every execution of the footprint proofs and
+/// of the harnesses that rely on them, for lifting the gate, which this version does not do
+/// (`footprint_run_weakened`). The match has no wildcard: a new feature must be decided here.
+fn footprint_feature_keeps_checks(feature: kani_metadata::UnstableFeature) -> bool {
+    use kani_metadata::UnstableFeature as F;
+    match feature {
+        F::AliasingChecks
+        | F::AliasingFootprints
+        | F::AliasingFootprintsUngated
+        | F::FunctionContracts
+        | F::Stubbing
+        | F::UnstableOptions
+        | F::LoopContracts
+        | F::UninitChecks
+        | F::ValidValueChecks
+        | F::MemPredicates
+        | F::FloatLib
+        | F::ConcretePlayback
+        | F::ExportJson
+        | F::GenC => true,
+        F::AsyncLib
+        | F::Autoharness
+        | F::CFfi
+        | F::GhostState
+        | F::Lean
+        | F::RestrictVtable
+        | F::SourceCoverage
+        | F::Quantifiers => false,
+    }
+}
+
+/// Whether the CBMC arguments are among those that keep every check and every execution: an
+/// allowlist, with their values. An argument is read as CBMC reads it, with one leading dash or
+/// two, and a value after `=` or as the next argument.
+fn cbmc_args_keep_checks(args: &[std::ffi::OsString]) -> bool {
+    // Options that take a value.
+    const WITH_VALUE: [&str; 7] = [
+        "object-bits",
+        "unwind",
+        "unwindset",
+        "sat-solver",
+        "external-sat-solver",
+        "verbosity",
+        "max-field-sensitivity-array-size",
+    ];
+    // Options without one: solvers, output, and options that add checks.
+    const FLAGS: [&str; 31] = [
+        "slice-formula",
+        "drop-unused-functions",
+        "trace",
+        "compact-trace",
+        "beautify",
+        "json-ui",
+        "validate-goto-model",
+        "validate-ssa-equation",
+        "unwinding-assertions",
+        "z3",
+        "cvc4",
+        "cvc5",
+        "bitwuzla",
+        "boolector",
+        "yices",
+        "mathsat",
+        "smt2",
+        "malloc-may-fail",
+        "malloc-fail-null",
+        "bounds-check",
+        "pointer-check",
+        "memory-leak-check",
+        "div-by-zero-check",
+        "signed-overflow-check",
+        "unsigned-overflow-check",
+        "pointer-overflow-check",
+        "conversion-check",
+        "undefined-shift-check",
+        "float-overflow-check",
+        "nan-check",
+        "pointer-primitive-check",
+    ];
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(arg) = arg.to_str() else { return false };
+        let option = arg.trim_start_matches('-');
+        if option.len() == arg.len() {
+            // A file or a value with no option before it.
+            return false;
+        }
+        let (name, inline) = match option.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (option, None),
+        };
+        if WITH_VALUE.contains(&name) {
+            if inline.is_none() && args.next().is_none() {
+                return false;
+            }
+        } else if !(FLAGS.contains(&name) && inline.is_none()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The instantiations named after `prefix` (their symbol names in backquotes, then their paths)
+/// by the footprint covers of `result` (`kani_metadata::FOOTPRINT_COVER_CLASS`, which
+/// `kani::cover!` cannot produce) that are satisfied, or, if `satisfied_only` is false, that
+/// exist: each symbol name with the text that follows the prefix, for messages.
+fn footprint_cover_instances(
+    result: &VerificationResult,
+    prefix: &str,
+    satisfied_only: bool,
+) -> std::collections::BTreeMap<String, String> {
+    let Ok(properties) = &result.results else { return Default::default() };
+    properties
+        .iter()
+        .filter(|property| property.is_footprint_cover_property())
+        .filter(|property| {
+            !satisfied_only || property.status == crate::cbmc_output_parser::CheckStatus::Satisfied
+        })
+        .filter_map(|property| {
+            let rest = property.description.strip_prefix(prefix)?;
+            let name = rest.strip_prefix('`')?.split('`').next()?;
+            Some((name.to_string(), rest.to_string()))
+        })
+        .collect()
+}
+
+/// For lifting the gate, which this version does not do: the harnesses in batches such that every
+/// harness comes after the footprint proofs it relies on (`HarnessMetadata::footprint_proofs`)
+/// that this run verifies; a cycle, which Kani's contracts do not allow, ends in one last batch.
+/// Harnesses are identified by their mangled names, which are unique, unlike pretty names.
+fn footprint_proof_layers<'a>(harnesses: &[&'a HarnessMetadata]) -> Vec<Vec<&'a HarnessMetadata>> {
+    let in_run: std::collections::HashSet<&str> =
+        harnesses.iter().map(|harness| harness.mangled_name.as_str()).collect();
+    let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut remaining: Vec<&'a HarnessMetadata> = harnesses.to_vec();
+    let mut layers = vec![];
+    while !remaining.is_empty() {
+        let (ready, later): (Vec<_>, Vec<_>) = remaining.into_iter().partition(|harness| {
+            harness.footprint_proofs.iter().all(|proof| {
+                !in_run.contains(proof.mangled_name.as_str())
+                    || done.contains(proof.mangled_name.as_str())
+            })
+        });
+        if ready.is_empty() {
+            layers.push(later);
+            break;
+        }
+        done.extend(ready.iter().map(|harness| harness.mangled_name.as_str()));
+        layers.push(ready);
+        remaining = later;
+    }
+    layers
 }
 
 /// The outcome of one unit of work run by [`run_until_abort`].
@@ -152,34 +448,85 @@ impl<'pr> HarnessRunner<'_, 'pr> {
 
         let pool = self.sess.args.jobs().build_thread_pool()?;
 
-        let run_result = pool.install(|| {
-            run_until_abort(&sorted_harnesses, |harness| {
-                let goto_file =
-                    self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
+        // If the gate is lifted (never in this version), a harness that relies on footprint proofs
+        // (`HarnessMetadata::footprint_proofs`) runs after them, and only counts as verified if
+        // they verified (`check_harness`). Otherwise, one batch with no proof results.
+        let lift_gate = self
+            .sess
+            .args
+            .common_args
+            .unstable_features
+            .contains(kani_metadata::UnstableFeature::AliasingFootprintsUngated);
+        let batches = if lift_gate {
+            footprint_proof_layers(&sorted_harnesses)
+        } else {
+            vec![sorted_harnesses.clone()]
+        };
+        let mut proof_results: std::collections::HashMap<String, FootprintProofRecord> =
+            std::collections::HashMap::new();
+        let mut all_results = vec![];
+        for batch in batches {
+            let known = lift_gate.then_some(&proof_results);
+            let run_result = pool.install(|| {
+                run_until_abort(&batch, |harness| {
+                    let goto_file =
+                        self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
 
-                let result = self.sess.check_harness(goto_file, self.project, harness)?;
+                    let result =
+                        self.sess.check_harness(goto_file, self.project, harness, known)?;
 
-                // Update progress indicator if active
-                if progress_indicator.is_active() {
-                    let succeeded = result.status == VerificationStatus::Success;
-                    let timed_out = matches!(&result.results, Err(ExitStatus::Timeout));
-                    progress_indicator.update_with_result(succeeded, timed_out);
-                }
+                    // Update progress indicator if active
+                    if progress_indicator.is_active() {
+                        let succeeded = result.status == VerificationStatus::Success;
+                        let timed_out = matches!(&result.results, Err(ExitStatus::Timeout));
+                        progress_indicator.update_with_result(succeeded, timed_out);
+                    }
 
-                let aborts =
-                    self.sess.args.fail_fast && result.status == VerificationStatus::Failure;
+                    let aborts =
+                        self.sess.args.fail_fast && result.status == VerificationStatus::Failure;
 
-                Ok(Completed { payload: HarnessResult { harness, result }, aborts })
-            })
-        });
+                    Ok(Completed { payload: HarnessResult { harness, result }, aborts })
+                })
+            });
+            // The `Err` channel carries genuine errors only, so any error propagates.
+            let (results, aborted) = run_result?;
+            for result in &results {
+                let placements = footprint_placements_covered(&result.result);
+                proof_results.insert(
+                    result.harness.mangled_name.clone(),
+                    FootprintProofRecord {
+                        status: result.result.status,
+                        should_panic: result.harness.attributes.should_panic,
+                        returned: footprint_cover_instances(
+                            &result.result,
+                            kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX,
+                            true,
+                        ),
+                        separate: footprint_cover_instances(
+                            &result.result,
+                            kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX,
+                            true,
+                        ),
+                        generated: generated_sizes(&result.result, None),
+                        placed: generated_sizes(&result.result, Some(&placements)),
+                    },
+                );
+            }
+            all_results.extend(results);
+            if aborted {
+                break;
+            }
+        }
 
         // Finish progress indicator
         progress_indicator.finish();
 
-        // The `Err` channel carries genuine errors only, so any error propagates.
-        let (results, _) = run_result?;
-
-        Ok(results)
+        // Report in the order of `sorted_harnesses`, whatever the batches were.
+        let position = |harness: &HarnessMetadata| {
+            sorted_harnesses.iter().position(|h| std::ptr::eq(*h, harness)).unwrap_or(usize::MAX)
+        };
+        all_results.sort_by_key(|result| position(result.harness));
+        Ok(all_results)
     }
 }
 
@@ -255,11 +602,18 @@ impl KaniSession {
     /// not an error: one harness whose goto-instrument runs out of memory must not end the
     /// verification of the others, nor leave `--export-json` unfinished. Such a harness's status is
     /// [`VerificationStatus::Failure`].
+    /// Verify `harness`. If the gate is lifted (never in this version), `proof_results` holds the
+    /// verdicts of the harnesses verified before it in this run, by mangled name: a harness that
+    /// relies on footprint stubs counts as verified only if every proof of their functions
+    /// verified, none of them is a `should_panic` harness, and, for each instantiation that one
+    /// of its stubs replaces (the stubs' covers of `FOOTPRINT_STUB_COVER_PREFIX`), one of them
+    /// satisfied both covers of that instantiation (`FootprintProofRecord`).
     pub(crate) fn check_harness(
         &self,
         binary: &Path,
         project: &Project,
         harness: &HarnessMetadata,
+        proof_results: Option<&std::collections::HashMap<String, FootprintProofRecord>>,
     ) -> Result<VerificationResult> {
         let thread_index = rayon::current_thread_index().unwrap_or_default();
         self.print_harness_header(harness, thread_index);
@@ -273,9 +627,246 @@ impl KaniSession {
             ),
         };
 
+        // The proof record of footprint stubs, for lifting the gate, which this version does not
+        // do: the stubs are only as sound as the proofs of their footprints, which must have
+        // verified in this run, not as `should_panic` harnesses, and, for each instantiation the
+        // harness's stubs replace, have returned from a call of that instantiation with each
+        // pointer argument alone in its allocation.
+        let mut unproved: Vec<&FootprintProof> = vec![];
+        let mut panicking: Vec<&FootprintProof> = vec![];
+        let mut uncovered: Vec<String> = vec![];
+        let mut ungenerated: Vec<String> = vec![];
+        let mut weakened: Option<String> = None;
+        let mut user_stubbed = false;
+        if let Some(known) = proof_results
+            && result.status == VerificationStatus::Success
+            && !harness.footprint_proofs.is_empty()
+        {
+            weakened = self.footprint_run_weakened();
+            // The walk of the stubs' clauses (`stub_clause_effects`) reads the bodies rustc
+            // built, not those that `#[kani::stub]` puts in their place.
+            user_stubbed = !harness.attributes.stubs.is_empty();
+            for proof in &harness.footprint_proofs {
+                match known.get(&proof.mangled_name) {
+                    Some(record) if record.should_panic => panicking.push(proof),
+                    Some(record) if record.status == VerificationStatus::Success => {}
+                    _ => unproved.push(proof),
+                }
+            }
+            let stubbed = footprint_cover_instances(
+                &result,
+                kani_metadata::FOOTPRINT_STUB_COVER_PREFIX,
+                false,
+            );
+            // Only the proofs whose pointers Kani generates count (`#[kani::pointer_harness]`,
+            // which returned from a call of the instantiation with its generated pointers): a
+            // proof harness that a user wrote decides the placements the proof covers.
+            for (instance, text) in stubbed {
+                let covered = harness.footprint_proofs.iter().any(|proof| {
+                    known.get(&proof.mangled_name).is_some_and(|record| {
+                        record.status == VerificationStatus::Success
+                            && !record.should_panic
+                            && record.generated.contains_key(&instance)
+                            && record.returned.contains_key(&instance)
+                            && record.separate.contains_key(&instance)
+                    })
+                });
+                if !covered {
+                    uncovered.push(text);
+                }
+            }
+            // The generated-placement case: a placement only a generated proof covers needs one
+            // of at least that size that verified and returned from a call of the instantiation.
+            for (size, instance, text) in footprint_generated_covers(
+                &result,
+                kani_metadata::FOOTPRINT_STUB_GENERATED_COVER_PREFIX,
+                false,
+            ) {
+                let covered = harness.footprint_proofs.iter().any(|proof| {
+                    known.get(&proof.mangled_name).is_some_and(|record| {
+                        record.status == VerificationStatus::Success
+                            && !record.should_panic
+                            && record.placed.get(&instance).is_some_and(|n| *n >= size)
+                    })
+                });
+                if !covered {
+                    ungenerated.push(format!("{text} ({size} bytes)"));
+                }
+            }
+        }
+        if !unproved.is_empty()
+            || !panicking.is_empty()
+            || !uncovered.is_empty()
+            || !ungenerated.is_empty()
+            || weakened.is_some()
+            || user_stubbed
+        {
+            result.status = VerificationStatus::Failure;
+            result.failed_properties = crate::call_cbmc::FailedProperties::Other;
+        }
+
         self.process_output(&result, harness, thread_index);
+        let names = |proofs: &[&FootprintProof]| -> String {
+            proofs
+                .iter()
+                .map(|proof| format!("`{}`", proof.pretty_name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !unproved.is_empty() && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs whose proofs did not verify in \
+                 this run: {}\n",
+                names(&unproved)
+            );
+        }
+        if !panicking.is_empty() && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs whose proofs are `should_panic` \
+                 harnesses, which check nothing after the panic: {}\n",
+                names(&panicking)
+            );
+        }
+        if let Some(reason) = weakened
+            && !self.args.common_args.quiet
+        {
+            println!(
+                "** GATED: the harness relies on footprint stubs, and this run {reason}: the \
+                 footprint proofs from such a run do not count\n"
+            );
+        }
+        if user_stubbed && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs and replaces functions with \
+                 `#[kani::stub]`, which the compiler's walk of the stubs' clauses does not \
+                 see\n"
+            );
+        }
+        if !ungenerated.is_empty() && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs whose placement only a generated \
+                 pointer harness covers, and no generated proof of that size that verified \
+                 returned from a call of the instantiation with its pointers at each placement \
+                 in the window, its memory predicates asking about no memory past the window: \
+                 {}\n",
+                ungenerated.join(", ")
+            );
+        }
+        if !uncovered.is_empty() && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs of instantiations that no \
+                 generated pointer harness (`#[kani::pointer_harness]`) that verified returned \
+                 from, with each pointer argument alone in its allocation: {}\n",
+                uncovered.join(", ")
+            );
+        }
         self.gen_and_add_concrete_playback(project, harness, &mut result)?;
         Ok(result)
+    }
+
+    /// Why the footprint proofs of this run do not show what lifting the gate needs (which this
+    /// version does not do), if they do not: an option that turns a check off, assumes panics away,
+    /// drops executions or properties, or that is not known to keep all of them. The options are an
+    /// allowlist by construction: every field of the arguments is named below, so a new option
+    /// cannot be added without deciding here whether it keeps every check and every execution;
+    /// unstable features and CBMC arguments are allowlists too.
+    fn footprint_run_weakened(&self) -> Option<String> {
+        let crate::args::VerificationArgs {
+            c_lib,
+            cbmc_args,
+            concrete_playback: _,
+            coverage,
+            default_unwind: _,
+            export_json: _,
+            exact: _,
+            extra_pointer_checks: _,
+            fail_fast: _,
+            force_build: _,
+            gen_c: _,
+            harnesses: _,
+            harness_timeout: _,
+            ignore_global_asm,
+            no_assert_overrides: _,
+            jobs: _,
+            keep_temps: _,
+            no_assert_contracts,
+            no_assertion_reach_checks: _,
+            no_codegen: _,
+            no_restrict_vtable: _,
+            no_slice_formula: _,
+            only_codegen: _,
+            output_format: _,
+            output_into_files: _,
+            log_file: _,
+            print_llbc: _,
+            prove_safety_only,
+            randomize_layout: _,
+            restrict_vtable: _,
+            run_sanity_checks: _,
+            sarif: _,
+            solver: _,
+            synthesize_loop_contracts,
+            target_dir: _,
+            tests: _,
+            unwind: _,
+            write_json_symtab: _,
+            checks,
+            common_args,
+            cargo: _,
+            target: _,
+        } = &self.args;
+        let crate::args::CheckArgs {
+            no_default_checks,
+            no_memory_safety_checks,
+            no_overflow_checks,
+            no_undefined_function_checks,
+            no_unwinding_checks,
+        } = checks;
+        if *no_default_checks
+            || *no_memory_safety_checks
+            || *no_overflow_checks
+            || *no_undefined_function_checks
+        {
+            return Some("turned off checks".to_string());
+        }
+        if *no_unwinding_checks {
+            return Some(
+                "turned off unwinding checks, which bounds the proofs silently".to_string(),
+            );
+        }
+        if *prove_safety_only {
+            return Some("assumes that panics do not happen (`--prove-safety-only`)".to_string());
+        }
+        if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts {
+            return Some("uses an option that drops code or checks".to_string());
+        }
+        if *synthesize_loop_contracts {
+            return Some("synthesizes loop contracts".to_string());
+        }
+        let crate::args::common::CommonArgs {
+            debug: _,
+            quiet: _,
+            verbose: _,
+            enable_unstable: _,
+            dry_run: _,
+            unstable_features,
+        } = common_args;
+        if let Some(feature) =
+            unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))
+        {
+            return Some(format!(
+                "enables an unstable feature that is not known to keep every check \
+                 (`-Z {}`)",
+                feature.as_ref()
+            ));
+        }
+        if !cbmc_args_keep_checks(cbmc_args) {
+            return Some(
+                "passes CBMC arguments outside those that keep every check and every execution"
+                    .to_string(),
+            );
+        }
+        None
     }
 
     /// Instrument the model `binary` of `harness` for CBMC, in place.

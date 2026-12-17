@@ -22,6 +22,14 @@ pub struct AssignsContract {
     pub checks_state: Vec<String>,
 }
 
+/// A `proof_for_contract` harness that proves a footprint: its mangled name, which identifies it
+/// in a run, and its pretty name, for messages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FootprintProof {
+    pub mangled_name: String,
+    pub pretty_name: String,
+}
+
 /// We emit this structure for each annotated proof harness (`#[kani::proof]`) we find.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HarnessMetadata {
@@ -50,6 +58,15 @@ pub struct HarnessMetadata {
     /// nondeterministic; the aliasing checks' monitor must start from its initial state.
     #[serde(default)]
     pub checks_state: Vec<String>,
+    /// The `proof_for_contract` harnesses that prove the footprints of the functions this harness
+    /// replaces by footprint stubs (`stub_verified` of a function with `#[kani::footprint]`):
+    /// if the gate is lifted (not in this version), the harness only counts as verified if they
+    /// all verified in the same run, with the covers of `FOOTPRINT_PROOF_RETURN_COVER_PREFIX` and
+    /// `FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX` satisfied. Harnesses are matched by their mangled
+    /// names: pretty names may collide (two harnesses of one name in two crates, or in two
+    /// blocks).
+    #[serde(default)]
+    pub footprint_proofs: Vec<FootprintProof>,
     /// If the harness was automatically generated or manually written.
     pub is_automatically_generated: bool,
     /// Whether the (automatically generated) harness uses *bounded* nondeterministic values

@@ -52,6 +52,74 @@ pub const AUTOHARNESS_BOUNDED_ARBITRARY_BOUND: u64 = 4;
 /// the function under test. kani-driver reports a harness whose cover no input reaches as vacuous.
 pub const AUTOHARNESS_VACUITY_COVER_PREFIX: &str = "autoharness: a generated input reaches ";
 
+/// The property class of the covers of footprint contracts (`kani::internal::footprint_cover`),
+/// which `kani::cover!` cannot produce: kani-driver relies on these covers only.
+pub const FOOTPRINT_COVER_CLASS: &str = "aliasing_footprint_cover";
+
+/// The start of the descriptions of the covers that the aliasing checks place before and after
+/// each call that a footprint stub replaces (`-Z aliasing-footprints`), and at the start and the
+/// return of each footprint stub, followed by the call site. kani-driver fails a harness where an
+/// execution reaches a site and none returns from it: the stub's postcondition then holds for none
+/// of the values it produces, and every check after the call holds vacuously.
+pub const FOOTPRINT_CALL_COVER_PREFIX: &str = "aliasing footprints: an execution reaches the call ";
+pub const FOOTPRINT_RETURN_COVER_PREFIX: &str =
+    "aliasing footprints: an execution returns from the call ";
+
+/// The starts of the descriptions of the covers in every proof of a footprint
+/// (`proof_for_contract` of a function with `#[kani::footprint]`), at the return of the
+/// top-level call of the function, each followed by the symbol name of the function's
+/// instantiation in backquotes: an execution returns from the call, and an execution whose
+/// pointer arguments were each alone in their allocations returns from it. If the gate is
+/// lifted (not in this version), a footprint stub of an instantiation counts only if a proof
+/// that verified in the same run satisfied both covers of that instantiation: a proof that never
+/// returns from the function checks nothing, and the placement check of a stub's call accepts one
+/// pointer argument per allocation (the separate-allocations case) only because the proof had
+/// such a call, past its precondition.
+pub const FOOTPRINT_PROOF_RETURN_COVER_PREFIX: &str =
+    "aliasing footprints: the proof returns from the call of ";
+pub const FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX: &str = "aliasing footprints: the proof returns \
+     from a call with each pointer argument alone in its allocation of ";
+
+/// The starts of the descriptions of the covers of the generated-placement case (the generated
+/// pointer harness), each followed by a size `N`, " bytes: ", and an instantiation as in the covers
+/// above: after each call of the function in a generated pointer harness of `N` bytes, an execution
+/// returns from it; and at a footprint stub's placement check, an execution's placement is covered
+/// only by a generated proof of `N` bytes. If the gate is lifted (not in this version), a stub
+/// whose placement relies on a generated proof counts only if a proof that verified, with a
+/// generated harness of at least that size, returned from a call of that instantiation.
+pub const FOOTPRINT_PROOF_GENERATED_COVER_PREFIX: &str =
+    "aliasing footprints: the generated proof returns from a call with generated pointers of ";
+pub const FOOTPRINT_STUB_GENERATED_COVER_PREFIX: &str =
+    "aliasing footprints: the footprint stub relies on a generated proof of ";
+/// What follows the size in the covers of the generated-placement case.
+pub const FOOTPRINT_GENERATED_COVER_BYTES: &str = " bytes: ";
+/// The start of the description of the covers of the placements of a generated pointer harness:
+/// after each call of the function in a generated pointer harness of `N` bytes, an execution whose
+/// generated pointers in the buffer have one of the relative placements that the window admits
+/// returns from it; followed by `N`, " bytes: ", the instantiation as in the covers above, and
+/// `FOOTPRINT_PLACEMENT_COVER_INDEX` with the placement's number and their count. If the gate is
+/// lifted (not in this version), a generated proof counts for the instantiation only if every
+/// one of its placements is covered: a precondition can cut the executions of a placement (one
+/// that asks for more bytes than the buffer has, say), whose caller's executions it accepts.
+pub const FOOTPRINT_PROOF_PLACEMENT_COVER_PREFIX: &str = "aliasing footprints: the generated proof returns from a call with generated pointers at a \
+     placement of ";
+/// What separates the instantiation from the placement's number in the placement covers.
+pub const FOOTPRINT_PLACEMENT_COVER_INDEX: &str = ", placement ";
+/// The description of the cover before each query of Kani's memory predicates (`is_allocated`)
+/// in a codegen unit with a generated pointer harness: the query asks about bytes past the window
+/// of the harness's buffer. If the gate is lifted (not in this version), a generated proof in whose
+/// results it is satisfied counts for no instantiation: the buffer's extent is not a caller's,
+/// and a clause that sees it can cut, at a placement, executions that a caller's state runs.
+pub const FOOTPRINT_PROOF_EXTENT_COVER: &str = "aliasing footprints: a memory predicate asks \
+     about memory past the window of the generated pointer harness's buffer";
+
+/// The start of the description of the cover at the start of each footprint stub, followed by
+/// the symbol name of the instantiation it replaces in backquotes: if the gate is lifted
+/// (not in this version), kani-driver asks the proof record for each instantiation that the
+/// harness's results name.
+pub const FOOTPRINT_STUB_COVER_PREFIX: &str = "aliasing footprints: the harness uses the footprint \
+     stub of ";
+
 /// The structure of `.kani-metadata.json` files, which are emitted for each crate
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KaniMetadata {

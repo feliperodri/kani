@@ -1,0 +1,1 @@
+the `?` operator is not allowed in the argument of `old` in a `#[kani::ensures]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block

@@ -76,7 +76,7 @@ use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
 use rustc_public::mir::{
     AggregateKind, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
     NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
-    Statement, StatementKind, TerminatorKind, VarDebugInfoContents,
+    Statement, StatementKind, Terminator, TerminatorKind, VarDebugInfoContents,
 };
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
@@ -116,10 +116,6 @@ const MSG_UNKNOWN_MANY_EXPOSED: &str = "Kani's aliasing checks cannot check this
 const MAX_ARG_TAGS: usize = 8;
 const MAX_RET_TAGS: usize = 4;
 
-/// User code entered a contract clause's specification mode.
-const MSG_CLAUSE_GUARD: &str = "Kani's aliasing checks cannot check this program: it calls \
-    `kani::internal::enter_contract_clause_guard`, which only the contract macros may call, and \
-    which turns the checks off until the guard is dropped";
 const MSG_INVALIDATED: &str = "Undefined Behavior: memory accessed through a reference or pointer \
     whose borrow was invalidated by a conflicting access (aliasing checks)";
 const MSG_PROTECTOR: &str = "Undefined Behavior: memory written while a function runs in a way that \
@@ -204,6 +200,109 @@ const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a poi
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
 
+// Footprint contracts (`#[kani::footprint]`, `-Z aliasing-footprints`; `kani_aliasing_footprint!`).
+/// The results of accesses that only footprints give.
+const ACCESS_UNKNOWN_FOOTPRINT_WILD: u8 = 10;
+const ACCESS_UNKNOWN_FOOTPRINT_FREE: u8 = 11;
+const ACCESS_UNKNOWN_FOOTPRINT_POST: u8 = 12;
+/// User code entered a contract clause's specification mode.
+const MSG_CLAUSE_GUARD: &str = "Kani's aliasing checks cannot check this program: it calls \
+    `kani::internal::enter_contract_clause_guard`, which only the contract macros may call, and \
+    which turns the checks off until the guard is dropped";
+const MSG_SPEC_BALANCE: &str = "Kani's aliasing checks cannot check this program: a contract \
+    clause did not end its specification mode, which would keep the checks off after the clause";
+const MSG_FP_POST: &str = "Kani's aliasing checks cannot check this access in the harness of a \
+    footprint proof: the call of the function whose footprint the harness proves may have \
+    changed this memory's borrow state, which the proof does not follow past the call";
+const MSG_FP_WILD: &str = "Kani's aliasing checks cannot check this access through a pointer \
+    created from an integer: footprints do not describe such accesses, inside the proof of a \
+    footprint or after a footprint stub";
+const MSG_FP_FREE: &str = "Kani's aliasing checks cannot check this deallocation in the proof of \
+    a footprint: it frees memory that existed when the function was called, which no `frees` item \
+    of the footprint names (footprints describe the deallocation of `Box` arguments only)";
+/// The end check of the proof of a footprint failed for a kept pointer.
+const MSG_FP_KEEP: &str = "Footprint check failed: a pointer the function keeps (`returns`, \
+    `stores`) does not have the tag or the permission its footprint declares (aliasing checks)";
+/// At most this many keeps per footprint (`FP_MAX_KEEPS` of the library, and the macro's bound).
+const FP_MAX_KEEPS: usize = 8;
+const MSG_FP_REFINEMENT: &str = "Footprint check failed: in some state of the caller, the body \
+    leaves a reference or pointer with less permission than the footprint's accesses do (aliasing \
+    checks)";
+/// A footprint stub or proof that returns before its checks end. The contract macros reject a `?`
+/// or `return` in a clause, and evaluate the preconditions, the `old` values and the footprint's
+/// conditions and ranges in closures of their own, where a `return` that a macro expands to stays:
+/// this is the second line, for what neither covers (such a macro in a `modifies` target).
+const MSG_FP_STUB_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this call that a \
+    footprint stub replaces: the stub returned before its checks ended";
+const MSG_FP_PROOF_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this footprint: its \
+    proof returned before its end check";
+const MSG_FP_INDIRECT: &str = "Kani's aliasing checks cannot check this call through a function \
+    pointer or `dyn` in the proof of a footprint: the callee is the harness's choice, and other \
+    callers may pass other functions";
+const MSG_FP_INDIRECT_DROP: &str = "Kani's aliasing checks cannot check this drop in the proof \
+    of a footprint: it may drop a trait object, whose drop the harness chose, and other callers \
+    may pass other types";
+const MSG_FP_RECURSION: &str = "Kani's aliasing checks cannot check this inner call of a recursive \
+    function: footprint stubs at the inner calls of `#[kani::recursion]` are not supported yet";
+const MSG_FP_RECURSION_INNER: &str = "Kani's aliasing checks cannot check the footprint of a \
+    function that calls itself: the inner call assumes the function's precondition, which may cut \
+    the executions of the proof";
+const MSG_FP_RECURSION_PROOF: &str = "Kani's aliasing checks cannot check the footprint of a \
+    recursive function (`#[kani::recursion]`) yet";
+const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
+    with more pointers in its arguments than they pass tags for";
+const MSG_FP_GENERIC: &str = "Kani's aliasing checks cannot check this call that a footprint stub \
+    replaces: no harness proves the footprint of this instantiation of the generic function";
+const MSG_FP_UNPROVED: &str = "Kani's aliasing checks cannot check this call that a footprint \
+    stub replaces: no `proof_for_contract` harness of this crate proves the function's footprint";
+const MSG_FP_PLACEMENT: &str = "Kani's aliasing checks cannot check this call that a footprint \
+    stub replaces: the footprint writes memory that two of its unprotected pointer arguments \
+    reach, a placement that only the generated pointer harness (`#[kani::pointer_harness]`) \
+    checks";
+const MSG_FP_GATE: &str = "Footprint stub used: the aliasing checks rely on a function's \
+    footprint here, and footprint stubs are not proved sound yet (the footprint gate)";
+/// The lift_gate mode's exclusion list (`kani_macros`' `Footprint::gate_exclusions`, whose
+/// `EXCLUDE_*` bits these are, in its order): what keeps a footprint's stubs gated in the lift_gate
+/// mode, for the gate's message there.
+const FP_EXCLUSIONS: [(u8, &str); 6] = [
+    (1, "a static source"),
+    (2, "a `frees` item"),
+    (4, "keeps (`returns`, `stores`)"),
+    (
+        8,
+        "two or more new borrows kept (`keep_mut`, `keep_shr`) that may be below one reference \
+         the function creates",
+    ),
+    (16, "a `same(src)` keep"),
+    (32, "a `same(ret...)` keep"),
+];
+/// The mark that ends a stub on the exclusion list, with the reasons in its low bits
+/// (`kani_macros`' `MARK_GATE_EXCLUDED`).
+const FP_MARK_GATE_EXCLUDED: u8 = 0x80;
+
+/// The gate's message for a stub on the exclusion list where the gate is lifted (not in this
+/// version), for the reasons `reasons` (bits of `FP_EXCLUSIONS`; an unknown bit is named as such).
+fn fp_excluded_gate_msg(reasons: u8) -> String {
+    let mut names: Vec<&str> =
+        FP_EXCLUSIONS.iter().filter(|(bit, _)| reasons & bit != 0).map(|(_, name)| *name).collect();
+    let known = FP_EXCLUSIONS.iter().fold(0, |all, (bit, _)| all | bit);
+    if reasons & !known != 0 {
+        names.push("a footprint item the aliasing checks do not know");
+    }
+    let list = match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => "an item that the stub soundness proof does not cover".to_string(),
+    };
+    format!(
+        "Footprint stub used: the aliasing checks rely on a function's footprint here, and the \
+         gate is not lifted for a footprint with {list}, whose stubs are not proved sound yet \
+         (the footprint gate)"
+    )
+}
+const MSG_FP_CONDITIONAL: &str = "Footprint stub used whose proof replaced functions with \
+    `#[kani::stub]`: it is only as sound as those replacements";
+
 /// A loop with a contract: its head block, the local holding the entry snapshot of the monitor,
 /// the local holding the roots and the writers' ancestors the head used, the tag locals to reset
 /// at the head, the blocks of the loop, and its `usable` clauses (`loop_usable`).
@@ -231,15 +330,251 @@ pub struct AliasingPass {
     /// asked for). Its models are then in `kani_functions` in place of the tag table's
     /// (`select_monitor`).
     pub watched: bool,
+    /// Footprint contracts (`-Z aliasing-footprints`), if enabled: what this unit's harnesses
+    /// prove and what the crate's harnesses prove about each function with a footprint.
+    pub footprints: Option<FootprintUnit>,
+    /// The check that a footprint stub was used (its own property class: the gate).
+    pub footprint_gate: CheckType,
+    /// The check that a footprint stub was used whose proof trusted `#[kani::stub]` replacements.
+    pub footprint_conditional: CheckType,
+    /// Without `-Z aliasing-footprints`, the function with a footprint whose proof this unit runs
+    /// (`footprint_unchecked`): its harnesses fail closed.
+    pub footprint_unchecked: Option<String>,
+    /// Lifting the gate, which this version does not do (`footprints_lift_gate`): a footprint
+    /// stub's gate check passes where the call's placement is one its proof covered.
+    pub footprints_lift_gate: bool,
+    /// A harness of the unit expects a panic (`footprints_should_panic`): no footprint stub passes
+    /// its gate there.
+    pub footprints_should_panic: bool,
 }
 
 /// Whether the watched-tag monitor runs: the default, with `k` exposure slots and the slots'
 /// fields as masks. `KANI_ALIASING_MONITOR=table` runs the tag-table monitor instead, for
-/// comparison runs; `watched-bool` (a boolean per slot and field) and `watched-v1` (the two-slot
-/// version the Verus proof covers) select the watched monitor's other versions, which only a
-/// library built with `KANI_WATCHED_ALL=1` has.
-pub fn watched_monitor() -> bool {
+/// comparison runs, except with footprint contracts (`-Z aliasing-footprints`), which only the
+/// watched-tag monitor supports; `watched-bool` (a boolean per slot and field) and `watched-v1`
+/// (the two-slot version the Verus proof covers) select the watched monitor's other versions,
+/// which only a library built with `KANI_WATCHED_ALL=1` has.
+pub fn watched_monitor(queries: &QueryDb) -> bool {
+    footprints_enabled(queries) || watched_env_monitor()
+}
+
+/// Whether the environment leaves the watched-tag monitor on (see `watched_monitor`): unless it
+/// asks for the tag table.
+fn watched_env_monitor() -> bool {
     std::env::var("KANI_ALIASING_MONITOR").map_or(true, |value| value != "table")
+}
+
+/// Whether this compilation enables footprint contracts, for `cost_opt`, which runs where no
+/// `QueryDb` is at hand: recorded when the transformation of a codegen unit is set up
+/// (`note_footprints`).
+static FOOTPRINTS_COMPILATION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether footprint contracts are enabled in this compilation (see `cost_opt`).
+pub fn note_footprints(queries: &QueryDb) {
+    FOOTPRINTS_COMPILATION.store(footprints_enabled(queries), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether footprint contracts are enabled (`-Z aliasing-footprints`).
+pub fn footprints_enabled(queries: &QueryDb) -> bool {
+    queries.args().unstable_features.iter().any(|feature| feature == "aliasing-footprints")
+}
+
+/// Check, on the code after the expansion of all macros, that every footprint stub starts before
+/// its clauses run: the replacement closure of a function with a footprint holds the stub's start
+/// (`footprint_mark(3)`) once, and no path from the closure's entry reaches a call, a drop, an
+/// assertion, a branch or an exit before it. The contract macros put the start first whatever the
+/// order of the contract's attributes (`expand_replace` in `kani_macros`), and the instrumentation
+/// inserts it at the stub's entry anyway (`Action::FpStubStart`). Code before the mark
+/// means that the macros changed: a clause there that panics or assumes would end an execution
+/// before the stub's checks, so the compilation fails instead.
+pub fn check_footprint_stub_starts(
+    tcx: TyCtxt,
+    queries: &QueryDb,
+    items: &[rustc_public::mir::mono::MonoItem],
+) {
+    if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) || !footprints_enabled(queries) {
+        return;
+    }
+    let mut checked = HashSet::new();
+    for item in items {
+        let rustc_public::mir::mono::MonoItem::Fn(instance) = item else { continue };
+        let Some((owner, _)) = contract_replacement(tcx, *instance) else { continue };
+        if !KaniAttributes::for_item(tcx, owner).has_footprint()
+            || !checked.insert(instance.def.def_id())
+        {
+            continue;
+        }
+        let Some(body) = instance.body() else { continue };
+        if let Err((span, reason)) = stub_start_first(&body) {
+            tcx.dcx().span_err(
+                rustc_internal::internal(tcx, span),
+                format!(
+                    "Kani cannot check the footprint stub of `{}`: {reason}. A stub must start \
+                     before anything its contract's clauses do; this is an error in Kani's \
+                     contract macros",
+                    tcx.def_path_str(owner)
+                ),
+            );
+        }
+    }
+}
+
+/// Whether the footprint stub `body` starts before anything else runs (see
+/// `check_footprint_stub_starts`): the span and the reason where it does not.
+fn stub_start_first(body: &Body) -> Result<(), (Span, String)> {
+    let is_start = |terminator: &Terminator| match &terminator.kind {
+        TerminatorKind::Call { func, args, .. } => {
+            let Ok(func_ty) = func.ty(body.locals()) else { return false };
+            let TyKind::RigidTy(RigidTy::FnDef(def, _)) = func_ty.kind() else { return false };
+            KaniFunction::try_from(def) == Ok(KaniFunction::Model(KaniModel::FootprintMark))
+                && args.first().and_then(const_uint) == Some(3)
+        }
+        _ => false,
+    };
+    let starts = body.blocks.iter().filter(|block| is_start(&block.terminator)).count();
+    if starts != 1 {
+        return Err((body.span, format!("the stub starts {starts} times, not once")));
+    }
+    let mut seen = HashSet::new();
+    let mut queue = vec![0];
+    while let Some(bb) = queue.pop() {
+        if !seen.insert(bb) {
+            continue;
+        }
+        let terminator = &body.blocks[bb].terminator;
+        if is_start(terminator) {
+            continue;
+        }
+        match &terminator.kind {
+            TerminatorKind::Goto { target } => queue.push(*target),
+            _ => {
+                return Err((
+                    terminator.source_info.span,
+                    "this code runs before the stub starts".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a harness of `unit` expects a panic (`should_panic`). There a footprint stub never
+/// passes its gate: its preconditions may panic before the gate where the function's body would
+/// not, and the expected panic would pass for the program's.
+pub fn footprints_should_panic(unit: &CodegenUnit) -> bool {
+    unit.harnesses.iter().any(|harness| {
+        !harness.def.tool_attrs(&["kanitool".to_string(), "should_panic".to_string()]).is_empty()
+    })
+}
+
+/// Whether footprint stubs whose call placement their proof covered count as verified: never in
+/// this version, whatever the compiler's arguments say (kani-driver rejects the flag, and the
+/// user's `RUSTFLAGS` must not lift the gate either).
+pub fn footprints_lift_gate(_queries: &QueryDb) -> bool {
+    false
+}
+
+/// What the crate's `proof_for_contract` harnesses prove about a function with a footprint.
+#[derive(Debug, Clone, Default)]
+pub struct FootprintProofs {
+    /// Whether one of them replaces functions with `#[kani::stub]` (it trusts the replacements).
+    pub uses_stubs: bool,
+    /// The harnesses, each with the buffer size of its generated pointers
+    /// (`#[kani::pointer_harness(N)]`, 0 if it has none), for the instantiations they call: a stub
+    /// needs a proof of its own instantiation, and its placement check uses their windows.
+    pub harnesses: Vec<(rustc_span::def_id::DefId, u64)>,
+}
+
+/// Footprint contracts in this codegen unit (see `AliasingPass::footprints`).
+#[derive(Debug, Clone, Default)]
+pub struct FootprintUnit {
+    /// The function whose footprint the unit's harnesses prove (`proof_for_contract` of a function
+    /// with a footprint), if any.
+    pub target: Option<FnDef>,
+    /// The harnesses of the unit whose pointer arguments are generated, with the buffer size.
+    pub pointer_harnesses: HashMap<rustc_span::def_id::DefId, u64>,
+    /// For each function of the crate with a footprint, what its proofs prove.
+    pub proofs: HashMap<rustc_span::def_id::DefId, FootprintProofs>,
+    /// The functions with a footprint that the unit's harnesses replace by their footprint stubs
+    /// (`stub_verified`): their direct calls get the covers that detect a stub whose
+    /// postcondition cuts every execution (`Action::FpCover`).
+    pub stubbed: HashSet<rustc_span::def_id::DefId>,
+}
+
+/// The footprint contracts of `unit`, if enabled.
+pub fn footprint_unit(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> Option<FootprintUnit> {
+    if !footprints_enabled(queries) {
+        return None;
+    }
+    let mut footprints = FootprintUnit::default();
+    // Every proof of a function with a footprint in the crate: a stub of that function relies on
+    // them (which instantiations they prove, their windows, whether they use `#[kani::stub]`).
+    for item in tcx.hir_free_items() {
+        let def_id = item.owner_id.def_id.to_def_id();
+        let attributes = KaniAttributes::for_item(tcx, def_id);
+        let Some(target) = attributes.interpret_for_contract_attribute() else { continue };
+        let target_id = rustc_internal::internal(tcx, target.def_id());
+        if !KaniAttributes::for_item(tcx, target_id).has_footprint() {
+            continue;
+        }
+        let proofs = footprints.proofs.entry(target_id).or_default();
+        proofs.uses_stubs |= attributes.has_stubs();
+        proofs.harnesses.push((def_id, attributes.pointer_harness().unwrap_or(0)));
+    }
+    // The units are keyed by the contract their harnesses check (`codegen_units.rs`), so every
+    // harness of a unit proves the same footprint, or none; the instrumentation of the whole unit
+    // depends on it.
+    let targets: Vec<Option<FnDef>> = unit
+        .harnesses
+        .iter()
+        .map(|harness| {
+            KaniAttributes::for_instance(tcx, *harness)
+                .interpret_for_contract_attribute()
+                .filter(|target| KaniAttributes::for_def_id(tcx, target.def_id()).has_footprint())
+        })
+        .collect();
+    if let Some(first) = targets.first() {
+        if targets.iter().any(|target| target != first) {
+            tcx.dcx().err(
+                "Kani's aliasing checks cannot check this crate: the harnesses of one codegen unit \
+                 prove different footprints",
+            );
+        }
+        footprints.target = *first;
+    }
+    for harness in &unit.harnesses {
+        for target in
+            KaniAttributes::for_instance(tcx, *harness).interpret_stub_verified_attribute()
+        {
+            let target_id = rustc_internal::internal(tcx, target.def_id());
+            if KaniAttributes::for_item(tcx, target_id).has_footprint() {
+                footprints.stubbed.insert(target_id);
+            }
+        }
+    }
+    for harness in &unit.harnesses {
+        if let Some(n) = KaniAttributes::for_instance(tcx, *harness).pointer_harness() {
+            footprints
+                .pointer_harnesses
+                .insert(rustc_internal::internal(tcx, harness.def.def_id()), n);
+        }
+    }
+    Some(footprints)
+}
+
+/// Without `-Z aliasing-footprints`, the function with a footprint whose proof the unit's
+/// harnesses run, if any: the proof would not check the footprint, which stubs rely on.
+pub fn footprint_unchecked(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> Option<String> {
+    if footprints_enabled(queries) {
+        return None;
+    }
+    unit.harnesses.iter().find_map(|harness| {
+        KaniAttributes::for_instance(tcx, *harness)
+            .interpret_for_contract_attribute()
+            .filter(|target| KaniAttributes::for_def_id(tcx, target.def_id()).has_footprint())
+            .map(|target| crate::kani_middle::strip_local_crate_prefix(target.name()))
+    })
 }
 
 /// The default number of exposure slots of the watched-tag monitor.
@@ -287,11 +622,17 @@ const WATCHED_DEFAULT_COST_OPTS: [&str; 4] = ["poison", "noreach", "nocheck", "n
 
 /// Whether the cost option `name` is on: `KANI_ALIASING_COST_OPTS` is a comma-separated list of
 /// them (`none`, or any name that is not an option, turns them all off). Unset, the watched-tag
-/// monitor gets `WATCHED_DEFAULT_COST_OPTS` and the tag-table monitor none.
+/// monitor gets `WATCHED_DEFAULT_COST_OPTS` and the tag-table monitor none. With footprint
+/// contracts (`-Z aliasing-footprints`) every option is off: the stub soundness proof and the
+/// footprint tests cover the monitor without them, and `tmut` (which `noexp` brings)
+/// restricts the slots a retag may fill, which that proof does not cover.
 pub fn cost_opt(name: &str) -> bool {
+    if FOOTPRINTS_COMPILATION.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     match std::env::var("KANI_ALIASING_COST_OPTS") {
         Ok(value) => value.split(',').any(|item| item.trim() == name),
-        Err(_) => watched_monitor() && WATCHED_DEFAULT_COST_OPTS.contains(&name),
+        Err(_) => watched_env_monitor() && WATCHED_DEFAULT_COST_OPTS.contains(&name),
     }
 }
 
@@ -397,18 +738,51 @@ impl TransformPass for AliasingPass {
             );
             return (true, body.into());
         }
+        let replacement = contract_replacement(tcx, instance);
+        let mut fp = self.footprint_context(tcx, instance, replacement);
+        if let Some(stub) = &mut fp.stub {
+            stub.havoc_complete = stub_havoc_complete(tcx, &body);
+            stub.clause_assumes = stub_clause_effects(tcx, &body);
+        }
+        let body =
+            if fp.enabled { self.prepare_footprint_body(tcx, body, instance, &fp) } else { body };
         let dead_after_call = dead_after_call_temps(&body);
         let dead_at_storage_dead = dead_at_storage_dead(&body);
         let mut body = MutableBody::from(body);
+        let stub_start = fp.stub.is_some() && holds_stub_start(&body);
         let mut instrumenter = Instrumenter::new(tcx, &body, instance, self);
         instrumenter.dead_after_call = dead_after_call;
         instrumenter.dead_at_storage_dead = dead_at_storage_dead;
         instrumenter.spec_locals = loop_invariant_locals(tcx, body.blocks(), body.locals());
+        instrumenter.fp = fp.clone();
         instrumenter.modifies_bindings = loop_modifies_bindings(tcx, &body);
+        instrumenter.modifies_temps = loop_modifies_temps(&body, &instrumenter.modifies_bindings);
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
-        if is_contract_replacement(tcx, instance) {
+        // A footprint stub starts at its entry, before anything its clauses do, whatever the order
+        // of the contract's attributes and wherever its start's mark is (the macros put it first,
+        // which `check_footprint_stub_starts` checks; `Action::FpStubStart`). Only a body that
+        // holds the mark: the unreachable body that Kani gives a contract closure the unit does
+        // not use (`FunctionWithContractPass`) does not start a stub.
+        if stub_start {
+            let mut instrumenter = Instrumenter::new(tcx, &body, instance, self);
+            instrumenter.fp = fp.clone();
+            let mut source = if body.blocks()[0].statements.is_empty() {
+                SourceInstruction::Terminator { bb: 0 }
+            } else {
+                SourceInstruction::Statement { idx: 0, bb: 0 }
+            };
+            instrumenter.insert(
+                &mut body,
+                Action::FpStubStart,
+                &mut source,
+                InsertPosition::Before,
+            );
+        }
+        // A replaced call whose function has a footprint is a footprint stub, which replays the
+        // footprint's events (`Action::FpMark`); any other fails closed: its accesses are unknown.
+        if replacement.is_some() && fp.stub.is_none() {
             // Before anything the replacement does, including its precondition check: an
             // assumption in its `ensures` clause must not make the failure unreachable.
             let instrumenter = Instrumenter::new(tcx, &body, instance, self);
@@ -430,6 +804,625 @@ impl TransformPass for AliasingPass {
     fn take_generated_loop_modifies(&mut self) -> Vec<(Instance, Vec<Local>)> {
         std::mem::take(&mut self.loop_ghost_locals)
     }
+}
+
+/// What footprint contracts change in the instrumentation of one body (`Instrumenter::fp`).
+#[derive(Debug, Clone, Default)]
+struct FpContext {
+    /// Footprint contracts are enabled (`-Z aliasing-footprints`).
+    enabled: bool,
+    /// The unit's harnesses prove a footprint: allocations (no caller's tag is above new memory)
+    /// and calls through function pointers (the harness chose the callee) are instrumented.
+    proof_unit: bool,
+    /// The body is the function whose footprint the unit proves: its entry and return are those of
+    /// the proof.
+    target: bool,
+    /// That function is recursive (`#[kani::recursion]`), which footprints do not support yet.
+    recursive: bool,
+    /// The body is a footprint stub: the closure that replaces a call of a function with a
+    /// footprint.
+    stub: Option<FpStub>,
+    /// The body is part of the contract machinery of a function with a footprint (its contract
+    /// closures and the helpers `kani_force_fn_once`, `kani_force_fn_once_with_args`,
+    /// `kani_register_contract`): it has no entry retags. Those closures and helpers do not exist
+    /// in the program; their entry retags would protect reborrows of the function's arguments that
+    /// the function itself does not make, which the footprint cannot describe.
+    transparent: bool,
+    /// The body is contract machinery other than the modifies wrapper (whose statements are the
+    /// function's body): its copies with retag move the function's arguments and result between
+    /// the closures and helpers, and are not retags of the function either.
+    machinery: bool,
+    /// The body is a function that a footprint stub replaces in this unit: at its entry, after
+    /// its entry retags, the placement check for lifting the gate (not done in this version) runs
+    /// on its pointer arguments, with the window of the generated pointer harnesses that prove it
+    /// at this instantiation (0 if none, `Action::FpArg`).
+    stub_args: Option<u64>,
+}
+
+/// The pointer that a footprint hook names (`Instrumenter::fp_pointer`): the type of the place
+/// that holds it, its path in that place, the pointer's place, its pointee and its tag.
+struct FpPointer {
+    holder_ty: Ty,
+    suffix: Vec<PathElem>,
+    ptr: Place,
+    pointee: Ty,
+    tag: TagValue,
+}
+
+/// What a footprint stub needs to know about the proofs of its function.
+#[derive(Debug, Clone, Default)]
+struct FpStub {
+    /// The stub replaces the inner calls of a recursive function (not supported yet).
+    recursion: bool,
+    /// The buffer size of the largest generated pointer harness that proves the footprint at
+    /// this instantiation, 0 if none does, or if the function has a pointer argument the
+    /// generated harness does not generate (the window of the stub's placement check).
+    window: u64,
+    /// A proof of the footprint used `#[kani::stub]`: it trusted the replacements' accesses.
+    conditional: bool,
+    /// A proof harness of the crate proves the footprint at this instantiation, the only one its
+    /// proof covers: for a function that is not generic, any `proof_for_contract` harness of it.
+    proved_instance: bool,
+    /// The function is generic (for the message when no harness proves the footprint).
+    generic: bool,
+    /// Every value havoc of the replacement can produce every value of its type
+    /// (`stub_havoc_complete`): only then may the gate be lifted (not in this version).
+    havoc_complete: bool,
+    /// The replacement's clauses may reach `kani::assume`, other than the assumption of the
+    /// postconditions, or may write memory outside its own frames (`stub_clause_effects`): the
+    /// gate is never lifted then.
+    clause_assumes: bool,
+    /// The instantiation the stub replaces, as the covers name it (`fp_owner_instance_id`).
+    instance_id: String,
+}
+
+impl AliasingPass {
+    /// The footprint context of `instance`'s body, which `replacement` says is the replacement of
+    /// calls of a function with a contract (`contract_replacement`).
+    fn footprint_context(
+        &self,
+        tcx: TyCtxt,
+        instance: Instance,
+        replacement: Option<(rustc_span::def_id::DefId, bool)>,
+    ) -> FpContext {
+        let Some(footprints) = &self.footprints else { return FpContext::default() };
+        let mut fp = FpContext {
+            enabled: true,
+            proof_unit: footprints.target.is_some(),
+            target: false,
+            recursive: false,
+            stub: None,
+            transparent: contract_machinery_owner(tcx, instance)
+                .is_some_and(|owner| KaniAttributes::for_item(tcx, owner).has_footprint()),
+            machinery: false,
+            stub_args: None,
+        };
+        fp.machinery = fp.transparent && !is_modifies_wrapper(tcx, instance);
+        if let RigidTy::FnDef(def, _) =
+            instance.ty().kind().rigid().cloned().unwrap_or(RigidTy::Bool)
+            && footprints.target == Some(def)
+        {
+            fp.target = true;
+            fp.recursive = KaniAttributes::for_def_id(tcx, def.def_id()).has_recursion();
+        }
+        if let RigidTy::FnDef(def, _) =
+            instance.ty().kind().rigid().cloned().unwrap_or(RigidTy::Bool)
+            && let owner = rustc_internal::internal(tcx, def.def_id())
+            && footprints.stubbed.contains(&owner)
+        {
+            let proofs = footprints.proofs.get(&owner).cloned().unwrap_or_default();
+            let window = if footprint_args_generated(tcx, owner, instance) {
+                proved_window(tcx, owner, instance, &proofs.harnesses).unwrap_or(0)
+            } else {
+                0
+            };
+            fp.stub_args = Some(window);
+        }
+        if let Some((owner, recursion)) = replacement
+            && KaniAttributes::for_item(tcx, owner).has_footprint()
+        {
+            let proofs = footprints.proofs.get(&owner).cloned().unwrap_or_default();
+            let proved = proved_window(tcx, owner, instance, &proofs.harnesses);
+            let window = if footprint_args_generated(tcx, owner, instance) {
+                proved.unwrap_or(0)
+            } else {
+                0
+            };
+            fp.stub = Some(FpStub {
+                recursion,
+                window,
+                conditional: proofs.uses_stubs,
+                proved_instance: proved.is_some(),
+                generic: tcx.generics_of(owner).count() != 0,
+                havoc_complete: false,
+                clause_assumes: true,
+                instance_id: fp_owner_instance_id(tcx, owner, instance),
+            });
+        }
+        fp
+    }
+
+    /// `body` before its instrumentation, with what footprint contracts change in it: a harness
+    /// with a generated pointer harness gets its pointer arguments (`generate_pointers`).
+    fn prepare_footprint_body(
+        &self,
+        tcx: TyCtxt,
+        body: Body,
+        instance: Instance,
+        fp: &FpContext,
+    ) -> Body {
+        let mut body = MutableBody::from(body);
+        if let Some(footprints) = &self.footprints
+            && let Some(target) = footprints.target
+            && fp.proof_unit
+            && is_harness(instance, tcx)
+            && let Some(n) = footprints
+                .pointer_harnesses
+                .get(&rustc_internal::internal(tcx, instance.def.def_id()))
+            // The exception of the stub's placement check for this harness relies on every call of
+            // the target in it getting the generated pointers: a call through a helper would not.
+            && !self.generate_pointers(&mut body, target, *n)
+        {
+            tcx.dcx().span_err(
+                rustc_internal::internal(tcx, instance.def.span()),
+                "a `#[kani::pointer_harness]` harness must call the function whose contract it \
+                 proves directly",
+            );
+        }
+        if let Some(footprints) = &self.footprints
+            && fp.proof_unit
+            && !footprints.pointer_harnesses.is_empty()
+        {
+            self.cover_extent_queries(&mut body);
+        }
+        body.into()
+    }
+
+    /// In a unit with a generated pointer harness, before each query of Kani's memory predicates
+    /// (`is_allocated`, which `kani::mem` and the quantifiers' ranges use): whether it asks about
+    /// bytes past the window of the harness's buffer (`watched_fp_gen_extent`), and a cover of
+    /// the answer (`kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER`). The record does not count a
+    /// generated proof whose results satisfy it: the buffer's extent is not a caller's, so a
+    /// clause that sees it can cut, at a placement, executions that a caller's state runs, and
+    /// the placement covers cannot tell.
+    fn cover_extent_queries(&self, body: &mut MutableBody) {
+        let hook = self.kani_functions[&KaniFunction::Hook(KaniHook::IsAllocated)];
+        let extent_def = self.kani_functions[&KaniFunction::Model(KaniModel::WatchedFpGenExtent)];
+        let extent = Instance::resolve(extent_def, &GenericArgs(vec![])).unwrap();
+        let cover_def = self.kani_functions[&KaniFunction::Hook(KaniHook::FootprintCover)];
+        let cover = Instance::resolve(cover_def, &GenericArgs(vec![])).unwrap();
+        let calls: Vec<usize> = (0..body.blocks().len())
+            .filter(|bb| match &body.blocks()[*bb].terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    fn_def(body, func).is_some_and(|(def, _)| def == hook)
+                }
+                _ => false,
+            })
+            .collect();
+        // The calls are found again by their terminator: inserting before one moves it to a new
+        // block.
+        for bb in calls {
+            let TerminatorKind::Call { args, .. } = body.blocks()[bb].terminator.kind.clone()
+            else {
+                unreachable!()
+            };
+            let span = body.blocks()[bb].terminator.source_info.span;
+            let copy = |operand: &Operand| match operand {
+                Operand::Move(place) => Operand::Copy(place.clone()),
+                other => other.clone(),
+            };
+            let mut source = SourceInstruction::Terminator { bb };
+            let beyond = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+            body.insert_call(
+                &extent,
+                &mut source,
+                InsertPosition::Before,
+                vec![copy(&args[0]), copy(&args[1])],
+                Place::from(beyond),
+            );
+            let msg = body.new_str_operand(kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER, span);
+            let ret = unit_place(body, span);
+            body.insert_call(
+                &cover,
+                &mut source,
+                InsertPosition::Before,
+                vec![Operand::Move(Place::from(beyond)), msg],
+                ret,
+            );
+        }
+    }
+
+    /// The generated pointer harness (`#[kani::pointer_harness(N)]`): before each
+    /// call of `target` in the harness, each argument that is a raw pointer or a reference to a
+    /// sized type becomes either itself or an aligned pointer into one buffer of `n` bytes with
+    /// arbitrary contents, whose pointee lies inside it (`kani::internal::footprint_gen`). The
+    /// proof then covers every relative placement of those arguments within `n` bytes.
+    fn generate_pointers(&self, body: &mut MutableBody, target: FnDef, n: u64) -> bool {
+        let gen_def = self.kani_functions[&KaniFunction::Model(KaniModel::FootprintGen)];
+        let any_raw_def = self.kani_functions[&KaniFunction::Hook(KaniHook::AnyRaw)];
+        let span = body.blocks()[0].terminator.source_info.span;
+        let words = n.div_ceil(16);
+        let buf_ty = Ty::try_new_array(Ty::unsigned_ty(UintTy::U128), words).unwrap();
+        let buf = body.new_local(buf_ty, span, Mutability::Mut);
+        let calls: Vec<usize> = (0..body.blocks().len())
+            .filter(|bb| match &body.blocks()[*bb].terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    fn_def(body, func).is_some_and(|(def, _)| def == target)
+                }
+                _ => false,
+            })
+            .collect();
+        if calls.is_empty() {
+            return false;
+        }
+        let mut source = if body.blocks()[0].statements.is_empty() {
+            SourceInstruction::Terminator { bb: 0 }
+        } else {
+            SourceInstruction::Statement { idx: 0, bb: 0 }
+        };
+        let any_raw =
+            Instance::resolve(any_raw_def, &GenericArgs(vec![GenericArgKind::Type(buf_ty)]))
+                .unwrap();
+        body.insert_call(&any_raw, &mut source, InsertPosition::Before, vec![], Place::from(buf));
+        let raw = body.insert_assignment(
+            Rvalue::AddressOf(RawPtrKind::Mut, Place::from(buf)),
+            &mut source,
+            InsertPosition::Before,
+        );
+        let buf_ptr = body.insert_ptr_cast(
+            Operand::Move(Place::from(raw)),
+            Ty::unsigned_ty(UintTy::U8),
+            Mutability::Mut,
+            &mut source,
+            InsertPosition::Before,
+        );
+        // The calls are found again by their terminator: inserting before one moves it to a new
+        // block.
+        for bb in calls {
+            let mut source = SourceInstruction::Terminator { bb };
+            let TerminatorKind::Call { args, .. } = body.blocks()[bb].terminator.kind.clone()
+            else {
+                unreachable!()
+            };
+            let mut new_args = args.clone();
+            // The generated pointers, in order, for the record of their placement.
+            let mut generated = vec![];
+            for arg in new_args.iter_mut() {
+                let ty = arg.ty(body.locals()).unwrap();
+                if !generated_pointer(ty) {
+                    continue;
+                }
+                let generate =
+                    Instance::resolve(gen_def, &GenericArgs(vec![GenericArgKind::Type(ty)]))
+                        .unwrap();
+                let dest = body.new_local(ty, span, Mutability::Mut);
+                let len = body.new_uint_operand(n as u128, UintTy::Usize, span);
+                body.insert_call(
+                    &generate,
+                    &mut source,
+                    InsertPosition::Before,
+                    vec![arg.clone(), Operand::Copy(Place::from(buf_ptr)), len],
+                    Place::from(dest),
+                );
+                *arg = Operand::Move(Place::from(dest));
+                generated.push((dest, ty));
+            }
+            // Where each generated pointer is, before the call (`watched_fp_gen_note`).
+            let note_def = self.kani_functions[&KaniFunction::Model(KaniModel::WatchedFpGenNote)];
+            let note = Instance::resolve(note_def, &GenericArgs(vec![])).unwrap();
+            for (index, (dest, _)) in generated.iter().enumerate() {
+                let thin = body.insert_ptr_cast(
+                    Operand::Copy(Place::from(*dest)),
+                    Ty::unsigned_ty(UintTy::U8),
+                    Mutability::Not,
+                    &mut source,
+                    InsertPosition::Before,
+                );
+                let ret = unit_place(body, span);
+                let args = vec![
+                    Operand::Move(Place::from(thin)),
+                    Operand::Copy(Place::from(buf_ptr)),
+                    body.new_uint_operand(index as u128, UintTy::U8, span),
+                    body.new_uint_operand(n as u128, UintTy::Usize, span),
+                ];
+                body.insert_call(&note, &mut source, InsertPosition::Before, args, ret);
+            }
+            let mut terminator = body.blocks()[source.bb()].terminator.clone();
+            let callee = match &terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    fn_def(body, func).and_then(|(def, args)| Instance::resolve(def, &args).ok())
+                }
+                _ => None,
+            };
+            if let TerminatorKind::Call { args, .. } = &mut terminator.kind {
+                *args = new_args;
+            }
+            body.replace_terminator(&source, terminator);
+            // After the call returns: the generated proof of `n` bytes returned from a call of
+            // this instantiation (for the proof record of a later version that lifts the gate).
+            if let Some(callee) = callee {
+                let cover_def = self.kani_functions[&KaniFunction::Hook(KaniHook::FootprintCover)];
+                let cover = Instance::resolve(cover_def, &GenericArgs(vec![])).unwrap();
+                let msg = body.new_str_operand(
+                    &format!(
+                        "{}{n}{}{}",
+                        kani_metadata::FOOTPRINT_PROOF_GENERATED_COVER_PREFIX,
+                        kani_metadata::FOOTPRINT_GENERATED_COVER_BYTES,
+                        instance_cover_id(callee)
+                    ),
+                    span,
+                );
+                let ret = unit_place(body, span);
+                let mut after = SourceInstruction::Terminator { bb: source.bb() };
+                body.insert_call(
+                    &cover,
+                    &mut after,
+                    InsertPosition::After,
+                    vec![bool_operand(true, span), msg],
+                    ret,
+                );
+                // And one cover per relative placement of the generated pointers in the buffer
+                // that the window admits, each reached by an execution that returns with its
+                // pointers there: the record counts the proof only if every one is, since a
+                // precondition can cut every execution of a placement. With more placements than
+                // `FP_MAX_PLACEMENTS`, none: the record does not count the proof.
+                let sizes: Vec<Option<(u64, u64)>> = generated
+                    .iter()
+                    .map(|(_, ty)| {
+                        let pointee = ty.kind().builtin_deref(true)?.ty;
+                        let shape = pointee.layout().ok()?.shape();
+                        Some((shape.size.bytes() as u64, shape.abi_align))
+                    })
+                    .collect();
+                if let Some(sizes) = sizes.into_iter().collect::<Option<Vec<_>>>()
+                    && let Some(keys) = generated_placements(&sizes, n)
+                {
+                    let place_def =
+                        self.kani_functions[&KaniFunction::Model(KaniModel::WatchedFpGenPlacement)];
+                    let placement = Instance::resolve(place_def, &GenericArgs(vec![])).unwrap();
+                    let index = body.new_local(Ty::usize_ty(), span, Mutability::Not);
+                    let args = vec![
+                        body.new_uint_operand(generated.len() as u128, UintTy::U8, span),
+                        body.new_uint_operand(n as u128, UintTy::Usize, span),
+                    ];
+                    body.insert_call(
+                        &placement,
+                        &mut after,
+                        InsertPosition::After,
+                        args,
+                        Place::from(index),
+                    );
+                    let total = keys.len();
+                    for (number, key) in keys.into_iter().enumerate() {
+                        let key = body.new_uint_operand(key as u128, UintTy::Usize, span);
+                        let reached = body.insert_binary_op(
+                            BinOp::Eq,
+                            Operand::Copy(Place::from(index)),
+                            key,
+                            &mut after,
+                            InsertPosition::After,
+                        );
+                        let msg = body.new_str_operand(
+                            &format!(
+                                "{}{n}{}{}{}{number} of {total}",
+                                kani_metadata::FOOTPRINT_PROOF_PLACEMENT_COVER_PREFIX,
+                                kani_metadata::FOOTPRINT_GENERATED_COVER_BYTES,
+                                instance_cover_id(callee),
+                                kani_metadata::FOOTPRINT_PLACEMENT_COVER_INDEX,
+                            ),
+                            span,
+                        );
+                        let ret = unit_place(body, span);
+                        body.insert_call(
+                            &cover,
+                            &mut after,
+                            InsertPosition::After,
+                            vec![Operand::Move(Place::from(reached)), msg],
+                            ret,
+                        );
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// At most this many placement covers per call of a generated pointer harness.
+const FP_MAX_PLACEMENTS: usize = 1024;
+
+/// The relative placements in the buffer of `n` bytes of the pointers that the generated pointer
+/// harness makes, each with its pointee's size and alignment in `sizes` (in order), with at least
+/// two of them in the buffer: the numbers `watched_fp_gen_placement` gives them (with `w = n + 1`,
+/// the sum over those in the buffer of `(1 + offset - min) * w^i`). Every aligned placement of
+/// those in the buffer whose pointees fit gives one; `None` if there are more than
+/// `FP_MAX_PLACEMENTS`, more pointers than the library records (8), or a number would overflow.
+fn generated_placements(sizes: &[(u64, u64)], n: u64) -> Option<Vec<u64>> {
+    let k = sizes.len();
+    if !(2..=8).contains(&k) {
+        return None;
+    }
+    let w = n.checked_add(1)?;
+    let mut scales = vec![1u64];
+    for _ in 1..k {
+        scales.push(scales.last()?.checked_mul(w)?);
+    }
+    // The aligned offsets at which each pointer fits in the buffer.
+    let offsets: Vec<Vec<u64>> = sizes
+        .iter()
+        .map(|(size, align)| {
+            let align = (*align).max(1);
+            (0..n).step_by(align as usize).filter(|offset| offset + size <= n).collect()
+        })
+        .collect();
+    let mut keys = std::collections::BTreeSet::new();
+    for subset in 1u32..(1 << k) {
+        if subset.count_ones() < 2 {
+            continue;
+        }
+        let members: Vec<usize> = (0..k).filter(|i| subset & (1 << i) != 0).collect();
+        // Every combination of the members' offsets (an odometer over their offset lists).
+        if members.iter().any(|&i| offsets[i].is_empty()) {
+            continue;
+        }
+        let mut at = vec![0usize; members.len()];
+        'combinations: loop {
+            let chosen: Vec<u64> = members.iter().zip(&at).map(|(&i, &j)| offsets[i][j]).collect();
+            let min = *chosen.iter().min()?;
+            let mut key = 0u64;
+            for (&i, offset) in members.iter().zip(&chosen) {
+                key = key.checked_add((1 + offset - min).checked_mul(scales[i])?)?;
+            }
+            keys.insert(key);
+            if keys.len() > FP_MAX_PLACEMENTS {
+                return None;
+            }
+            // The next combination, if any.
+            let mut digit = 0;
+            loop {
+                if digit == members.len() {
+                    break 'combinations;
+                }
+                at[digit] += 1;
+                if at[digit] < offsets[members[digit]].len() {
+                    break;
+                }
+                at[digit] = 0;
+                digit += 1;
+            }
+        }
+    }
+    Some(keys.into_iter().collect())
+}
+
+/// Whether the generated pointer harness generates an argument of type `ty`: a raw pointer to a
+/// sized type aligned to at most 16 bytes (its buffer's alignment). References keep the
+/// harness's own pointers: the stub's placement check only counts unprotected sources, and a
+/// reference whose entry retag protects all its bytes is not one (`footprint_args_generated`).
+fn generated_pointer(ty: Ty) -> bool {
+    let kind = ty.kind();
+    if !kind.is_raw_ptr() {
+        return false;
+    }
+    let pointee = kind.builtin_deref(true).unwrap().ty;
+    pointee.layout().is_ok_and(|layout| {
+        let shape = layout.shape();
+        shape.is_sized() && shape.abi_align <= 16
+    })
+}
+
+/// Whether the generated pointer harness generates every argument of `owner` that can be an
+/// unprotected source (see `generated_pointer`): otherwise its proof does not cover every
+/// placement of those sources, and the stub's placement check has no exception for it. Arguments
+/// without pointers do not matter, nor do references whose entry retag protects every byte
+/// (`&mut T` with `T: Unpin`, `&T` with `T: Freeze`), which the placement check does not count,
+/// if their pointees hold no pointers (`protected_reference`).
+fn footprint_args_generated(
+    tcx: TyCtxt,
+    owner: rustc_span::def_id::DefId,
+    instance: Instance,
+) -> bool {
+    let Some(args) = owner_args(tcx, instance) else { return false };
+    let args = tcx.mk_args(&args);
+    let sig = tcx.instantiate_bound_regions_with_erased(
+        tcx.fn_sig(owner).instantiate(tcx, args).skip_normalization(),
+    );
+    sig.inputs().iter().all(|input| {
+        let input = tcx
+            .normalize_erasing_regions(TypingEnv::fully_monomorphized(), Unnormalized::new(*input));
+        let stable = rustc_internal::stable(input);
+        generated_pointer(stable) || holds_no_pointers(stable, 0) || protected_reference(tcx, input)
+    })
+}
+
+/// Whether a reference argument of type `ty` is protected at every byte of its pointee by its
+/// entry retag: `&mut T` with `T: Unpin` and `T: UnsafeUnpin` (the predicate of the retag,
+/// `Instrumenter::is_unpin`: a manual `Unpin` impl on a type that holds a `PhantomPinned` does not
+/// make its `&mut` protected), `&T` with `T: Freeze` (the stub's placement check does not count
+/// it). Its pointee must also hold no pointers: the generated pointer harness places the
+/// reference, not the pointers stored in its pointee, which the placement check for lifting the
+/// gate (not done in this version) counts as pointers it does not generate (`stored_pointers`).
+fn protected_reference<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
+    use rustc_middle::ty::TyKind as InternalTyKind;
+    let typing_env = TypingEnv::fully_monomorphized();
+    let no_pointers =
+        |pointee: rustc_middle::ty::Ty<'tcx>| holds_no_pointers(rustc_internal::stable(pointee), 0);
+    match ty.kind() {
+        InternalTyKind::Ref(_, pointee, mutability) if mutability.is_mut() => {
+            pointee.is_unpin(tcx, typing_env)
+                && pointee.is_unsafe_unpin(tcx, typing_env)
+                && no_pointers(*pointee)
+        }
+        InternalTyKind::Ref(_, pointee, _) => {
+            pointee.is_freeze(tcx, typing_env) && no_pointers(*pointee)
+        }
+        _ => false,
+    }
+}
+
+/// The generic arguments of `owner` at `instance`, without regions: `instance` is a closure of
+/// `owner`'s contract (the arguments of the function that encloses it), or `owner` itself.
+fn owner_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance,
+) -> Option<Vec<rustc_middle::ty::GenericArg<'tcx>>> {
+    use rustc_middle::ty::TyKind as InternalTyKind;
+    let internal = rustc_internal::internal(tcx, instance);
+    match tcx.type_of(internal.def_id()).instantiate(tcx, internal.args).skip_normalization().kind()
+    {
+        InternalTyKind::Closure(_, closure_args) => Some(
+            closure_args
+                .as_closure()
+                .parent_args()
+                .iter()
+                .map(|arg| tcx.erase_and_anonymize_regions(*arg))
+                .collect(),
+        ),
+        // The function itself (the body that calls a footprint stub's closure).
+        InternalTyKind::FnDef(_, args) => Some(
+            args.skip_binder().iter().map(|arg| tcx.erase_and_anonymize_regions(arg)).collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The `proof_for_contract` harnesses among `harnesses` that prove the footprint stub
+/// `instance` (a closure of `owner`): all of them if `owner` is not generic, else those that call
+/// `owner` directly at the stub's instantiation (a proof covers the instantiation it calls only).
+/// `None` if there is none, else the largest buffer of their generated pointers (the window of
+/// the stub's placement check: another instantiation's generated harness does not cover this one).
+fn proved_window(
+    tcx: TyCtxt,
+    owner: rustc_span::def_id::DefId,
+    instance: Instance,
+    harnesses: &[(rustc_span::def_id::DefId, u64)],
+) -> Option<u64> {
+    use rustc_middle::mir::TerminatorKind as InternalTerminator;
+    use rustc_middle::ty::TyKind as InternalTyKind;
+    let generic = tcx.generics_of(owner).count() != 0;
+    let wanted = if generic { Some(owner_args(tcx, instance)?) } else { None };
+    let proves = |harness: &rustc_span::def_id::DefId| {
+        let Some(wanted) = &wanted else { return true };
+        if !tcx.is_mir_available(*harness) {
+            return false;
+        }
+        let mir = tcx.optimized_mir(*harness);
+        mir.basic_blocks.iter().any(|block| match &block.terminator().kind {
+            InternalTerminator::Call { func, .. } => match func.ty(&mir.local_decls, tcx).kind() {
+                InternalTyKind::FnDef(def, args) if *def == owner => {
+                    let args: Vec<_> = args
+                        .skip_binder()
+                        .iter()
+                        .map(|arg| tcx.erase_and_anonymize_regions(arg))
+                        .collect();
+                    &args == wanted
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    };
+    harnesses.iter().filter(|(harness, _)| proves(harness)).map(|(_, window)| *window).max()
 }
 
 /// One step of a path to a pointer inside a local of aggregate type.
@@ -633,6 +1626,21 @@ enum Action {
     UnionObject { local: Local },
     /// A specification starts (`enter`) or ends: see `aliasing_spec`.
     Spec { enter: bool },
+    /// The tag of a pointer that the generated pointer harness made (`footprint_gen`): `arg_tag`
+    /// if it is the argument it kept, `buf_tag` if it points into the buffer `buf`.
+    FpGenTag {
+        tag_local: Local,
+        result: Operand,
+        buf: Operand,
+        arg_tag: TagValue,
+        buf_tag: TagValue,
+    },
+    /// At the entry of a body that brackets contract clauses: record the depth of specification
+    /// mode in `depth` (`aliasing_spec_depth`).
+    SpecDepth { depth: Local },
+    /// Where that body returns: specification mode is back at the depth of its entry, or the
+    /// call fails as unsupported (a bracket that never ended would keep the checks off).
+    SpecBalance { depth: Local },
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
     LoopEntry { snapshot: Local },
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
@@ -690,6 +1698,127 @@ enum Action {
     /// Retrieve the tag of the pointer returned by a call.
     /// `targets` lists, for each tag local, which pointer of the returned value it receives.
     TakeRets { callee: CallKey, targets: Vec<(usize, Local)> },
+    /// An item of a footprint (`kani::internal::footprint_item`): an access through the pointer at
+    /// `ptr`, tagged `tag`, whose pointee has type `pointee`, over its whole pointee (`unit` 0),
+    /// elements `lo..hi` of `elem` bytes (`unit` 1) or bytes `lo..hi` (`unit` 2). In the proof's
+    /// simulation (`phase` 0), for the stub's placement check (`phase` 1, with the source's
+    /// protection `prot`, its pointee's `UnsafeCell` bytes `cell_mask`, whether that is `Freeze`,
+    /// its size `psize` and alignment `align`; see `watched_fp_place`), or as the stub's access
+    /// (`phase` 2).
+    FpItem {
+        phase: u8,
+        ptr: Place,
+        pointee: Ty,
+        tag: TagValue,
+        lo: Operand,
+        hi: Operand,
+        elem: u64,
+        unit: u8,
+        is_write: bool,
+        prot: u8,
+        cell_mask: u64,
+        freeze: bool,
+        psize: u64,
+        align: u64,
+        /// Which of the footprint's distinct sources the item goes through.
+        source: u8,
+        /// The source is a raw pointer argument of the function's own, which the generated
+        /// pointer harness places. Any other unprotected source (a field of an argument, a static,
+        /// an argument of another type) voids the placement check's exception for that harness.
+        generated: bool,
+    },
+    /// A step of a footprint without a source (`kani::internal::footprint_mark`).
+    FpMark { phase: u8 },
+    /// The start of a footprint stub, at its entry (`AliasingPass::transform`): before anything
+    /// its clauses do, wherever its mark (mark 3) is.
+    FpStubStart,
+    /// The source of keep `keep` of the proof's footprint, tagged `tag`, at the snapshot
+    /// (`kani::internal::footprint_keep_source`).
+    FpKeepSrc { tag: TagValue, keep: u8 },
+    /// A `where` clause of keep `keep`: permission `perm` at the range `lo..hi` (`unit`, `elem`
+    /// as for `FpItem`) of the source pointer `ptr`, in the proof or in a stub (`stub`).
+    FpKeepWhere {
+        ptr: Place,
+        pointee: Ty,
+        lo: Operand,
+        hi: Operand,
+        elem: u64,
+        unit: u8,
+        perm: u8,
+        keep: u8,
+        stub: bool,
+    },
+    /// The pointer at `ptr`, tagged `tag`, that keep `keep` keeps at the end of the proof's
+    /// body, of kind `kind`, with the `as` permission `perm`, the `UnsafeCell` bytes
+    /// `cell_mask` of its pointee `pointee` (`freeze` if none), and the keep `other` of a
+    /// `same(ret...)` (`kani::internal::footprint_kept`).
+    FpKept {
+        tag: TagValue,
+        ptr: Place,
+        pointee: Ty,
+        keep: u8,
+        kind: u8,
+        perm: u8,
+        cell_mask: u64,
+        freeze: bool,
+        other: u8,
+    },
+    /// Keep `keep` of a stub: the pointer at `ptr` gets the tag the keep gives from the source's
+    /// tag `src` (`kani::internal::footprint_keep_stub`), in shadow memory.
+    FpKeep {
+        src: TagValue,
+        ptr: Place,
+        pointee: Ty,
+        keep: u8,
+        kind: u8,
+        perm: u8,
+        cell_mask: u64,
+        freeze: bool,
+        other: u8,
+    },
+    /// A call through a function pointer or `dyn` (`drop` false), or a drop that may drop a trait
+    /// object (`drop`), whose drop is called through its vtable: undecided in the proof of a
+    /// footprint (the harness chose the callee, and other callers may pass others).
+    FpIndirect { drop: bool },
+    /// An allocation of `size` bytes at `ptr` (no tag of the proof's caller is above it).
+    FpAlloc { ptr: Operand, size: Operand },
+    /// The allocation of `local`, of `size` bytes (no tag of the proof's caller is above it).
+    FpAllocLocal { local: Local, size: u64 },
+    /// A cover before (`returned` false) or after (`returned` true) a call that a footprint stub
+    /// replaces, at `site`: the driver fails the harness if an execution reaches the call and none
+    /// returns from it, since the stub's postcondition then makes every later check vacuous.
+    FpCover { returned: bool, site: String },
+    /// The start of the placement check of a call that a footprint stub replaces, for lifting the
+    /// gate (which this version does not do), in the replaced function's body.
+    FpArgsBegin,
+    /// One pointer of the arguments of that call, with its tag: whether it points into the
+    /// tracked object, where, and whether the generated pointer harness generates it. `ptr` is
+    /// `None` for a pointer the check cannot find, which makes the placement uncovered.
+    FpArg { tag: TagValue, ptr: Option<Place>, generated: bool, align: u64 },
+    /// The end of the placement check: the call's placement is one the proof of the footprint
+    /// covered, with the window of its generated pointer harnesses (0 if none).
+    FpArgsEnd { window: u64 },
+    /// Assume mode on or off, around the entry retags and the protector ends of the function whose
+    /// footprint the unit proves.
+    FpAssume { on: bool },
+    /// The start of the check, at the top-level call of the function whose footprint the unit
+    /// proves, that each pointer of its arguments is alone in its allocation.
+    FpSepBegin,
+    /// One pointer of those arguments (`None` for one the check cannot find, which fails it).
+    FpSep { ptr: Option<Place> },
+    /// The end of that check: a cover that some execution satisfies it
+    /// (`kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX`).
+    FpSepEnd,
+    /// The top-level return of that function: a cover that some execution reaches it
+    /// (`kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX`).
+    FpProofReturned,
+    /// The return of that function.
+    FpLeave,
+    /// One of a footprint stub's or proof's ghost flags (`Instrumenter::fp_gate_ran`) is `value`.
+    FpSetFlag { local: Local, value: bool },
+    /// A return of a footprint stub or proof: fail as unsupported, with `msg`, and stop the
+    /// execution, unless every flag in `flags` is set.
+    FpReturnCheck { flags: Vec<Local>, msg: &'static str },
 }
 
 struct Instrumenter<'a, 'tcx> {
@@ -738,6 +1867,9 @@ struct Instrumenter<'a, 'tcx> {
     /// The bindings of loop modifies clauses (`loop_modifies_bindings`), whose values are not
     /// retagged.
     modifies_bindings: HashSet<Local>,
+    /// The temporaries that carry the targets of loop modifies clauses into their bindings
+    /// (`loop_modifies_temps`), whose values are not retagged either.
+    modifies_temps: HashSet<Local>,
     /// Compiler temporaries whose tags no other pointer holds (`owned_tag_locals`).
     owned_temps: HashSet<Local>,
     /// Whether no other pointer holds the tags of the returned value where the function returns
@@ -753,6 +1885,29 @@ struct Instrumenter<'a, 'tcx> {
     /// caller's tags, which may be `EXPOSED_TAG` even where `may_exposed` says the retag's
     /// result never is.
     entry_parents: HashSet<Local>,
+    /// Footprint contracts in this body (`FpContext`).
+    fp: FpContext,
+    /// For the function whose footprint the unit proves: the ghost local with the status of its
+    /// call (`watched_fp_enter`: 1 for the top-level call).
+    fp_status: Option<Local>,
+    /// For the same function: whether this call has each pointer of its arguments alone in its
+    /// allocation (`Action::FpSepEnd`), for the cover at its return.
+    fp_sep: Option<Local>,
+    /// For a body that brackets contract clauses: the depth of specification mode at its entry
+    /// (`Action::SpecDepth`).
+    spec_depth: Option<Local>,
+    /// For a footprint stub (a body with mark 3): ghost flags that its gate and the end of its keeps
+    /// (mark 13) set, and for a footprint proof's check closure (a body with mark 0): one that its
+    /// end check (mark 2) sets. Every return of the body checks them (`Action::FpReturnCheck`): a
+    /// body that left before its checks, by a way out of a contract clause that the macros do not
+    /// close, would fail nothing.
+    fp_gate_ran: Option<Local>,
+    fp_keeps_ran: Option<Local>,
+    fp_end_ran: Option<Local>,
+    /// The instantiation of this body, as the covers of footprint contracts name it.
+    instance_id: String,
+    /// The name of the instrumented function, for the covers around footprint stubs.
+    name: String,
 }
 
 impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
@@ -797,16 +1952,70 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             dead_at_storage_dead: HashSet::new(),
             spec_locals: HashSet::new(),
             modifies_bindings: HashSet::new(),
+            modifies_temps: HashSet::new(),
             owned_temps: HashSet::new(),
             ret_owned: false,
             locals: body.locals().to_vec(),
             may_exposed: None,
             entry_parents: HashSet::new(),
+            name: crate::kani_middle::strip_local_crate_prefix(instance.name()),
+            fp: FpContext::default(),
+            fp_status: None,
+            fp_sep: None,
+            spec_depth: None,
+            fp_gate_ran: None,
+            fp_keeps_ran: None,
+            fp_end_ran: None,
+            instance_id: instance_cover_id(instance),
         }
     }
 
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
         let span = body.blocks()[0].terminator.source_info.span;
+        // A body that brackets contract clauses (`enter_contract_clause_guard`, which only the
+        // contract macros may call) must leave specification mode as it found it: a bracket
+        // whose guard is never dropped would keep the checks off after the clause.
+        let brackets = body.blocks().iter().any(|block| match &block.terminator.kind {
+            TerminatorKind::Call { func, .. } => fn_def(body, func).is_some_and(|(def, _)| {
+                KaniFunction::try_from(def)
+                    == Ok(KaniFunction::Model(KaniModel::EnterContractClauseGuard))
+            }),
+            _ => false,
+        });
+        if brackets {
+            self.spec_depth =
+                Some(body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut));
+        }
+        if self.fp.target {
+            self.fp_status =
+                Some(body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut));
+            self.fp_sep = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+        }
+        // A footprint stub's or proof's own closure: by the marks it holds (Kani's hooks).
+        if self.fp.enabled {
+            let phases: HashSet<u128> = body
+                .blocks()
+                .iter()
+                .filter_map(|block| match &block.terminator.kind {
+                    TerminatorKind::Call { func, args, .. }
+                        if direct_callee(body, func).is_some_and(|instance| {
+                            KaniFunction::try_from(instance)
+                                == Ok(KaniFunction::Model(KaniModel::FootprintMark))
+                        }) =>
+                    {
+                        args.first().and_then(const_uint)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if phases.contains(&3) {
+                self.fp_gate_ran = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+                self.fp_keeps_ran = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+            }
+            if phases.contains(&0) {
+                self.fp_end_ran = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+            }
+        }
         self.union_locals = self
             .address_taken
             .iter()
@@ -908,6 +2117,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     &mut entry_unsupported,
                 );
             }
+        }
+        // The contract machinery of a function with a footprint passes its arguments' tags on
+        // unchanged (`FpContext::transparent`).
+        if self.fp.transparent {
+            entry_retags.clear();
+            entry_unsupported.clear();
         }
         self.protector_tags = entry_retags.iter().map(|(.., protector)| *protector).collect();
         // The copy of the returned value into the caller's place retags it (`return_retags`).
@@ -1057,7 +2272,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         for (bb, block) in blocks.iter().enumerate() {
             self.drop_reached = drop_reached_at[bb].clone();
             for (idx, stmt) in block.statements.iter().enumerate() {
-                let (mut before, after) = self.statement_actions(body, &stmt.kind);
+                let (mut before, mut after) = self.statement_actions(body, &stmt.kind);
                 if let StatementKind::StorageDead(local) = &stmt.kind
                     && pointed_to.contains(local)
                     && !self.spec_locals.contains(local)
@@ -1066,6 +2281,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         .or_insert_with(|| strongly_connected(&blocks, bb).contains(&bb))
                 {
                     before.push(Action::StorageEnd { local: *local });
+                }
+                // In the proof of a footprint, new memory has no tag of the caller above it: any
+                // new local a pointer can point to, including those only their drop glue reaches.
+                if self.fp.proof_unit
+                    && let StatementKind::StorageLive(local) = &stmt.kind
+                    && pointed_to.contains(local)
+                    && let Some(action) = self.fp_alloc_local(body, *local)
+                {
+                    after.push(action);
                 }
                 if !before.is_empty() || !after.is_empty() {
                     work.push((SourceInstruction::Statement { idx, bb }, before, after));
@@ -1083,6 +2307,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 block.terminator.source_info.span,
                 reached_at_calls.get(&bb).unwrap_or(&no_locals),
             );
+            // A direct call of a function that a footprint stub replaces in this unit: covers
+            // before and after it (`Action::FpCover`).
+            if let TerminatorKind::Call { func, .. } = &block.terminator.kind
+                && let Some(callee) = direct_callee(body, func)
+                && self.pass.footprints.as_ref().is_some_and(|footprints| {
+                    footprints
+                        .stubbed
+                        .contains(&rustc_internal::internal(self.tcx, callee.def.def_id()))
+                })
+            {
+                let site = format!(
+                    "of `{}` in `{}` (block {bb})",
+                    crate::kani_middle::strip_local_crate_prefix(callee.name()),
+                    self.name
+                );
+                before.insert(0, Action::FpCover { returned: false, site: site.clone() });
+                after.insert(0, Action::FpCover { returned: true, site });
+            }
             // The retags of the returned value, before the protectors end (`return_retags`).
             if matches!(block.terminator.kind, TerminatorKind::Return)
                 && !retagged_on_edges.contains(&bb)
@@ -1273,6 +2515,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // tags in use, picks up the tags of its pointer arguments and gives every other pointer
         // local the unknown tag.
         let mut source = SourceInstruction::Terminator { bb: 0 };
+        if let Some(depth) = self.spec_depth {
+            self.insert(body, Action::SpecDepth { depth }, &mut source, InsertPosition::Before);
+        }
+        for local in [self.fp_gate_ran, self.fp_keeps_ran, self.fp_end_ran].into_iter().flatten() {
+            let action = Action::FpSetFlag { local, value: false };
+            self.insert(body, action, &mut source, InsertPosition::Before);
+        }
         if is_harness {
             let init = self.model(KaniModel::AliasingInitialize, vec![]);
             let ret = unit_place(body, span);
@@ -1287,6 +2536,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 vec![]
             };
             body.insert_call(&init, &mut source, InsertPosition::Before, args, ret);
+            if self.fp.enabled {
+                let init = self.model(KaniModel::WatchedFpInit, vec![]);
+                let ret = unit_place(body, span);
+                let lift_gate = bool_operand(self.pass.footprints_lift_gate, span);
+                body.insert_call(&init, &mut source, InsertPosition::Before, vec![lift_gate], ret);
+            }
+            // A proof of a footprint run without `-Z aliasing-footprints` would verify any
+            // footprint: it fails closed instead.
+            if let Some(target) = &self.pass.footprint_unchecked {
+                let msg = format!(
+                    "Kani's aliasing checks cannot check this proof: the footprint of `{target}` \
+                     is only checked with `-Z aliasing-footprints`, and footprint stubs rely on it"
+                );
+                self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+            }
         }
         if let Some(frame_count) = self.frame_count {
             let frame_enter = self.model(KaniModel::AliasingFrameEnter, vec![]);
@@ -1316,10 +2580,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
         // The pointers inside the arguments get the tags of their slots.
         let has_pointer_args = arg_slots.values().any(|index| *index < MAX_ARG_TAGS);
+        let mut caller_tags = vec![];
+        // Whether a pointer of the arguments gets no tag from the caller (past `MAX_ARG_TAGS`): it
+        // has the unknown tag, while another pointer that the caller passed from the same
+        // variable, with a slot, has the variable's tag. (A part of an argument that the tracked
+        // paths leave out is left out of every argument of its type alike.)
+        let mut untagged = false;
         for local in 1..=body.arg_count() {
             for path in self.flat_paths(body.locals()[local].ty) {
                 let key = (local, path);
                 let Some(index) = caller_tag_slot(&key) else {
+                    untagged = true;
                     // The caller passes no tag for it: the pointer has the unknown tag (its tag
                     // local would otherwise hold any value).
                     if let Some(tag_local) = arg_tag_local(&self.tags, &key) {
@@ -1349,12 +2620,121 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     args,
                     Place::from(tag_local),
                 );
+                caller_tags.push(tag_local);
             }
         }
         if has_pointer_args {
             let end_args = self.model(KaniModel::AliasingEndArgs, vec![]);
             let ret = unit_place(body, span);
             body.insert_call(&end_args, &mut source, InsertPosition::Before, vec![], ret);
+        }
+        // The function whose footprint the unit proves: at its top-level call, the state becomes
+        // the most general caller's, and so do its argument tags.
+        if let Some(status) = self.fp_status {
+            let enter = self.model(KaniModel::WatchedFpEnter, vec![]);
+            body.insert_call(
+                &enter,
+                &mut source,
+                InsertPosition::Before,
+                vec![],
+                Place::from(status),
+            );
+            // The proof of a recursive function's footprint is not supported yet: it fails closed
+            // at the top-level call, before the machinery of the recursion (its tracker static,
+            // the stubs of the inner calls) runs on the most general caller's state.
+            if self.fp.recursive {
+                let one = body.new_uint_operand(1, UintTy::U8, span);
+                let not_top = body.insert_binary_op(
+                    BinOp::Ne,
+                    Operand::Copy(Place::from(status)),
+                    one,
+                    &mut source,
+                    InsertPosition::Before,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    &mut source,
+                    InsertPosition::Before,
+                    Some(not_top),
+                    MSG_FP_RECURSION_PROOF,
+                );
+            }
+            // An inner call (status 2) is recursion, also without `#[kani::recursion]`: Kani's
+            // contracts then check the inner call too, which assumes its precondition and cuts
+            // the executions where it does not hold. It fails closed, before that assumption.
+            let two = body.new_uint_operand(2, UintTy::U8, span);
+            let not_inner = body.insert_binary_op(
+                BinOp::Ne,
+                Operand::Copy(Place::from(status)),
+                two,
+                &mut source,
+                InsertPosition::Before,
+            );
+            body.insert_check(
+                &self.pass.unknown_check_type,
+                &mut source,
+                InsertPosition::Before,
+                Some(not_inner),
+                MSG_FP_RECURSION_INNER,
+            );
+            // The stub soundness proof's havoc of the arguments' tags, which keeps unknown ones
+            // unknown (`watched_fp_havoc_tag`), needs the arguments that the caller passes from one
+            // variable to be all unknown or all known, as their one tag makes them, unless one of
+            // them gets no tag: such a proof fails closed at the top-level call.
+            if untagged {
+                let one = body.new_uint_operand(1, UintTy::U8, span);
+                let not_top = body.insert_binary_op(
+                    BinOp::Ne,
+                    Operand::Copy(Place::from(status)),
+                    one,
+                    &mut source,
+                    InsertPosition::Before,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    &mut source,
+                    InsertPosition::Before,
+                    Some(not_top),
+                    MSG_FP_UNTAGGED_ARG,
+                );
+            }
+            let havoc = self.model(KaniModel::WatchedFpHavocTag, vec![]);
+            for tag_local in caller_tags {
+                let args =
+                    vec![Operand::Copy(Place::from(status)), Operand::Copy(Place::from(tag_local))];
+                body.insert_call(
+                    &havoc,
+                    &mut source,
+                    InsertPosition::Before,
+                    args,
+                    Place::from(tag_local),
+                );
+            }
+        }
+        // In the proof of a footprint: the locals a pointer can point to (whose address is taken,
+        // or that are dropped in place) and whose storage is never started are allocated when the
+        // function starts (no tag of the caller is above them), the arguments among them too.
+        if self.fp.proof_unit {
+            let with_storage: HashSet<Local> = body
+                .blocks()
+                .iter()
+                .flat_map(|block| &block.statements)
+                .filter_map(|stmt| match stmt.kind {
+                    StatementKind::StorageLive(local) => Some(local),
+                    _ => None,
+                })
+                .collect();
+            let mut locals: Vec<Local> =
+                pointed_to.iter().copied().filter(|local| !with_storage.contains(local)).collect();
+            locals.sort();
+            for local in locals {
+                if let Some(action) = self.fp_alloc_local(body, local) {
+                    self.insert(body, action, &mut source, InsertPosition::Before);
+                }
+            }
+        }
+        if self.fp_status.is_some() {
+            self.insert(body, Action::FpAssume { on: true }, &mut source, InsertPosition::Before);
         }
         for guard in entry_unsupported {
             self.insert(
@@ -1383,6 +2763,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 InsertPosition::Before,
             );
         }
+        if self.fp_status.is_some() {
+            self.insert(body, Action::FpAssume { on: false }, &mut source, InsertPosition::Before);
+        }
         // The tags of the arguments whose address is taken go to shadow memory.
         let mut entry_tags: Vec<(PathKey, Local)> = entry_tags.into_iter().collect();
         entry_tags.sort();
@@ -1400,6 +2783,113 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             for action in actions {
                 self.insert(body, action, &mut source, InsertPosition::Before);
             }
+        }
+        // A function that a footprint stub replaces: the placement check for lifting the gate
+        // (which this version does not do) on the pointers of its arguments, and on those stored
+        // in their pointees (`stored_pointers`), after their entry retags and once the tags of
+        // those whose address is taken are in shadow memory (`Action::FpArg`).
+        if let Some(window) = self.fp.stub_args {
+            self.insert(body, Action::FpArgsBegin, &mut source, InsertPosition::Before);
+            for local in 1..=body.arg_count() {
+                let ty = body.locals()[local].ty;
+                for path in self.flat_paths(ty) {
+                    let tag = self.place_ptr_tag(&Place::from(local), &path);
+                    let ptr = self
+                        .path_place_from(&Place::from(local), ty, &path)
+                        .filter(|(_, guard)| guard.is_empty())
+                        .map(|(place, _)| place);
+                    let pointee = ptr.as_ref().and_then(|place| {
+                        place.ty(body.locals()).ok()?.kind().builtin_deref(true).map(|d| d.ty)
+                    });
+                    let align = pointee
+                        .and_then(|pointee| pointee.layout().ok())
+                        .map(|layout| layout.shape().abi_align)
+                        .unwrap_or(1);
+                    let generated = path.is_empty() && generated_pointer(ty);
+                    let ptr = if pointee.is_some() { ptr } else { None };
+                    self.insert(
+                        body,
+                        Action::FpArg { tag, ptr, generated, align },
+                        &mut source,
+                        InsertPosition::Before,
+                    );
+                    // The pointers stored in its pointee, which no harness generates.
+                    for stored in self.stored_pointers(body, &Place::from(local), ty, &path) {
+                        let action = match stored {
+                            Some((tag, ptr, align)) => {
+                                Action::FpArg { tag, ptr: Some(ptr), generated: false, align }
+                            }
+                            None => Action::FpArg {
+                                tag: TagValue::Const(UNKNOWN_TAG),
+                                ptr: None,
+                                generated: false,
+                                align: 1,
+                            },
+                        };
+                        self.insert(body, action, &mut source, InsertPosition::Before);
+                    }
+                }
+                // A pointer that the paths do not list (in a union, too deep, past the path
+                // bound) is not counted: the argument is unknown, and the call stays GATED.
+                if !self.flat_paths_complete(ty) {
+                    self.insert(
+                        body,
+                        Action::FpArg {
+                            tag: TagValue::Const(UNKNOWN_TAG),
+                            ptr: None,
+                            generated: false,
+                            align: 1,
+                        },
+                        &mut source,
+                        InsertPosition::Before,
+                    );
+                }
+            }
+            self.insert(body, Action::FpArgsEnd { window }, &mut source, InsertPosition::Before);
+        }
+        // The function whose footprint the unit proves: whether its top-level call has each pointer
+        // of its arguments, and each one stored in their pointees (`stored_pointers`), alone in its
+        // allocation, a cover for a later version that lifts the gate (where at most one pointer
+        // points into the tracked object, its placement check assumes the proof had such a call).
+        if self.fp_status.is_some() {
+            self.insert(body, Action::FpSepBegin, &mut source, InsertPosition::Before);
+            for local in 1..=body.arg_count() {
+                let ty = body.locals()[local].ty;
+                for path in self.flat_paths(ty) {
+                    let ptr = self
+                        .path_place_from(&Place::from(local), ty, &path)
+                        .filter(|(_, guard)| guard.is_empty())
+                        .map(|(place, _)| place)
+                        .filter(|place| {
+                            place
+                                .ty(body.locals())
+                                .ok()
+                                .is_some_and(|ty| ty.kind().builtin_deref(true).is_some())
+                        });
+                    self.insert(body, Action::FpSep { ptr }, &mut source, InsertPosition::Before);
+                    // The pointers stored in its pointee, as in the placement check.
+                    for stored in self.stored_pointers(body, &Place::from(local), ty, &path) {
+                        let ptr = stored.map(|(_, ptr, _)| ptr);
+                        self.insert(
+                            body,
+                            Action::FpSep { ptr },
+                            &mut source,
+                            InsertPosition::Before,
+                        );
+                    }
+                }
+                // As for the placement check: a pointer the paths do not list makes the call not
+                // one with separate arguments.
+                if !self.flat_paths_complete(ty) {
+                    self.insert(
+                        body,
+                        Action::FpSep { ptr: None },
+                        &mut source,
+                        InsertPosition::Before,
+                    );
+                }
+            }
+            self.insert(body, Action::FpSepEnd, &mut source, InsertPosition::Before);
         }
         let mut keys: Vec<(PathKey, Local)> =
             self.tags.iter().map(|(key, tag)| (key.clone(), *tag)).collect();
@@ -1424,6 +2914,297 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 InsertPosition::Before,
             );
         }
+    }
+
+    /// The allocation of `local` (`Action::FpAlloc`), if it is sized.
+    fn fp_alloc_local(&self, body: &MutableBody, local: Local) -> Option<Action> {
+        let ty = body.locals()[local].ty;
+        if !self.is_sized(ty) {
+            return None;
+        }
+        let size = ty.layout().ok()?.shape().size.bytes() as u64;
+        Some(Action::FpAllocLocal { local, size })
+    }
+
+    /// The pointer that the operand `holder_ptr` of a footprint hook points to the place of (an
+    /// argument, a pointer field of one, a static's pointer, a pointer of the result or a stored
+    /// pointer): the pointer itself, or the pointer inside a `Box` or `NonNull`. A place that
+    /// holds several pointers (a struct) would silently mean its first one: it fails.
+    fn fp_pointer(&self, body: &MutableBody, holder_ptr: &Operand) -> Result<FpPointer, String> {
+        let (Operand::Copy(src) | Operand::Move(src)) = holder_ptr else {
+            return Err("its source is a constant".to_string());
+        };
+        let src_ty = src.ty(body.locals()).unwrap();
+        let Some(holder_ty) = src_ty.kind().builtin_deref(true).map(|deref| deref.ty) else {
+            return Err("its source is not a pointer".to_string());
+        };
+        let mut holder = src.clone();
+        holder.projection.push(ProjectionElem::Deref);
+        let suffix = if is_pointer(holder_ty) {
+            vec![]
+        } else {
+            let mut paths = self.flat_paths(holder_ty).into_iter();
+            match (paths.next(), paths.next()) {
+                (Some(path), None) => path,
+                (None, _) => return Err("its source holds no pointer".to_string()),
+                (Some(_), Some(_)) => {
+                    return Err(
+                        "its source holds several pointers; name the pointer field instead"
+                            .to_string(),
+                    );
+                }
+            }
+        };
+        let Some((ptr, guard)) = self.path_place_from(&holder, holder_ty, &suffix) else {
+            return Err("it cannot find the pointer of its source".to_string());
+        };
+        if !guard.is_empty() {
+            return Err("its source is a pointer inside an enum".to_string());
+        }
+        let tag = self.place_ptr_tag(&holder, &suffix);
+        let ptr_ty = ptr.ty(body.locals()).unwrap();
+        let Some(pointee) = ptr_ty.kind().builtin_deref(true).map(|deref| deref.ty) else {
+            return Err("its source is not a pointer".to_string());
+        };
+        Ok(FpPointer { holder_ty, suffix, ptr, pointee, tag })
+    }
+
+    /// The `UnsafeCell` bytes of a kept pointer's pointee `pointee`, and whether it is `Freeze`.
+    fn fp_cells(&self, pointee: Ty) -> Result<(u64, bool), String> {
+        if !self.is_sized(pointee) {
+            return Err("a pointer it keeps has an unsized pointee".to_string());
+        }
+        let freeze = self.is_freeze(pointee);
+        if freeze {
+            return Ok((0, true));
+        }
+        match self.cell_mask(pointee) {
+            Some(mask) => Ok((mask, false)),
+            None => {
+                Err("it cannot find the `UnsafeCell` bytes of the pointee of a pointer it keeps"
+                    .to_string())
+            }
+        }
+    }
+
+    /// The actions of a footprint hook (`kani::internal::footprint_item`, `footprint_mark` and
+    /// the keeps' `footprint_keep_source`, `footprint_keep_where`, `footprint_kept` and
+    /// `footprint_keep_stub`; see `Action::FpItem`, `Action::FpMark`, `Action::FpKeep*`).
+    fn footprint_actions(
+        &self,
+        body: &MutableBody,
+        model: KaniModel,
+        args: &[Operand],
+    ) -> Vec<Action> {
+        let unsupported = |msg: &str| {
+            vec![Action::Unsupported {
+                msg: format!("Kani's aliasing checks cannot check this footprint: {msg}"),
+            }]
+        };
+        match model {
+            KaniModel::FootprintMark => {
+                let Some(phase) = args.first().and_then(const_uint) else {
+                    return unsupported("its step is not a constant");
+                };
+                return vec![Action::FpMark { phase: phase as u8 }];
+            }
+            KaniModel::FootprintKeepSource => {
+                let Some(keep) = args.get(1).and_then(const_uint) else {
+                    return unsupported("its keep is not given by constants");
+                };
+                return match self.fp_pointer(body, &args[0]) {
+                    Ok(pointer) => vec![Action::FpKeepSrc { tag: pointer.tag, keep: keep as u8 }],
+                    Err(msg) => unsupported(&msg),
+                };
+            }
+            KaniModel::FootprintKeepWhere => {
+                let (Some(unit), Some(perm), Some(keep), Some(stub)) = (
+                    const_uint(&args[3]),
+                    const_uint(&args[4]),
+                    const_uint(&args[5]),
+                    const_bool(&args[6]),
+                ) else {
+                    return unsupported("its `where` clause is not given by constants");
+                };
+                let pointer = match self.fp_pointer(body, &args[0]) {
+                    Ok(pointer) => pointer,
+                    Err(msg) => return unsupported(&msg),
+                };
+                let elem = match self.fp_elem(pointer.pointee, unit as u8) {
+                    Ok(elem) => elem,
+                    Err(msg) => return unsupported(&msg),
+                };
+                return vec![Action::FpKeepWhere {
+                    ptr: pointer.ptr,
+                    pointee: pointer.pointee,
+                    lo: args[1].clone(),
+                    hi: args[2].clone(),
+                    elem,
+                    unit: unit as u8,
+                    perm: perm as u8,
+                    keep: keep as u8,
+                    stub,
+                }];
+            }
+            KaniModel::FootprintKept | KaniModel::FootprintKeepStub => {
+                let stub = model == KaniModel::FootprintKeepStub;
+                let first = if stub { 2 } else { 1 };
+                let (Some(keep), Some(kind), Some(perm), Some(other)) = (
+                    const_uint(&args[first]),
+                    const_uint(&args[first + 1]),
+                    const_uint(&args[first + 2]),
+                    const_uint(&args[first + 3]),
+                ) else {
+                    return unsupported("its keep is not given by constants");
+                };
+                let kept = match self.fp_pointer(body, &args[0]) {
+                    Ok(pointer) => pointer,
+                    Err(msg) => {
+                        return unsupported(&msg.replace("its source", "a pointer it keeps"));
+                    }
+                };
+                let (cell_mask, freeze) = match self.fp_cells(kept.pointee) {
+                    Ok(cells) => cells,
+                    Err(msg) => return unsupported(&msg),
+                };
+                let (keep, kind, perm, other) = (keep as u8, kind as u8, perm as u8, other as u8);
+                if !stub {
+                    return vec![Action::FpKept {
+                        tag: kept.tag,
+                        ptr: kept.ptr,
+                        pointee: kept.pointee,
+                        keep,
+                        kind,
+                        perm,
+                        cell_mask,
+                        freeze,
+                        other,
+                    }];
+                }
+                let src = match self.fp_pointer(body, &args[1]) {
+                    Ok(pointer) => pointer.tag,
+                    Err(msg) => return unsupported(&msg),
+                };
+                return vec![Action::FpKeep {
+                    src,
+                    ptr: kept.ptr,
+                    pointee: kept.pointee,
+                    keep,
+                    kind,
+                    perm,
+                    cell_mask,
+                    freeze,
+                    other,
+                }];
+            }
+            _ => {}
+        }
+        let (Some(phase), Some(unit), Some(is_write), Some(source), Some(flags)) = (
+            const_uint(&args[3]),
+            const_uint(&args[4]),
+            const_bool(&args[5]),
+            args.get(6).and_then(const_uint),
+            args.get(7).and_then(const_uint),
+        ) else {
+            return unsupported("its access is not given by constants");
+        };
+        let pointer = match self.fp_pointer(body, &args[0]) {
+            Ok(pointer) => pointer,
+            Err(msg) => return unsupported(&msg),
+        };
+        let FpPointer { holder_ty, suffix, ptr, pointee, tag } = pointer;
+        let unit = unit as u8;
+        let elem = match self.fp_elem(pointee, unit) {
+            Ok(elem) => elem,
+            Err(msg) => return unsupported(&msg),
+        };
+        // `frees`: of a `Box` argument whose drop only deallocates (the stub drops it).
+        if unit == 4 {
+            let boxed =
+                matches!(holder_ty.kind().rigid(), Some(RigidTy::Adt(def, _)) if def.is_box());
+            if !boxed {
+                return unsupported("its `frees` names a source that is not a `Box`");
+            }
+            // The stub drops the `Box`: with another allocator, that runs the allocator's code
+            // after the value havoc, and the deallocation may not free the object.
+            if !rustc_internal::internal(self.tcx, holder_ty).is_box_global(self.tcx) {
+                return unsupported(
+                    "its `frees` names a `Box` whose allocator is not the global one",
+                );
+            }
+            if !self.is_sized(pointee) || self.needs_drop(pointee) {
+                return unsupported(
+                    "its `frees` names a `Box` whose contents are unsized or need to be dropped",
+                );
+            }
+        }
+        // How the source is protected while the function runs, for the placement check: as its
+        // entry retag does, which retags the arguments' own values only. A field of an argument
+        // (`s.r`, bit 6 of `flags`) may be reached through a reference, a `Box` or a `Deref` call
+        // as well as through the argument's own fields, and a static (bit 0) is no argument: none
+        // of them is protected, whatever the type of the pointer it names.
+        let own_value = flags & (1 | 64) == 0;
+        let sized = self.is_sized(pointee);
+        let (psize, align) = if sized {
+            pointee.layout().map_or((0, 1), |layout| {
+                let shape = layout.shape();
+                (shape.size.bytes() as u64, shape.abi_align)
+            })
+        } else {
+            (0, 1)
+        };
+        let freeze = self.is_freeze(pointee);
+        let (prot, cell_mask) = match self.retag_kind(holder_ty, &suffix) {
+            _ if !own_value => (0, 0),
+            None => (0, 0),
+            Some(kind) if kind.is_shared => {
+                if freeze {
+                    (1, 0)
+                } else if let Some(mask) = sized.then(|| self.cell_mask(pointee)).flatten() {
+                    (2, mask)
+                } else {
+                    (0, 0)
+                }
+            }
+            Some(_) => (if self.is_unpin(pointee) { 1 } else { 0 }, 0),
+        };
+        vec![Action::FpItem {
+            phase: phase as u8,
+            ptr,
+            pointee,
+            tag,
+            lo: args[1].clone(),
+            hi: args[2].clone(),
+            elem,
+            unit,
+            is_write,
+            prot,
+            cell_mask,
+            freeze,
+            psize,
+            align,
+            source: source as u8,
+            generated: own_value && suffix.is_empty() && generated_pointer(holder_ty),
+        }]
+    }
+
+    /// The size of the element of a footprint range in `unit`s (see `footprint_item`) over a
+    /// source whose pointee is `pointee`: of the pointee, or of its element for arrays and
+    /// slices; 0 if it has none.
+    fn fp_elem(&self, pointee: Ty, unit: u8) -> Result<u64, String> {
+        let elem_ty = match pointee.kind().rigid() {
+            Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => *elem,
+            Some(RigidTy::Str) => Ty::unsigned_ty(UintTy::U8),
+            _ => pointee,
+        };
+        if !self.is_sized(elem_ty) {
+            return if unit == 1 {
+                Err("the element of its range has no size".to_string())
+            } else {
+                Ok(0)
+            };
+        }
+        Ok(elem_ty.layout().map_or(0, |layout| layout.shape().size.bytes() as u64))
     }
 
     /// Whether `&place` (or `&mut place`) creates a tag of its own, as `statement_actions` and
@@ -1645,6 +3426,198 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             return false;
         }
         depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_retag(field_ty, depth - 1))
+    }
+
+    /// Whether a value of type `ty` may hold a pointer of any kind (a reference or a raw pointer,
+    /// a `Box`'s included), unions and closures included: `true` past `depth` levels, and for
+    /// types whose content is not known here (trait objects, coroutines, foreign types).
+    fn may_hold_pointer(&self, ty: Ty, depth: usize) -> bool {
+        if is_pointer(ty) {
+            return true;
+        }
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let fields: Vec<Ty> = match internal.kind() {
+            K::Bool
+            | K::Char
+            | K::Int(_)
+            | K::Uint(_)
+            | K::Float(_)
+            | K::Str
+            | K::Never
+            | K::FnDef(..)
+            | K::FnPtr(..) => return false,
+            K::Tuple(tys) => {
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
+            }
+            K::Adt(def, args) => {
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+            }
+            K::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                .collect(),
+            K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
+                vec![normalize(Unnormalized::new(*inner))]
+            }
+            _ => return true,
+        };
+        if fields.is_empty() {
+            return false;
+        }
+        depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_pointer(field_ty, depth - 1))
+    }
+
+    /// Whether `flat_paths(ty)` lists every pointer a value of type `ty` may hold, raw pointers
+    /// included: nothing that may hold one is past its depth or path bounds, in a union, an
+    /// array past the bound, an unsized value, a coroutine or a type it does not walk. The walk
+    /// is `pointer_paths`'s, in its order.
+    fn flat_paths_complete(&self, ty: Ty) -> bool {
+        let mut count = 0;
+        self.paths_complete(ty, MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, &mut count)
+    }
+
+    fn paths_complete(&self, ty: Ty, depth: usize, max_paths: usize, count: &mut usize) -> bool {
+        if *count >= max_paths || (depth == 0 && !is_pointer(ty)) {
+            return !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH);
+        }
+        if is_pointer(ty) {
+            *count += 1;
+            return true;
+        }
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let all = |tys: Vec<Ty>, count: &mut usize| {
+            tys.into_iter()
+                .all(|field_ty| self.paths_complete(field_ty, depth - 1, max_paths, count))
+        };
+        match internal.kind() {
+            K::Tuple(tys) => all(
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect(),
+                count,
+            ),
+            K::Adt(def, args) if !def.is_union() => all(
+                def.variants()
+                    .iter()
+                    .flat_map(|variant| variant.fields.iter())
+                    .map(|field| normalize(field.ty(self.tcx, *args)))
+                    .collect(),
+                count,
+            ),
+            K::Closure(_, args) => all(
+                args.as_closure()
+                    .upvar_tys()
+                    .iter()
+                    .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                    .collect(),
+                count,
+            ),
+            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(*inner))], count),
+            K::Array(elem, len) => {
+                let elem = normalize(Unnormalized::new(*elem));
+                let known_len = len.try_to_target_usize(self.tcx);
+                let len = known_len.unwrap_or(0);
+                let listed = all(vec![elem; len.min(max_paths as u64) as usize], count);
+                listed
+                    && !((known_len.is_none() || len > max_paths as u64)
+                        && self.may_hold_pointer(elem, MAX_RETAG_SEARCH_DEPTH))
+            }
+            K::Bool
+            | K::Char
+            | K::Int(_)
+            | K::Uint(_)
+            | K::Float(_)
+            | K::Str
+            | K::Never
+            | K::FnDef(..)
+            | K::FnPtr(..) => true,
+            // Unions, unsized values, trait objects, coroutines: `pointer_paths` lists none of
+            // their pointers.
+            _ => !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH),
+        }
+    }
+
+    /// The pointers stored by value in the pointee of the pointer at `path` inside the argument
+    /// `base`, of type `ty`, for the placement check (`Action::FpArg`) and the proof's separate
+    /// cover (`Action::FpSep`), which lifting the gate needs (this version does not lift it). The
+    /// body can read them through the argument's own pointer without failing its proof, and compare
+    /// them with its other pointers, so they count as the arguments' own do: a proof whose harness
+    /// stored a pointer to a separate object there never runs a placement where the stored pointer
+    /// meets another pointer of the call. One level is enough: a pointer stored behind one of these
+    /// is read through a pointer whose tag the proof forgot (`aliasing_forget_all`), which fails as
+    /// undecided where its bytes are tracked.
+    ///
+    /// Each is the place of the stored pointer, behind the argument's pointer, with its tag (in
+    /// shadow memory) and its pointee's alignment, where the argument's pointee is
+    /// dereferenceable at the call, a reference's or a `Box`'s, and its pointers are all listed.
+    /// `None` stands for pointers that the check cannot find, where the pointee may hold one:
+    /// behind a raw pointer, which may dangle, in an unsized pointee, past the bounds of the
+    /// paths, or in an enum's variant. The pointer at `path` itself is the caller's to count;
+    /// where it has no place (in an enum's variant), it is unknown already, and this adds nothing.
+    fn stored_pointers(
+        &self,
+        body: &MutableBody,
+        base: &Place,
+        ty: Ty,
+        path: &[PathElem],
+    ) -> Vec<Option<(TagValue, Place, u64)>> {
+        let Some((place, guard)) = self.path_place_from(base, ty, path) else { return vec![] };
+        if !guard.is_empty() {
+            return vec![];
+        }
+        let Ok(ptr_ty) = place.ty(body.locals()) else { return vec![None] };
+        let Some(pointee) = ptr_ty.kind().builtin_deref(true).map(|deref| deref.ty) else {
+            return vec![];
+        };
+        if !self.may_hold_pointer(pointee, MAX_RETAG_SEARCH_DEPTH) {
+            return vec![];
+        }
+        let dereferenceable = ptr_ty.kind().is_ref() || self.is_box_pointer(ty, path);
+        let sized = pointee.layout().is_ok_and(|layout| layout.shape().is_sized());
+        if !dereferenceable || !sized || !self.flat_paths_complete(pointee) {
+            return vec![None];
+        }
+        let mut behind = place;
+        behind.projection.push(ProjectionElem::Deref);
+        self.flat_paths(pointee)
+            .into_iter()
+            .map(|inner| {
+                let (stored, guard) = self.path_place_from(&behind, pointee, &inner)?;
+                if !guard.is_empty() {
+                    return None;
+                }
+                let stored_pointee = stored.ty(body.locals()).ok()?.kind().builtin_deref(true)?.ty;
+                let align = stored_pointee
+                    .layout()
+                    .ok()
+                    .map(|layout| layout.shape().abi_align)
+                    .unwrap_or(1);
+                Some((self.place_ptr_tag(&behind, &inner), stored, align))
+            })
+            .collect()
+    }
+
+    /// Whether the pointer at `path` inside a value of type `ty` is the pointer of a `Box` there,
+    /// with any allocator: `Box.0: BoxRaw`, `BoxRaw.0: NonNull`, `NonNull.0: pattern type`,
+    /// field 0 of which is the pointer (as in `retag_kind`).
+    fn is_box_pointer(&self, ty: Ty, path: &[PathElem]) -> bool {
+        let Some(tys) = self.path_tys(ty, path) else { return false };
+        let n = tys.len();
+        n >= 5
+            && n == path.len() + 1
+            && matches!(tys[n - 5].kind().rigid(), Some(RigidTy::Adt(def, _)) if def.is_box())
+            && tys[n - 1].kind().is_raw_ptr()
+            && path[path.len() - 4..].iter().all(|elem| matches!(elem, PathElem::Field(0)))
     }
 
     /// The guards of the retags Miri performs on the pointers inside the part at `root` of the
@@ -2033,7 +4006,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let place = Place::from(0);
         let ty = body.locals()[0].ty;
         let mut actions = vec![];
-        if !self.is_sized(ty) || !self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH) {
+        // The contract machinery of a function with a footprint passes the result on; its returns
+        // are not the function's (`FpContext::machinery`).
+        if self.fp.machinery
+            || !self.is_sized(ty)
+            || !self.may_hold_retag(ty, MAX_RETAG_SEARCH_DEPTH)
+        {
             return actions;
         }
         let span = body.blocks()[0].terminator.source_info.span;
@@ -3372,9 +5350,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // bounds give it no tag local, and one the bounds of the destination's type leave
                 // out, cannot be retagged: the statement fails as unsupported where Miri retags
                 // it. The binding of a loop modifies clause holds no value to retag
-                // (`loop_modifies_bindings`).
+                // (`loop_modifies_bindings`), nor do the temporaries that carry its targets into
+                // it (`loop_modifies_temps`).
+                // Nor are the copies of the contract machinery of a function with a footprint,
+                // which move the function's arguments and result between its closures and helpers
+                // (`FpContext::machinery`).
                 let retags = default_mode_retags(rvalue)
-                    && !(lhs.projection.is_empty() && self.modifies_bindings.contains(&lhs.local));
+                    && !self.fp.machinery
+                    && !(lhs.projection.is_empty()
+                        && (self.modifies_bindings.contains(&lhs.local)
+                            || self.modifies_temps.contains(&lhs.local)));
                 let untracked_msg = if matches!(rvalue, Rvalue::Use(..)) {
                     MSG_UNTRACKED_COPY_RETAG
                 } else {
@@ -3582,6 +5567,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut after = vec![];
         match kind {
             TerminatorKind::Call { func, args, destination, target, .. } => {
+                // The hooks of footprint contracts are not calls of the program: they become the
+                // footprint's events, with footprints enabled, and nothing otherwise.
+                if let Some(instance) = direct_callee(body, func)
+                    && let Ok(KaniFunction::Model(
+                        model @ (KaniModel::FootprintItem
+                        | KaniModel::FootprintMark
+                        | KaniModel::FootprintKeepSource
+                        | KaniModel::FootprintKeepWhere
+                        | KaniModel::FootprintKept
+                        | KaniModel::FootprintKeepStub),
+                    )) = KaniFunction::try_from(instance)
+                {
+                    if self.fp.enabled {
+                        before.extend(self.footprint_actions(body, model, args));
+                    }
+                    return (before, after);
+                }
                 // The intrinsic `black_box` returns its argument: Miri copies it into the
                 // destination (`copy_op` in rustc_const_eval's `intrinsics.rs`) under the default
                 // retag mode, so it retags the references and `Box`es in it as a copy with a
@@ -3638,8 +5640,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // registers the contract; a C function may write any memory.
                 let writes_uninstrumented = self.is_loop_contract_register(body, func)
                     || direct_callee(body, func).is_some_and(|instance| {
-                        instance.is_foreign_item()
-                            && !instance.name().starts_with("alloc::alloc::__rust_")
+                        instance.is_foreign_item() && rust_alloc_fn(instance).is_none()
                     });
                 if writes_uninstrumented {
                     before.push(Action::ForgetAll);
@@ -3649,7 +5650,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
                 if let Some(instance) = direct_callee(body, func)
                     && instance.is_foreign_item()
-                    && !instance.name().starts_with("alloc::alloc::__rust_")
+                    && rust_alloc_fn(instance).is_none()
                 {
                     self.foreign_accesses(instance, args, destination, &mut before, &mut after);
                 }
@@ -3728,8 +5729,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         // may bracket code as a clause: user code that does would turn the checks
                         // off there.
                         Ok(KaniFunction::Model(KaniModel::EnterContractClauseGuard)) => {
-                            if !from_kani_macros(self.tcx, rustc_internal::internal(self.tcx, span))
-                            {
+                            if !from_kani_macros(self.tcx, span) {
                                 before.push(Action::Unsupported {
                                     msg: MSG_CLAUSE_GUARD.to_string(),
                                 });
@@ -3749,6 +5749,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         Ok(KaniFunction::Intrinsic(KaniIntrinsic::WriteAny)
                             | KaniFunction::Model(
                                 KaniModel::WriteAnySlim
+                                    | KaniModel::WriteAnyRaw
                                     | KaniModel::WriteAnySlice
                                     | KaniModel::WriteAnyStr
                             ))
@@ -3758,12 +5759,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     let tag = self.operand_tag(&args[0]);
                     let mut pointee = ptr.clone();
                     pointee.projection.push(ProjectionElem::Deref);
-                    before.push(Action::Access {
-                        place: pointee,
-                        tag,
-                        is_write: true,
-                        guard: vec![],
-                    });
+                    // In a footprint stub, the footprint's accesses are the function's whole
+                    // effect on the borrow state: the havoc writes values only.
+                    if self.fp.stub.is_none() {
+                        before.push(Action::Access {
+                            place: pointee,
+                            tag,
+                            is_write: true,
+                            guard: vec![],
+                        });
+                    }
                     // The models write through code that the checks instrument, without the
                     // pointer's tag: they run in specification mode, since the write is checked
                     // here.
@@ -3772,11 +5777,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     after.push(Action::ForgetTags { ptr: args[0].clone() });
                 }
                 if let Some(instance) = direct_callee(body, func)
-                    && instance.is_foreign_item()
-                    && matches!(
-                        instance.name().as_str(),
-                        "alloc::alloc::__rust_dealloc" | "alloc::alloc::__rust_realloc"
-                    )
+                    && matches!(rust_alloc_fn(instance), Some("__rust_dealloc" | "__rust_realloc"))
                 {
                     before.push(Action::Dealloc {
                         ptr: raw_ptr_arg(&args[0], body.locals()),
@@ -3807,6 +5808,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     }
                     (None, None) => None,
                 };
+                // In the proof of a footprint, a call through a function pointer or `dyn` calls
+                // what the harness chose, and other callers may pass other functions.
+                if self.fp.proof_unit
+                    && (fn_def(body, func).is_none()
+                        || virtual_method_id(self.tcx, body, func).is_some())
+                {
+                    before.push(Action::FpIndirect { drop: false });
+                }
+                // So does `drop_in_place` of a type that may hold a trait object: its drop glue
+                // calls the object's drop through the vtable, which is not a `Virtual` callee.
+                if self.fp.proof_unit
+                    && is_drop_in_place(self.tcx, body, func)
+                    && drop_in_place_ty(self.tcx, body, func)
+                        .is_none_or(|ty| may_drop_dyn(self.tcx, ty))
+                {
+                    before.push(Action::FpIndirect { drop: true });
+                }
                 // A call through `dyn` that passes the receiver by value (a trait object, which
                 // holds no tracked pointer) runs the method's vtable shim, whose first argument
                 // is a raw pointer to the receiver: Miri passes the receiver's address, with the
@@ -3855,13 +5873,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             .map(|tag_local| Action::EndInPlaceProtector { tag_local: *tag_local }),
                     );
                     let is_allocator = direct_callee(body, func).is_some_and(|instance| {
-                        instance.is_foreign_item()
-                            && matches!(
-                                instance.name().as_str(),
-                                "alloc::alloc::__rust_alloc"
-                                    | "alloc::alloc::__rust_alloc_zeroed"
-                                    | "alloc::alloc::__rust_realloc"
-                            )
+                        matches!(
+                            rust_alloc_fn(instance),
+                            Some("__rust_alloc" | "__rust_alloc_zeroed" | "__rust_realloc")
+                        )
                     });
                     let dest_ty = destination.ty(body.locals()).unwrap();
                     let targets: Vec<(usize, Local)> = path_key(destination)
@@ -3877,6 +5892,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // In the proof of a footprint, no tag of the caller is above a new allocation
+                    // (`watched_fp_alloc`: the havoc of the caller's state filled no slot there).
+                    if is_allocator && self.fp.proof_unit {
+                        let is_realloc = direct_callee(body, func).is_some_and(|instance| {
+                            rust_alloc_fn(instance) == Some("__rust_realloc")
+                        });
+                        let size = if is_realloc { args[3].clone() } else { args[0].clone() };
+                        after.push(Action::FpAlloc {
+                            ptr: Operand::Copy(destination.clone()),
+                            size,
+                        });
+                    }
                     if let Some(tag_local) = self.dest_tag(destination)
                         && (is_allocator || provenance_intrinsic(body, func))
                     {
@@ -3888,6 +5915,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             self.operand_tag(&args[0])
                         };
                         after.push(Action::SetTag { tag_local, value });
+                    } else if let Some(tag_local) = self.dest_tag(destination)
+                        && direct_callee(body, func).is_some_and(|instance| {
+                            KaniFunction::try_from(instance)
+                                == Ok(KaniFunction::Model(KaniModel::FootprintGen))
+                        })
+                    {
+                        // A pointer of the generated pointer harness: the argument it kept, with
+                        // the argument's tag, or a pointer into its buffer, with the buffer's
+                        // (`watched_fp_gen_tag`). With an unknown tag, the proof's call could not
+                        // be checked against the harness's state.
+                        after.push(Action::FpGenTag {
+                            tag_local,
+                            result: Operand::Copy(destination.clone()),
+                            buf: args[1].clone(),
+                            arg_tag: self.operand_tag(&args[0]),
+                            buf_tag: self.operand_tag(&args[1]),
+                        });
                     } else if let Some(callee) = &callee {
                         let (taken, unknown): (Vec<_>, Vec<_>) =
                             targets.into_iter().partition(|(index, _)| *index < MAX_RET_TAGS);
@@ -3972,6 +6016,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.eval_place(body, place, &mut before);
                 self.read(body, place, &mut before);
                 let ty = place.ty(body.locals()).unwrap();
+                // In the proof of a footprint, a drop that may drop a trait object calls that
+                // object's drop through its vtable: the harness chose it; callers may pass others.
+                if self.fp.proof_unit && may_drop_dyn(self.tcx, ty) {
+                    before.push(Action::FpIndirect { drop: true });
+                }
                 let drop_glue = Instance::resolve_drop_in_place(ty);
                 // A local whose address is not otherwise taken is only reached through this
                 // reference, a child of its allocation's root.
@@ -4001,17 +6050,57 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.read_operand(body, operand, &mut before)
             }
             TerminatorKind::Return => {
+                // A body that brackets contract clauses returns with every bracket closed.
+                if let Some(depth) = self.spec_depth {
+                    before.push(Action::SpecBalance { depth });
+                }
+                // A footprint stub returns after its gate and its keeps, and a proof's check
+                // closure after its end check.
+                if let (Some(gate), Some(keeps)) = (self.fp_gate_ran, self.fp_keeps_ran) {
+                    before.push(Action::FpReturnCheck {
+                        flags: vec![gate, keeps],
+                        msg: MSG_FP_STUB_EARLY_RETURN,
+                    });
+                }
+                if let Some(end) = self.fp_end_ran {
+                    before.push(Action::FpReturnCheck {
+                        flags: vec![end],
+                        msg: MSG_FP_PROOF_EARLY_RETURN,
+                    });
+                }
+                // The return of a footprint stub, after its postconditions: see `FpMark` 3.
+                if self.fp.stub.is_some() {
+                    before.push(Action::FpCover {
+                        returned: true,
+                        site: format!("inside the stub `{}`", self.name),
+                    });
+                }
                 let tags: Vec<_> = self
                     .flat_paths(body.locals()[0].ty)
                     .into_iter()
                     .take(MAX_RET_TAGS)
                     .map(|path| self.place_ptr_tag(&Place::from(0), &path))
                     .collect();
+                // The function whose footprint the unit proves: at its top-level return, its
+                // protector ends run in assume mode; then the harness goes on, from its own state
+                // where the call left the tracked byte alone and failing as undecided at the byte
+                // otherwise, with the returned pointers' bits forgotten (`watched_fp_leave`, after
+                // the return's record of them).
+                if self.fp.target {
+                    before.push(Action::FpAssume { on: true });
+                }
                 for tag_local in &self.protector_tags {
                     before.push(Action::EndProtector { tag_local: *tag_local });
                 }
+                if self.fp.target {
+                    before.push(Action::FpAssume { on: false });
+                    before.push(Action::FpProofReturned);
+                }
                 if !tags.is_empty() || self.frame_count.is_some() {
                     before.push(Action::Return { tags, fresh: self.ret_fresh.clone() });
+                }
+                if self.fp.target {
+                    before.push(Action::FpLeave);
                 }
             }
             TerminatorKind::Goto { .. }
@@ -4221,6 +6310,44 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let forget = self.model(KaniModel::AliasingForgetAll, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&forget, source, position, vec![], ret);
+            }
+            Action::FpGenTag { tag_local, result, buf, arg_tag, buf_tag } => {
+                let u8_ty = Ty::unsigned_ty(UintTy::U8);
+                let result = self.raw_ptr_operand(body, result, u8_ty, source, position);
+                let buf = self.raw_ptr_operand(body, buf, u8_ty, source, position);
+                let arg_tag = self.tag_operand(body, arg_tag, source, position);
+                let buf_tag = self.tag_operand(body, buf_tag, source, position);
+                let model = self.model(KaniModel::WatchedFpGenTag, vec![]);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![result, buf, arg_tag, buf_tag],
+                    Place::from(tag_local),
+                );
+            }
+            Action::SpecDepth { depth } => {
+                let model = self.model(KaniModel::AliasingSpecDepth, vec![]);
+                body.insert_call(&model, source, position, vec![], Place::from(depth));
+            }
+            Action::SpecBalance { depth } => {
+                let model = self.model(KaniModel::AliasingSpecDepth, vec![]);
+                let now = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                body.insert_call(&model, source, position, vec![], Place::from(now));
+                let same = body.insert_binary_op(
+                    BinOp::Eq,
+                    Operand::Copy(Place::from(now)),
+                    Operand::Copy(Place::from(depth)),
+                    source,
+                    position,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(same),
+                    MSG_SPEC_BALANCE,
+                );
             }
             Action::UnionObject { local } => {
                 let slot = self.byte_address(body, Place::from(local), source, position);
@@ -4744,6 +6871,590 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 body.insert_call(&ret_model, source, position, args, ret);
             }
+            Action::FpItem {
+                phase,
+                ptr,
+                pointee,
+                tag,
+                lo,
+                hi,
+                elem,
+                unit,
+                is_write,
+                prot,
+                cell_mask,
+                freeze,
+                psize,
+                align,
+                source: source_id,
+                generated,
+            } => {
+                let raw_ty = Ty::new_ptr(pointee, Mutability::Not);
+                let raw = body.insert_assignment(
+                    Rvalue::Cast(CastKind::Transmute, Operand::Copy(ptr), raw_ty),
+                    source,
+                    position,
+                );
+                let as_copy = |op: Operand| match op {
+                    Operand::Move(place) => Operand::Copy(place),
+                    other => other,
+                };
+                let mut args = vec![
+                    self.tag_operand(body, tag.clone(), source, position),
+                    Operand::Move(Place::from(raw)),
+                    as_copy(lo),
+                    as_copy(hi),
+                    body.new_uint_operand(elem as u128, UintTy::Usize, span),
+                    body.new_uint_operand(unit as u128, UintTy::U8, span),
+                    bool_operand(is_write, span),
+                ];
+                match phase {
+                    0 => {
+                        args.push(bool_operand(self.may_wild(&tag), span));
+                        let model = self.model(KaniModel::WatchedFpSim, vec![pointee]);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, args, ret);
+                    }
+                    1 => {
+                        args.push(body.new_uint_operand(prot as u128, UintTy::U8, span));
+                        args.push(body.new_uint_operand(cell_mask as u128, UintTy::U64, span));
+                        args.push(bool_operand(freeze, span));
+                        args.push(body.new_uint_operand(psize as u128, UintTy::Usize, span));
+                        args.push(body.new_uint_operand(align as u128, UintTy::Usize, span));
+                        args.push(body.new_uint_operand(source_id as u128, UintTy::U8, span));
+                        args.push(bool_operand(generated, span));
+                        let model = self.model(KaniModel::WatchedFpPlace, vec![pointee]);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, args, ret);
+                    }
+                    _ => {
+                        args.push(bool_operand(self.may_wild(&tag), span));
+                        let model = self.model(KaniModel::WatchedFpEvent, vec![pointee]);
+                        let code =
+                            body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                        body.insert_call(&model, source, position, args, Place::from(code));
+                        // `frees` (unit 4) is a deallocation: a write, and the protector check.
+                        let free = unit == 4;
+                        self.insert_access_checks(body, code, is_write || free, source, position);
+                        if free {
+                            self.insert_ne_check(
+                                body,
+                                code,
+                                ACCESS_PROTECTED_DEALLOC,
+                                MSG_DEALLOC_PROTECTED,
+                                source,
+                                position,
+                            );
+                        }
+                    }
+                }
+            }
+            Action::FpKeepSrc { tag, keep } => {
+                let tag = self.tag_operand(body, tag, source, position);
+                let model = self.model(KaniModel::WatchedFpKeepSrc, vec![]);
+                let ret = unit_place(body, span);
+                let args = vec![tag, body.new_uint_operand(keep as u128, UintTy::U8, span)];
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpKeepWhere { ptr, pointee, lo, hi, elem, unit, perm, keep, stub } => {
+                let raw_ty = Ty::new_ptr(pointee, Mutability::Not);
+                let raw = body.insert_assignment(
+                    Rvalue::Cast(CastKind::Transmute, Operand::Copy(ptr), raw_ty),
+                    source,
+                    position,
+                );
+                let as_copy = |op: Operand| match op {
+                    Operand::Move(place) => Operand::Copy(place),
+                    other => other,
+                };
+                let args = vec![
+                    Operand::Move(Place::from(raw)),
+                    as_copy(lo),
+                    as_copy(hi),
+                    body.new_uint_operand(elem as u128, UintTy::Usize, span),
+                    body.new_uint_operand(unit as u128, UintTy::U8, span),
+                    body.new_uint_operand(perm as u128, UintTy::U8, span),
+                    body.new_uint_operand(keep as u128, UintTy::U8, span),
+                    bool_operand(stub, span),
+                ];
+                let model = self.model(KaniModel::WatchedFpKeepWhere, vec![pointee]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpKept { tag, ptr, pointee, keep, kind, perm, cell_mask, freeze, other } => {
+                let raw_ty = Ty::new_ptr(pointee, Mutability::Not);
+                let raw = body.insert_assignment(
+                    Rvalue::Cast(CastKind::Transmute, Operand::Copy(ptr), raw_ty),
+                    source,
+                    position,
+                );
+                let args = vec![
+                    self.tag_operand(body, tag, source, position),
+                    Operand::Move(Place::from(raw)),
+                    body.new_uint_operand(keep as u128, UintTy::U8, span),
+                    body.new_uint_operand(kind as u128, UintTy::U8, span),
+                    body.new_uint_operand(perm as u128, UintTy::U8, span),
+                    body.new_uint_operand(cell_mask as u128, UintTy::U64, span),
+                    bool_operand(freeze, span),
+                    body.new_uint_operand(other as u128, UintTy::U8, span),
+                ];
+                let model = self.model(KaniModel::WatchedFpKept, vec![pointee]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpKeep { src, ptr, pointee, keep, kind, perm, cell_mask, freeze, other } => {
+                let raw_ty = Ty::new_ptr(pointee, Mutability::Not);
+                let raw = body.insert_assignment(
+                    Rvalue::Cast(CastKind::Transmute, Operand::Copy(ptr.clone()), raw_ty),
+                    source,
+                    position,
+                );
+                let args = vec![
+                    self.tag_operand(body, src, source, position),
+                    Operand::Move(Place::from(raw)),
+                    body.new_uint_operand(keep as u128, UintTy::U8, span),
+                    body.new_uint_operand(kind as u128, UintTy::U8, span),
+                    body.new_uint_operand(perm as u128, UintTy::U8, span),
+                    body.new_uint_operand(cell_mask as u128, UintTy::U64, span),
+                    bool_operand(freeze, span),
+                    body.new_uint_operand(other as u128, UintTy::U8, span),
+                ];
+                let model = self.model(KaniModel::WatchedFpKeep, vec![pointee]);
+                let tag = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                body.insert_call(&model, source, position, args, Place::from(tag));
+                // The kept pointer is in memory (the stub's result, whose address the keep
+                // takes, or a stored place): its tag goes to shadow memory.
+                self.insert(
+                    body,
+                    Action::StoreTag {
+                        place: ptr,
+                        tag: TagValue::Local(tag),
+                        guard: vec![],
+                        outlives_frame: true,
+                    },
+                    source,
+                    position,
+                );
+            }
+            Action::FpStubStart => {
+                // The stub's start, at its entry, before anything its clauses do: a precondition, a
+                // `panics_if` or the remembers of `old` that panic or assume would otherwise end an
+                // execution before the stub's checks, also when the stub is reached through a
+                // function pointer, without the covers of a direct call.
+                let stub = self.fp.stub.clone().unwrap_or_default();
+                // The cover that, with the one at the stub's return (after its postconditions,
+                // `terminator_actions`), detects a stub that cuts every execution, also when it is
+                // reached through a function pointer (`Action::FpCover`).
+                self.insert(
+                    body,
+                    Action::FpCover {
+                        returned: false,
+                        site: format!("inside the stub `{}`", self.name),
+                    },
+                    source,
+                    position,
+                );
+                // The instantiation the stub replaces, for the proof record: lifting the gate, not
+                // done in this version, needs a proof that covers it.
+                self.insert_cover(
+                    body,
+                    bool_operand(true, span),
+                    &format!("{}{}", kani_metadata::FOOTPRINT_STUB_COVER_PREFIX, stub.instance_id),
+                    source,
+                    position,
+                );
+                // A stub that cannot be relied on fails closed, and stops, unless a specification
+                // is evaluated (as `ReplacedCall`).
+                let unsupported = if stub.recursion {
+                    Some(MSG_FP_RECURSION)
+                } else if !stub.proved_instance {
+                    Some(if stub.generic { MSG_FP_GENERIC } else { MSG_FP_UNPROVED })
+                } else {
+                    None
+                };
+                if let Some(msg) = unsupported {
+                    let skipped = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                    let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
+                    body.insert_call(&replaced, source, position, vec![], Place::from(skipped));
+                    body.insert_check(
+                        &self.pass.unknown_check_type,
+                        source,
+                        position,
+                        Some(skipped),
+                        msg,
+                    );
+                }
+                // The stub can never pass its gate in this version, so the gate fails here as well,
+                // where the stub starts, before its clauses: one that panics or assumes would end
+                // the execution before the gate, and a `should_panic` caller would pass where the
+                // function's body has undefined behavior.
+                if !self.pass.footprints_lift_gate || self.pass.footprints_should_panic {
+                    let never = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                    let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
+                    body.insert_call(&replaced, source, position, vec![], Place::from(never));
+                    body.insert_check(
+                        &self.pass.footprint_gate,
+                        source,
+                        position,
+                        Some(never),
+                        MSG_FP_GATE,
+                    );
+                }
+                let model = self.model(KaniModel::WatchedFpStubBegin, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpMark { phase } => {
+                let stub = self.fp.stub.clone().unwrap_or_default();
+                match phase {
+                    0 | 1 => {
+                        let model = if phase == 0 {
+                            KaniModel::WatchedFpBegin
+                        } else {
+                            KaniModel::WatchedFpSimEnd
+                        };
+                        let model = self.model(model, vec![]);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, vec![], ret);
+                    }
+                    2 => {
+                        if let Some(local) = self.fp_end_ran {
+                            self.insert(
+                                body,
+                                Action::FpSetFlag { local, value: true },
+                                source,
+                                position,
+                            );
+                        }
+                        let model = self.model(KaniModel::WatchedFpCheck, vec![]);
+                        let ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                        body.insert_call(&model, source, position, vec![], Place::from(ok));
+                        body.insert_check(
+                            &self.pass.check_type,
+                            source,
+                            position,
+                            Some(ok),
+                            MSG_FP_REFINEMENT,
+                        );
+                    }
+                    3 => {
+                        // The stub's start, which `AliasingPass::transform` inserts at the stub's
+                        // entry instead (`Action::FpStubStart`): before anything its clauses do,
+                        // whatever the order of the contract's attributes.
+                    }
+                    4 => {
+                        let model = self.model(KaniModel::WatchedFpPlaceEnd, vec![]);
+                        let ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                        let window =
+                            body.new_uint_operand(stub.window as u128, UintTy::Usize, span);
+                        body.insert_call(&model, source, position, vec![window], Place::from(ok));
+                        body.insert_check(
+                            &self.pass.unknown_check_type,
+                            source,
+                            position,
+                            Some(ok),
+                            MSG_FP_PLACEMENT,
+                        );
+                    }
+                    7 => {
+                        let model = self.model(KaniModel::WatchedFpKeepsBegin, vec![]);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, vec![], ret);
+                    }
+                    13 => {
+                        if let Some(local) = self.fp_keeps_ran {
+                            self.insert(
+                                body,
+                                Action::FpSetFlag { local, value: true },
+                                source,
+                                position,
+                            );
+                        }
+                        let model = self.model(KaniModel::WatchedFpKeepsDone, vec![]);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, vec![], ret);
+                    }
+                    8 => {
+                        // The keeps' end checks (`watched_fp_keep_check`), for every keep number
+                        // (the model skips those the footprint does not have).
+                        for keep in 0..FP_MAX_KEEPS {
+                            let model = self.model(KaniModel::WatchedFpKeepCheck, vec![]);
+                            let ret = unit_place(body, span);
+                            let args = vec![body.new_uint_operand(keep as u128, UintTy::U8, span)];
+                            body.insert_call(&model, source, position, args, ret);
+                        }
+                        let model = self.model(KaniModel::WatchedFpKeepsEnd, vec![]);
+                        let ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                        body.insert_call(&model, source, position, vec![], Place::from(ok));
+                        body.insert_check(
+                            &self.pass.check_type,
+                            source,
+                            position,
+                            Some(ok),
+                            MSG_FP_KEEP,
+                        );
+                    }
+                    _ => {
+                        if let Some(local) = self.fp_gate_ran {
+                            self.insert(
+                                body,
+                                Action::FpSetFlag { local, value: true },
+                                source,
+                                position,
+                            );
+                        }
+                        // Phase 5, or `FP_MARK_GATE_EXCLUDED` with its reasons. The gate, and the
+                        // conditional check of a stub whose proof used `#[kani::stub]`: failing
+                        // checks of their own class that do not stop the execution, except while a
+                        // specification is evaluated, where nothing the stub does is an event.
+                        // Where the gate is lifted, which this version does not do, the gate check
+                        // passes where the call's placement is one the footprint's proof covered
+                        // (`Action::FpArgsEnd`), but never for a footprint on the exclusion list
+                        // (any other phase; `FP_EXCLUSIONS` names the reasons in the message),
+                        // which the stub soundness proof does not cover, and only where the stub's
+                        // value havocs can produce every value: otherwise its postcondition may cut
+                        // the executions that reach the call (the stub soundness proof requires
+                        // that it cuts none), and the caller sees fewer values than the body can
+                        // return. And only where its clauses cannot assume: a `kani::assume` in a
+                        // precondition or a postcondition cuts the caller's executions too.
+                        let lift_gate = self.pass.footprints_lift_gate
+                            && !self.pass.footprints_should_panic
+                            && phase == 5
+                            && stub.havoc_complete
+                            && !stub.clause_assumes;
+                        let gate_ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                        let model = self.model(KaniModel::WatchedFpGateOk, vec![]);
+                        body.insert_call(
+                            &model,
+                            source,
+                            position,
+                            vec![bool_operand(lift_gate, span)],
+                            Place::from(gate_ok),
+                        );
+                        let msg = if self.pass.footprints_lift_gate
+                            && phase & FP_MARK_GATE_EXCLUDED != 0
+                        {
+                            fp_excluded_gate_msg(phase & !FP_MARK_GATE_EXCLUDED)
+                        } else {
+                            MSG_FP_GATE.to_string()
+                        };
+                        body.insert_check(
+                            &self.pass.footprint_gate,
+                            source,
+                            position,
+                            Some(gate_ok),
+                            &msg,
+                        );
+                        let checks: Vec<(&CheckType, &str)> = stub
+                            .conditional
+                            .then_some((&self.pass.footprint_conditional, MSG_FP_CONDITIONAL))
+                            .into_iter()
+                            .collect();
+                        for (check_type, msg) in checks {
+                            let in_spec = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                            let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
+                            body.insert_call(
+                                &replaced,
+                                source,
+                                position,
+                                vec![],
+                                Place::from(in_spec),
+                            );
+                            body.insert_check(check_type, source, position, Some(in_spec), msg);
+                        }
+                    }
+                }
+            }
+            Action::FpIndirect { drop } => {
+                let model = self.model(KaniModel::WatchedFpIndirect, vec![]);
+                let ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                body.insert_call(&model, source, position, vec![], Place::from(ok));
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(ok),
+                    if drop { MSG_FP_INDIRECT_DROP } else { MSG_FP_INDIRECT },
+                );
+            }
+            Action::FpAlloc { ptr, size } => {
+                let ptr =
+                    self.raw_ptr_operand(body, ptr, Ty::unsigned_ty(UintTy::U8), source, position);
+                let model = self.model(KaniModel::WatchedFpAlloc, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![ptr, size], ret);
+            }
+            Action::FpCover { returned, site } => {
+                let prefix = if returned {
+                    kani_metadata::FOOTPRINT_RETURN_COVER_PREFIX
+                } else {
+                    kani_metadata::FOOTPRINT_CALL_COVER_PREFIX
+                };
+                self.insert_cover(
+                    body,
+                    bool_operand(true, span),
+                    &format!("{prefix}{site}"),
+                    source,
+                    position,
+                );
+            }
+            Action::FpArgsBegin => {
+                let model = self.model(KaniModel::WatchedFpArgsBegin, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpArg { tag, ptr, generated, align } => {
+                let Some(ptr) = ptr else {
+                    let model = self.model(KaniModel::WatchedFpArgUnknown, vec![]);
+                    let ret = unit_place(body, span);
+                    body.insert_call(&model, source, position, vec![], ret);
+                    return;
+                };
+                let ptr_ty = ptr.ty(body.locals()).unwrap();
+                let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                let ptr = self.raw_ptr_operand(body, Operand::Copy(ptr), pointee, source, position);
+                let tag = self.tag_operand(body, tag, source, position);
+                let model = self.model(KaniModel::WatchedFpArg, vec![pointee]);
+                let args = vec![
+                    tag,
+                    ptr,
+                    bool_operand(generated, span),
+                    body.new_uint_operand(align as u128, UintTy::Usize, span),
+                ];
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpArgsEnd { window } => {
+                let model = self.model(KaniModel::WatchedFpArgsEnd, vec![]);
+                let size = body.new_uint_operand(window as u128, UintTy::Usize, span);
+                let generated = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                body.insert_call(&model, source, position, vec![size], Place::from(generated));
+                // Where only the generated proof covers the placement (the generated-placement
+                // case), a later version that lifts the gate needs that proof: one that verified,
+                // of at least this size, and that returned from a call of this instantiation.
+                if window != 0 {
+                    let id = self.instance_id.clone();
+                    self.insert_cover(
+                        body,
+                        Operand::Copy(Place::from(generated)),
+                        &format!(
+                            "{}{window}{}{id}",
+                            kani_metadata::FOOTPRINT_STUB_GENERATED_COVER_PREFIX,
+                            kani_metadata::FOOTPRINT_GENERATED_COVER_BYTES,
+                        ),
+                        source,
+                        position,
+                    );
+                }
+            }
+            Action::FpAllocLocal { local, size } => {
+                let ptr = self.byte_address(body, Place::from(local), source, position);
+                let size = body.new_uint_operand(size as u128, UintTy::Usize, span);
+                let model = self.model(KaniModel::WatchedFpAlloc, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![ptr, size], ret);
+            }
+            Action::FpAssume { on } => {
+                let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let model = self.model(KaniModel::WatchedFpAssume, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![status, bool_operand(on, span)],
+                    ret,
+                );
+            }
+            Action::FpSepBegin => {
+                let model = self.model(KaniModel::WatchedFpSepBegin, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpSep { ptr } => {
+                let ret = unit_place(body, span);
+                let Some(ptr) = ptr else {
+                    let model = self.model(KaniModel::WatchedFpSepUnknown, vec![]);
+                    body.insert_call(&model, source, position, vec![], ret);
+                    return;
+                };
+                let ptr_ty = ptr.ty(body.locals()).unwrap();
+                let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                let ptr = self.raw_ptr_operand(body, Operand::Copy(ptr), pointee, source, position);
+                let model = self.model(KaniModel::WatchedFpSep, vec![pointee]);
+                body.insert_call(&model, source, position, vec![ptr], ret);
+            }
+            Action::FpSepEnd => {
+                // Kept in a local of this call: inner calls overwrite the static's fields, and
+                // the cover is at the return (`Action::FpProofReturned`).
+                let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let model = self.model(KaniModel::WatchedFpSepEnd, vec![]);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![status],
+                    Place::from(self.fp_sep.unwrap()),
+                );
+            }
+            Action::FpProofReturned => {
+                // Both covers at the return of the top-level call, which an execution reaches
+                // only past the precondition's assumption, the body, the postconditions and the
+                // end check; each names this instantiation, which the proof record asks for each
+                // instantiation a harness stubs where the gate is lifted (not in this version).
+                let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let one = body.new_uint_operand(1, UintTy::U8, span);
+                let top = body.insert_binary_op(BinOp::Eq, status, one, source, position);
+                let id = self.instance_id.clone();
+                self.insert_cover(
+                    body,
+                    Operand::Copy(Place::from(top)),
+                    &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX),
+                    source,
+                    position,
+                );
+                let separate = body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(top)),
+                    Operand::Copy(Place::from(self.fp_sep.unwrap())),
+                    source,
+                    position,
+                );
+                self.insert_cover(
+                    body,
+                    Operand::Copy(Place::from(separate)),
+                    &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX),
+                    source,
+                    position,
+                );
+            }
+            Action::FpLeave => {
+                let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let model = self.model(KaniModel::WatchedFpLeave, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![status], ret);
+            }
+            Action::FpSetFlag { local, value } => {
+                body.assign_to(
+                    Place::from(local),
+                    Rvalue::Use(bool_operand(value, span), rustc_public::mir::WithRetag::No),
+                    source,
+                    position,
+                );
+            }
+            Action::FpReturnCheck { flags, msg } => {
+                let mut ok = flags[0];
+                for flag in &flags[1..] {
+                    ok = body.insert_binary_op(
+                        BinOp::BitAnd,
+                        Operand::Copy(Place::from(ok)),
+                        Operand::Copy(Place::from(*flag)),
+                        source,
+                        position,
+                    );
+                }
+                body.insert_check(&self.pass.unknown_check_type, source, position, Some(ok), msg);
+            }
             Action::FnAddr { local, func } => {
                 body.assign_to(
                     Place::from(local),
@@ -4765,6 +7476,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 body.insert_call(&end_ret, source, position, vec![], ret);
             }
         }
+    }
+
+    /// A cover of footprint contracts of `cond` with the description `msg`
+    /// (`kani::internal::footprint_cover`: a property class that `kani::cover!` cannot produce).
+    fn insert_cover(
+        &self,
+        body: &mut MutableBody,
+        cond: Operand,
+        msg: &str,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) {
+        let span = body.blocks()[0].terminator.source_info.span;
+        let def = self.pass.kani_functions[&KaniFunction::Hook(KaniHook::FootprintCover)];
+        let cover = Instance::resolve(def, &GenericArgs(vec![])).unwrap();
+        let msg = body.new_str_operand(msg, span);
+        let ret = unit_place(body, span);
+        body.insert_call(&cover, source, position, vec![cond, msg], ret);
     }
 
     /// Assert that the result of an access breaks no rule.
@@ -4791,8 +7520,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             );
         }
         let span = source.span(body.blocks());
-        let watched = [(ACCESS_UNKNOWN_MANY_EXPOSED, MSG_UNKNOWN_MANY_EXPOSED)];
-        let extra: &[(u8, &str)] = if self.pass.watched { &watched } else { &[] };
+        // The footprint results only occur with footprints (`kani_aliasing_footprint!`).
+        let watched = [
+            (ACCESS_UNKNOWN_MANY_EXPOSED, MSG_UNKNOWN_MANY_EXPOSED),
+            (ACCESS_UNKNOWN_FOOTPRINT_WILD, MSG_FP_WILD),
+            (ACCESS_UNKNOWN_FOOTPRINT_FREE, MSG_FP_FREE),
+            (ACCESS_UNKNOWN_FOOTPRINT_POST, MSG_FP_POST),
+        ];
+        let extra: &[(u8, &str)] = match (self.pass.watched, self.fp.enabled) {
+            (true, true) => &watched,
+            (true, false) => &watched[..1],
+            (false, _) => &[],
+        };
         // With `assume1`, each "cannot check" result is asserted without an assumption, and one
         // assumption of their conjunction follows: the results exclude each other, so the same
         // checks fail and the same executions go on. CBMC conjoins every assumption before an
@@ -5378,6 +8117,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// here too).
     fn is_box_global(&self, ty: Ty) -> bool {
         rustc_internal::internal(self.tcx, ty).is_box_global(self.tcx)
+    }
+
+    fn needs_drop(&self, ty: Ty) -> bool {
+        rustc_internal::internal(self.tcx, ty)
+            .needs_drop(self.tcx, TypingEnv::fully_monomorphized())
     }
 
     /// Whether dropping a value of `ty` in place may run code outside the standard library
@@ -5987,7 +8731,7 @@ fn callee_reach(start: Instance) -> Reach {
         }
         if instance.is_foreign_item() {
             // The allocator, which the checks model (`__rust_alloc` and friends).
-            if instance.name().starts_with("alloc::alloc::__rust_") {
+            if rust_alloc_fn(instance).is_some() {
                 continue;
             }
             return Reach::everything();
@@ -6380,11 +9124,11 @@ fn checks_contract_permitting_panics(tcx: TyCtxt, queries: &QueryDb, harness: In
         return false;
     };
     let Some(body) = target.body() else { return true };
-    // The check closure is the binding with that name that Kani's contract macro wrote
-    // (`from_kani_macros`), not a local of the function's own code with the same name.
+    // The check closure is the one the contract macros bind to its name: the binding comes from
+    // their expansion (a binding of the same name that user code wrote is not it).
     let check = body.var_debug_info.iter().find_map(|info| {
         if info.name.as_str() != contract.checked_with.as_str()
-            || !from_kani_macros(tcx, rustc_internal::internal(tcx, info.source_info.span))
+            || !from_kani_macros(tcx, info.source_info.span)
         {
             return None;
         }
@@ -6580,53 +9324,141 @@ pub fn is_instrumented(instance: Instance) -> bool {
 /// Only the attributes of the enclosing function are read. Contracts attach only to functions, and
 /// rustc stores no attributes in crate metadata for anonymous constants (inline `const` blocks
 /// included), so asking for them panics (`thread_local!` in `std` puts a closure in one).
-fn is_contract_replacement(tcx: TyCtxt, instance: Instance) -> bool {
+///
+/// Returns the function that owns the contract, and whether the closure is the replacement of the
+/// inner calls of a recursive function (bound in its recursion check's closure).
+fn contract_replacement(
+    tcx: TyCtxt,
+    instance: Instance,
+) -> Option<(rustc_span::def_id::DefId, bool)> {
+    contract_closure(tcx, instance, false)
+}
+
+/// The function whose contract machinery `instance` is part of: one of its contract closures
+/// (check, replace, recursion check, modifies wrapper, assert), or one of the helpers that the
+/// contract macros define in its body (`kani_force_fn_once`, `kani_force_fn_once_with_args`,
+/// `kani_register_contract`).
+fn contract_machinery_owner(tcx: TyCtxt, instance: Instance) -> Option<rustc_span::def_id::DefId> {
+    use rustc_hir::def::DefKind;
+    if let Some((owner, _)) = contract_closure(tcx, instance, true) {
+        return Some(owner);
+    }
+    let InstanceKind::Item = instance.kind else { return None };
+    let marker = crate::kani_middle::attributes::fn_marker(instance.def)?;
+    if !matches!(
+        marker.as_str(),
+        "kani_force_fn_once" | "kani_force_fn_once_with_args" | "kani_register_contract"
+    ) {
+        return None;
+    }
+    let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+    let parent = tcx.opt_parent(def_id)?;
+    matches!(tcx.def_kind(parent), DefKind::Fn | DefKind::AssocFn).then_some(parent)
+}
+
+/// `contract_replacement`, or with `any`, every contract closure of the function (not only the
+/// replacement).
+fn contract_closure(
+    tcx: TyCtxt,
+    instance: Instance,
+    any: bool,
+) -> Option<(rustc_span::def_id::DefId, bool)> {
+    contract_closure_named(tcx, instance, any, false)
+}
+
+/// Whether `instance` is the modifies wrapper of a function's contract: the closure that runs the
+/// function's body in its proof, whose statements are the function's own.
+fn is_modifies_wrapper(tcx: TyCtxt, instance: Instance) -> bool {
+    contract_closure_named(tcx, instance, true, true).is_some()
+}
+
+/// `contract_closure`, or with `wrapper_only`, only the modifies wrapper.
+fn contract_closure_named(
+    tcx: TyCtxt,
+    instance: Instance,
+    any: bool,
+    wrapper_only: bool,
+) -> Option<(rustc_span::def_id::DefId, bool)> {
     use rustc_hir::def::DefKind;
     use rustc_middle::mir::VarDebugInfoContents as Contents;
     use rustc_middle::ty::TyKind as InternalTyKind;
-    let InstanceKind::Item = instance.kind else { return false };
-    let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else { return false };
+    let InstanceKind::Item = instance.kind else { return None };
+    let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else { return None };
     let closure = rustc_internal::internal(tcx, closure.def_id());
+    // Whether code comes from an expansion of Kani's contract macros, whose crate is recognized by
+    // where the compiler loaded it from. Transparency (`any`) removes checks: it needs a closure
+    // that the macros wrote, bound by a binding that they wrote. A closure of the function's own
+    // code bound to one of the contract's names is neither, and keeps its entry retags: names are
+    // what user code can write. A replacement (`any` false) is recognized by its name alone, which
+    // fails closed (as a replaced call) for a closure of the function's own code with that name.
+    let kani_written = |span: rustc_span::Span| {
+        crate::kani_middle::attributes::from_kani_crate_expansion(tcx, span, &["kani_macros"])
+    };
+    if any && !kani_written(tcx.def_span(closure)) {
+        return None;
+    }
     // The contract macros bind the closures of a function's contract to names in its body or in
     // the closures there. `binder` is the body that binds this closure: its closest ancestor that
     // is not an anonymous constant (a closure built in an inline `const` block is bound outside it).
-    let Some(mut binder) = tcx.opt_parent(closure) else { return false };
+    let mut binder = tcx.opt_parent(closure)?;
     while tcx.def_kind(binder) == DefKind::AnonConst {
-        let Some(next) = tcx.opt_parent(binder) else { return false };
-        binder = next;
+        binder = tcx.opt_parent(binder)?;
     }
     // The item that could own the contract: the closest ancestor of `binder` that is neither a
     // closure nor an anonymous constant.
     let mut item = binder;
     while matches!(tcx.def_kind(item), DefKind::Closure | DefKind::AnonConst) {
-        let Some(next) = tcx.opt_parent(item) else { return false };
-        item = next;
+        item = tcx.opt_parent(item)?;
     }
     // Every other item kind (constants, statics, types, impls, ...) cannot carry a contract. From
     // here on `binder` is a function or a closure, so its MIR, if available, is `optimized_mir`'s.
     if !matches!(tcx.def_kind(item), DefKind::Fn | DefKind::AssocFn) {
-        return false;
+        return None;
     }
     let attributes = KaniAttributes::for_item(tcx, item);
     if !attributes.has_contract() {
-        return false;
+        return None;
     }
-    let Some(contract) = attributes.contract_attributes() else { return true };
+    let in_recursion = tcx.def_kind(binder) == DefKind::Closure;
+    // Without the contract's closure names or the binder's MIR, the closure cannot be told
+    // apart from the function's own closures. A replacement (`any` false) is then assumed,
+    // which fails closed (as a replaced call); transparency (`any`) is not, since removing the
+    // entry retags of a closure of the function's body would fail open.
+    let Some(contract) = attributes.contract_attributes() else {
+        return (!any).then_some((item, in_recursion));
+    };
     if !tcx.is_mir_available(binder) {
-        return true;
+        return (!any).then_some((item, in_recursion));
     }
     let mir = tcx.optimized_mir(binder);
     let is_this_closure = |ty: rustc_middle::ty::Ty| match ty.kind() {
         InternalTyKind::Closure(def, _) => *def == closure,
         _ => false,
     };
-    mir.var_debug_info.iter().any(|info| {
-        info.name == contract.replaced_with
-            && match &info.value {
-                Contents::Place(place) => is_this_closure(place.ty(&mir.local_decls, tcx).ty),
-                Contents::Const(constant) => is_this_closure(constant.ty()),
-            }
-    })
+    let names = if wrapper_only {
+        vec![contract.modifies_wrapper]
+    } else if any {
+        vec![
+            contract.replaced_with,
+            contract.checked_with,
+            contract.recursion_check,
+            contract.modifies_wrapper,
+            contract.asserted_with,
+        ]
+    } else {
+        vec![contract.replaced_with]
+    };
+    mir.var_debug_info
+        .iter()
+        .any(|info| {
+            names.contains(&info.name)
+                && (!any || kani_written(info.source_info.span))
+                && match &info.value {
+                    Contents::Place(place) => is_this_closure(place.ty(&mir.local_decls, tcx).ty),
+                    Contents::Const(constant) => is_this_closure(constant.ty()),
+                }
+        })
+        .then_some((item, in_recursion))
 }
 
 /// Whether `instance` is the body of a loop invariant's closure, which `#[kani::loop_invariant]`
@@ -6703,25 +9535,84 @@ pub fn loop_invariant_locals(
 /// program without its loop contracts, never builds one.
 ///
 /// A binding is recognized by where it comes from, an expansion of Kani's loop-contract macro
-/// (`from_kani_macros`), and not by its name alone: a local of the program can have the same name,
+/// (`attributes::from_kani_expansion`), and not by its name alone: a local of the program can have the same name,
 /// and Miri retags what is assigned to it.
 fn loop_modifies_bindings(tcx: TyCtxt, body: &MutableBody) -> HashSet<Local> {
     body.var_debug_info()
         .iter()
         .filter(|info| {
             info.name == "kani_loop_modifies"
-                && from_kani_macros(tcx, rustc_internal::internal(tcx, info.source_info.span))
+                && crate::kani_middle::attributes::from_kani_expansion(
+                    tcx,
+                    rustc_internal::internal(tcx, info.source_info.span),
+                )
         })
         .filter_map(|info| info.local())
         .collect()
 }
 
-/// Whether `span` comes from an expansion of Kani's macro crate, `kani_macros`, which writes the
-/// contract machinery and the loop contracts (`attributes::from_kani_crate_expansion`). Code that
-/// the program writes, even inside the input of one of Kani's macros, keeps its own spans and is
-/// not.
-fn from_kani_macros(tcx: TyCtxt, span: rustc_span::Span) -> bool {
-    crate::kani_middle::attributes::from_kani_crate_expansion(tcx, span, &["kani_macros"])
+/// The temporaries that carry the targets of the loop modifies clauses (`bindings`) into them:
+/// those that only a binding reads, directly or through other such temporaries. Each is
+/// mentioned where it is assigned and where the binding, or the temporary it is moved into,
+/// reads it. A target that the macros evaluate in a region (`kani_clause_start`,
+/// `kani_clause_end`) reaches the binding through the region's value, a chain of such moves.
+fn loop_modifies_temps(body: &MutableBody, bindings: &HashSet<Local>) -> HashSet<Local> {
+    struct Mentions(HashMap<Local, usize>);
+    impl MirVisitor for Mentions {
+        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+            if !matches!(stmt.kind, StatementKind::StorageLive(_) | StatementKind::StorageDead(_)) {
+                self.super_statement(stmt, location);
+            }
+        }
+        fn visit_var_debug_info(&mut self, _: &rustc_public::mir::VarDebugInfo) {}
+        fn visit_local(&mut self, local: &Local, _: PlaceContext, _: Location) {
+            *self.0.entry(*local).or_default() += 1;
+        }
+    }
+    let mut temps: HashSet<Local> = HashSet::new();
+    if bindings.is_empty() {
+        return temps;
+    }
+    let mut mentions = Mentions(HashMap::new());
+    for block in body.blocks() {
+        mentions.visit_basic_block(block);
+    }
+    loop {
+        let mut found = false;
+        for stmt in body.blocks().iter().flat_map(|block| &block.statements) {
+            let StatementKind::Assign(lhs, rvalue) = &stmt.kind else { continue };
+            if !lhs.projection.is_empty() {
+                continue;
+            }
+            let operands: Vec<&Operand> = if bindings.contains(&lhs.local) {
+                match rvalue {
+                    Rvalue::Aggregate(_, operands) => operands.iter().collect(),
+                    Rvalue::Use(operand, _) => vec![operand],
+                    _ => vec![],
+                }
+            } else if temps.contains(&lhs.local) {
+                match rvalue {
+                    Rvalue::Use(operand, _) => vec![operand],
+                    _ => vec![],
+                }
+            } else {
+                vec![]
+            };
+            for operand in operands {
+                if let Operand::Copy(place) | Operand::Move(place) = operand
+                    && place.projection.is_empty()
+                    && mentions.0.get(&place.local) == Some(&2)
+                    && !bindings.contains(&place.local)
+                    && temps.insert(place.local)
+                {
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            return temps;
+        }
+    }
 }
 
 /// Whether `instance` is the function that a loop head calls to register its contract.
@@ -6918,6 +9809,386 @@ fn is_kani_model_module(
     is_model
 }
 
+/// Whether every value havoc of a contract's replacement `body` can produce every value of its
+/// type: the result (`kani::any_modifies`, which `AnyModifiesPass` makes `kani::any` or, for raw
+/// pointers, `any_raw`) and each `modifies` target (`kani::internal::write_any`, made
+/// `write_any_slim`, `write_any_slice` or `write_any_str`). A havoc that cannot produce the
+/// body's output makes the postcondition's assumption cut the executions that reach the call, and
+/// hides from the caller values the body returns. Fails closed on a call it cannot resolve.
+fn stub_havoc_complete(tcx: TyCtxt, body: &Body) -> bool {
+    body.blocks.iter().all(|block| {
+        let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return true };
+        let Ok(fn_ty) = func.ty(body.locals()) else { return true };
+        let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_ty.kind() else { return true };
+        let ty = args.0.first().and_then(|arg| arg.ty()).copied();
+        match KaniFunction::try_from(def) {
+            Ok(
+                KaniFunction::Hook(KaniHook::AnyRaw) | KaniFunction::Model(KaniModel::WriteAnyRaw),
+            ) => true,
+            Ok(
+                KaniFunction::Model(
+                    KaniModel::Any | KaniModel::WriteAnySlim | KaniModel::WriteAnySlice,
+                )
+                | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny),
+            ) => ty.is_some_and(|ty| havoc_complete(tcx, ty, 0)),
+            Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => false,
+            _ => true,
+        }
+    })
+}
+
+/// Whether the clauses of a contract's replacement `body` (a footprint stub) may cut or change
+/// the caller's executions, which the real program, which never runs them, would not see: its
+/// preconditions, postconditions, and everything they call or drop, transitively, may
+/// - reach `kani::assume`, other than the stub's own assumption of its postconditions (a call of
+///   `kani::internal::assume_postcondition` that the contract macros wrote in the replacement
+///   itself, `from_kani_macros`), or a value havoc of a type whose havoc is not complete
+///   (`havoc_complete`, as `stub_havoc_complete` judges the stub's own havocs);
+/// - write memory outside the frames of the functions the walk visits (a static, the caller's
+///   memory, or memory a callee allocated), as `ClauseFrame` tracks the pointers into those
+///   frames: a precondition that sets a static changes the caller's later execution;
+/// - call a function through a pointer or a vtable, run inline assembly, or need more than 4096
+///   functions to walk.
+///
+/// The stub soundness proof requires that the clauses do none of these: they have no effect.
+fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
+    const LIMIT: usize = 4096;
+    let mut visited: HashSet<(String, u64)> = HashSet::new();
+    // Each body with the arguments that point only into the frames the walk visits (bit `i` for
+    // argument `i + 1`), and whether it is the replacement itself.
+    let mut work: Vec<(Body, u64, bool)> = vec![(body.clone(), 0, true)];
+    while let Some((body, args_mask, root)) = work.pop() {
+        let frame = ClauseFrame::new(&body, args_mask);
+        for block in &body.blocks {
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign(place, _)
+                    | StatementKind::SetDiscriminant { place, .. } => {
+                        if !frame.write_is_local(place) {
+                            return true;
+                        }
+                    }
+                    StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy))
+                        if !frame.operand_is_local(&copy.dst) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            let (callee, callee_mask) = match &block.terminator.kind {
+                TerminatorKind::Call { func, args, destination, .. } => {
+                    if !frame.write_is_local(destination) {
+                        return true;
+                    }
+                    let Some(RigidTy::FnDef(def, fn_args)) =
+                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                    else {
+                        return true;
+                    };
+                    let local_args = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, arg)| frame.operand_is_local(arg))
+                        .fold(0u64, |mask, (index, _)| mask | (1u64 << index.min(63)));
+                    // Rust's intrinsics are generated by the backend: none assumes, and those
+                    // that may write write through their pointer arguments.
+                    if let Some(intrinsic) = def.as_intrinsic() {
+                        if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                            && args.iter().enumerate().any(|(index, arg)| {
+                                arg.ty(body.locals()).is_ok_and(is_pointer)
+                                    && local_args & (1u64 << index.min(63)) == 0
+                            })
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+                    let ty = fn_args.0.first().and_then(|arg| arg.ty()).copied();
+                    let span = block.terminator.source_info.span;
+                    match KaniFunction::try_from(def) {
+                        Ok(KaniFunction::Hook(KaniHook::Assume)) => return true,
+                        // The stub's own assumption of its postconditions, and nothing that user
+                        // code calls by that name.
+                        Ok(KaniFunction::Model(KaniModel::AssumePostcondition)) => {
+                            if root && from_kani_macros(tcx, span) {
+                                continue;
+                            }
+                            return true;
+                        }
+                        Ok(KaniFunction::Hook(KaniHook::AnyRaw)) => continue,
+                        Ok(KaniFunction::Model(KaniModel::Any)) => {
+                            if ty.is_some_and(|ty| havoc_complete(tcx, ty, 0)) {
+                                continue;
+                            }
+                            return true;
+                        }
+                        // The value havocs write through their pointer: only the replacement's
+                        // own, which the contract macros wrote, and only of complete types.
+                        Ok(
+                            KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice)
+                            | KaniFunction::Intrinsic(
+                                KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny,
+                            ),
+                        ) => {
+                            if root
+                                && from_kani_macros(tcx, span)
+                                && ty.is_some_and(|ty| havoc_complete(tcx, ty, 0))
+                            {
+                                continue;
+                            }
+                            return true;
+                        }
+                        Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => return true,
+                        // Kani's own bookkeeping of contract clauses (their depth, the panic
+                        // clauses), in statics of Kani's, not of the program; the bracket of a
+                        // clause only where the contract macros wrote it.
+                        Ok(KaniFunction::Model(
+                            KaniModel::EnterContractClause
+                            | KaniModel::ExitContractClause
+                            | KaniModel::InContractClause
+                            | KaniModel::ResetContractClauseDepth
+                            | KaniModel::SetPanicsOnlyIf
+                            | KaniModel::SetPanicsIf,
+                        )) => continue,
+                        Ok(KaniFunction::Model(KaniModel::EnterContractClauseGuard)) => {
+                            if from_kani_macros(tcx, span) {
+                                continue;
+                            }
+                            return true;
+                        }
+                        // Kani's other hooks and intrinsics are generated by Kani, and neither
+                        // assume nor write the program's memory; its models are ordinary code,
+                        // walked below.
+                        Ok(KaniFunction::Hook(_) | KaniFunction::Intrinsic(_)) => continue,
+                        _ => {}
+                    }
+                    let Ok(callee) = Instance::resolve(def, &fn_args) else { return true };
+                    (callee, local_args)
+                }
+                TerminatorKind::Drop { place, .. } => {
+                    let Ok(ty) = place.ty(body.locals()) else { return true };
+                    // Drop glue gets a pointer to the dropped place.
+                    let mask = if frame.write_is_local(place) { 1 } else { 0 };
+                    (Instance::resolve_drop_in_place(ty), mask)
+                }
+                TerminatorKind::InlineAsm { .. } => return true,
+                _ => continue,
+            };
+            if callee.is_foreign_item() {
+                continue;
+            }
+            if !matches!(callee.kind, InstanceKind::Item | InstanceKind::Shim) {
+                return true;
+            }
+            if !visited.insert((callee.mangled_name(), callee_mask)) {
+                continue;
+            }
+            if visited.len() > LIMIT {
+                return true;
+            }
+            if let Some(callee_body) = callee.body() {
+                work.push((callee_body, callee_mask, false));
+            }
+        }
+    }
+    false
+}
+
+/// The pointers of a body that the clause walk (`stub_clause_effects`) knows to point only into
+/// the frames of functions it visits: the arguments the caller passed such pointers in, and the
+/// locals whose every assignment is a reference or raw pointer to a place of this frame, a
+/// reborrow through such a pointer, or a copy or cast of one. A local whose address is taken is
+/// not one of them (a write through that address may store any pointer in it). Everything else
+/// may point anywhere: pointers loaded from memory, returned by calls, or to statics.
+struct ClauseFrame {
+    local: HashSet<Local>,
+}
+
+impl ClauseFrame {
+    fn new(body: &Body, args_mask: u64) -> Self {
+        let arg_count = body.arg_locals().len();
+        let mut assigned: HashMap<Local, Vec<Rvalue>> = HashMap::new();
+        let mut external: HashSet<Local> = HashSet::new();
+        for block in &body.blocks {
+            for stmt in &block.statements {
+                if let StatementKind::Assign(place, rvalue) = &stmt.kind {
+                    if place.projection.is_empty() {
+                        assigned.entry(place.local).or_default().push(rvalue.clone());
+                    }
+                    if let Rvalue::Ref(_, _, taken) | Rvalue::AddressOf(_, taken) = rvalue
+                        && !taken
+                            .projection
+                            .iter()
+                            .any(|elem| matches!(elem, ProjectionElem::Deref))
+                    {
+                        external.insert(taken.local);
+                    }
+                }
+            }
+            if let TerminatorKind::Call { destination, .. } = &block.terminator.kind
+                && destination.projection.is_empty()
+            {
+                external.insert(destination.local);
+            }
+        }
+        let mut local: HashSet<Local> = (1..=arg_count)
+            .filter(|arg| args_mask & (1u64 << (arg - 1).min(63)) != 0 && !external.contains(arg))
+            .collect();
+        // The largest set closed under the assignments: start from every assigned local, and
+        // drop those with an assignment that does not keep the pointer in the frames.
+        let mut candidates: HashSet<Local> =
+            assigned.keys().copied().filter(|l| *l > arg_count && !external.contains(l)).collect();
+        loop {
+            let current: HashSet<Local> = local.union(&candidates).copied().collect();
+            let next: HashSet<Local> = candidates
+                .iter()
+                .copied()
+                .filter(|l| assigned[l].iter().all(|rvalue| rvalue_is_local(rvalue, &current)))
+                .collect();
+            if next.len() == candidates.len() {
+                break;
+            }
+            candidates = next;
+        }
+        local.extend(candidates);
+        ClauseFrame { local }
+    }
+
+    /// Whether a write to `place` writes a place of this frame, or through a pointer into the
+    /// visited frames.
+    fn write_is_local(&self, place: &Place) -> bool {
+        place_is_local(place, &self.local)
+    }
+
+    fn operand_is_local(&self, operand: &Operand) -> bool {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => {
+                place.projection.is_empty() && self.local.contains(&place.local)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `place` is in the frames that `local` describes (`ClauseFrame`): a place of this frame,
+/// or one that a single dereference of a pointer in `local` reaches.
+fn place_is_local(place: &Place, local: &HashSet<Local>) -> bool {
+    let mut derefs = place
+        .projection
+        .iter()
+        .enumerate()
+        .filter(|(_, elem)| matches!(elem, ProjectionElem::Deref))
+        .map(|(index, _)| index);
+    match (derefs.next(), derefs.next()) {
+        (None, _) => true,
+        (Some(0), None) => local.contains(&place.local),
+        _ => false,
+    }
+}
+
+/// Whether `rvalue` gives a pointer into the frames that `local` describes (`ClauseFrame`).
+fn rvalue_is_local(rvalue: &Rvalue, local: &HashSet<Local>) -> bool {
+    let place_is_local = |place: &Place| place_is_local(place, local);
+    let operand_is_local = |operand: &Operand| match operand {
+        Operand::Copy(place) | Operand::Move(place) => {
+            place.projection.is_empty() && local.contains(&place.local)
+        }
+        _ => false,
+    };
+    match rvalue {
+        Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place) => place_is_local(place),
+        Rvalue::Use(operand, ..) | Rvalue::Cast(_, operand, _) => operand_is_local(operand),
+        _ => false,
+    }
+}
+
+/// The Rust allocation function that a call of `instance` runs, if any: a foreign function that
+/// codegen gives Kani's definition of the allocator, which it recognizes by the function's
+/// trimmed name (`RUST_ALLOC_FNS`, `codegen_foreign_fn`), as the linker does by its symbol,
+/// whatever crate declares it. The checks model exactly those calls as the allocator; a
+/// function of any other name, even in a module named `alloc::alloc`, is a foreign call.
+fn rust_alloc_fn(instance: Instance) -> Option<&'static str> {
+    if !instance.is_foreign_item() {
+        return None;
+    }
+    let name = instance.trimmed_name();
+    crate::kani_middle::RUST_ALLOC_FNS.into_iter().find(|known| *known == name)
+}
+
+/// Whether `span` comes from an expansion of one of Kani's procedural macros (`kani_macros`):
+/// the code the contract macros generate, as opposed to code a user wrote, which keeps its own
+/// spans even inside a contract clause. The crate of the macros is recognized by where the
+/// compiler loaded it from, not by its name, which a dependency can also have
+/// (`attributes::from_kani_crate_expansion`).
+fn from_kani_macros(tcx: TyCtxt, span: rustc_public::ty::Span) -> bool {
+    crate::kani_middle::attributes::from_kani_crate_expansion(
+        tcx,
+        rustc_internal::internal(tcx, span),
+        &["kani_macros"],
+    )
+}
+
+/// How the covers of footprint contracts name an instantiation: its symbol name in
+/// backquotes, which identifies it across the crate's units, then its path, for messages.
+fn instance_cover_id(instance: Instance) -> String {
+    format!("`{}` ({})", instance.mangled_name(), instance.name())
+}
+
+/// `instance_cover_id` of the instantiation of `owner` that the footprint stub `instance` (a
+/// closure of `owner`'s contract) replaces; a name no proof has if it cannot be resolved, so that
+/// the proof record keeps the stub GATED even where the gate is lifted (not in this version).
+fn fp_owner_instance_id(
+    tcx: TyCtxt,
+    owner: rustc_span::def_id::DefId,
+    instance: Instance,
+) -> String {
+    let resolved = owner_args(tcx, instance).and_then(|args| {
+        rustc_middle::ty::Instance::try_resolve(
+            tcx,
+            TypingEnv::fully_monomorphized(),
+            owner,
+            tcx.mk_args(&args),
+        )
+        .ok()
+        .flatten()
+    });
+    match resolved {
+        Some(resolved) => instance_cover_id(rustc_internal::stable(resolved)),
+        None => "`unresolved`".to_string(),
+    }
+}
+
+/// Whether Kani's `Arbitrary` value of `ty` (or of its elements, for a slice) can be every value
+/// of the type: Kani's own implementations for scalars, and arrays, slices, tuples, `Option` and
+/// `Result` of such. User implementations, derived ones included, are not known to be.
+fn havoc_complete(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match ty.kind().rigid() {
+        Some(
+            RigidTy::Bool | RigidTy::Char | RigidTy::Int(_) | RigidTy::Uint(_) | RigidTy::Float(_),
+        ) => true,
+        Some(RigidTy::Tuple(fields)) => {
+            fields.iter().all(|field| havoc_complete(tcx, *field, depth + 1))
+        }
+        Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => {
+            havoc_complete(tcx, *elem, depth + 1)
+        }
+        Some(RigidTy::Adt(def, args)) => {
+            let internal = rustc_internal::internal(tcx, def.def_id());
+            (tcx.is_diagnostic_item(rustc_span::sym::Option, internal)
+                || tcx.is_diagnostic_item(rustc_span::sym::Result, internal))
+                && args
+                    .0
+                    .iter()
+                    .all(|arg| arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, depth + 1)))
+        }
+        _ => false,
+    }
+}
+
 /// Whether values of `ty` carry a tag: references and raw pointers.
 fn is_pointer(ty: Ty) -> bool {
     let kind = ty.kind();
@@ -6925,6 +10196,19 @@ fn is_pointer(ty: Ty) -> bool {
 }
 
 /// The instance a call calls, if it is a direct call to a function with a body.
+/// Whether `body` holds a footprint stub's start, the call `footprint_mark(3)`.
+fn holds_stub_start(body: &MutableBody) -> bool {
+    body.blocks().iter().any(|block| match &block.terminator.kind {
+        TerminatorKind::Call { func, args, .. } => {
+            direct_callee(body, func).is_some_and(|instance| {
+                KaniFunction::try_from(instance)
+                    == Ok(KaniFunction::Model(KaniModel::FootprintMark))
+            }) && args.first().and_then(const_uint) == Some(3)
+        }
+        _ => false,
+    })
+}
+
 fn direct_callee(body: &MutableBody, func: &Operand) -> Option<Instance> {
     let (def, args) = fn_def(body, func)?;
     // Intrinsics are generated by the backend, even those with a fallback body.
@@ -7342,10 +10626,64 @@ fn virtual_method_id(tcx: TyCtxt, body: &MutableBody, func: &Operand) -> Option<
     Some(method_id(tcx, rustc_internal::internal(tcx, def.def_id())))
 }
 
+/// Whether `func` is `core::ptr::drop_in_place` or the drop glue it calls (`core::ptr::drop_glue`,
+/// which the compiler replaces by the type's drop glue).
+fn is_drop_in_place(tcx: TyCtxt, body: &MutableBody, func: &Operand) -> bool {
+    fn_def(body, func).is_some_and(|(def, _)| {
+        let def = rustc_internal::internal(tcx, def.def_id());
+        tcx.is_lang_item(def, rustc_attr_ir::LangItem::DropGlue)
+            || tcx.is_diagnostic_item(rustc_span::sym::ptr_drop_in_place, def)
+    })
+}
+
+/// The type that a call of `core::ptr::drop_in_place` or of the drop glue drops, if `func` is one
+/// of them.
+fn drop_in_place_ty(tcx: TyCtxt, body: &MutableBody, func: &Operand) -> Option<Ty> {
+    if !is_drop_in_place(tcx, body, func) {
+        return None;
+    }
+    let (_, args) = fn_def(body, func)?;
+    args.0.first().and_then(|arg| arg.ty()).copied()
+}
+
+/// Whether dropping a value of type `ty` may call the drop of a trait object through its vtable
+/// (code the harness chose, in the proof of a footprint): `ty` mentions a trait object anywhere, in
+/// its generic arguments, the fields of its types, behind pointers, in arrays, slices, tuples or
+/// closure captures. Conservative: past a limit on the types visited, `true`.
+fn may_drop_dyn(tcx: TyCtxt, ty: Ty) -> bool {
+    use rustc_middle::ty::TyKind as InternalTyKind;
+    const MAX_TYPES: usize = 256;
+    let mut todo = vec![rustc_internal::internal(tcx, ty)];
+    let mut seen = HashSet::new();
+    while let Some(ty) = todo.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        if seen.len() > MAX_TYPES {
+            return true;
+        }
+        for component in ty.walk().filter_map(|arg| arg.as_type()) {
+            match component.kind() {
+                InternalTyKind::Dynamic(..) => return true,
+                InternalTyKind::Adt(def, args) => {
+                    todo.extend(
+                        def.all_fields().map(|field| field.ty(tcx, *args).skip_normalization()),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// A stable identifier of a trait method, for matching the dynamic calls of a method with the
+/// entries of its implementations: from the definition's path hash, which identifies it (with its
+/// crate's identity), not from its printed path, which a method of another crate can share.
 fn method_id(tcx: TyCtxt, method: rustc_hir::def_id::DefId) -> u64 {
     let mut hasher = DefaultHasher::new();
     "dyn method".hash(&mut hasher);
-    tcx.def_path_str(method).hash(&mut hasher);
+    tcx.def_path_hash(method).hash(&mut hasher);
     hasher.finish().max(1)
 }
 
@@ -7448,6 +10786,24 @@ fn instance_id(instance: Instance) -> u64 {
     hasher.finish().max(1)
 }
 
+/// The value of a constant unsigned integer operand (the literals of the footprint hooks).
+fn const_uint(operand: &Operand) -> Option<u128> {
+    let Operand::Constant(constant) = operand else { return None };
+    match constant.const_.kind() {
+        ConstantKind::Allocated(alloc) => alloc.read_uint().ok(),
+        _ => None,
+    }
+}
+
+/// The value of a constant `bool` operand.
+fn const_bool(operand: &Operand) -> Option<bool> {
+    let Operand::Constant(constant) = operand else { return None };
+    match constant.const_.kind() {
+        ConstantKind::Allocated(alloc) => alloc.read_bool().ok(),
+        _ => None,
+    }
+}
+
 fn bool_operand(value: bool, span: Span) -> Operand {
     Operand::Constant(ConstOperand { span, user_ty: None, const_: MirConst::from_bool(value) })
 }
@@ -7471,8 +10827,10 @@ pub struct WatchedUnitPass {
 
 impl crate::kani_middle::transform::GlobalPass for WatchedUnitPass {
     fn is_enabled(&self, query_db: &QueryDb) -> bool {
+        // Not with footprint contracts, whose monitor runs without cost options (`cost_opt`).
         query_db.args().ub_check.contains(&ExtraChecks::Aliasing)
-            && watched_monitor()
+            && watched_monitor(query_db)
+            && !footprints_enabled(query_db)
             && cost_opt("noexp")
     }
 

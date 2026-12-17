@@ -128,6 +128,8 @@ pub enum KaniModel {
     AliasingReadOutsideCells,
     #[strum(serialize = "AliasingReplacedCallModel")]
     AliasingReplacedCall,
+    #[strum(serialize = "AliasingSpecDepthModel")]
+    AliasingSpecDepth,
     #[strum(serialize = "AliasingRetTagModel")]
     AliasingRetTag,
     #[strum(serialize = "AliasingReturnModel")]
@@ -186,6 +188,92 @@ pub enum KaniModel {
     WatchedReturn,
     #[strum(serialize = "WatchedStoreTagModel")]
     WatchedStoreTag,
+    #[strum(serialize = "WatchedFpAllocModel")]
+    WatchedFpAlloc,
+    #[strum(serialize = "WatchedFpArgModel")]
+    WatchedFpArg,
+    #[strum(serialize = "WatchedFpArgUnknownModel")]
+    WatchedFpArgUnknown,
+    #[strum(serialize = "WatchedFpArgsBeginModel")]
+    WatchedFpArgsBegin,
+    #[strum(serialize = "WatchedFpArgsEndModel")]
+    WatchedFpArgsEnd,
+    #[strum(serialize = "WatchedFpAssumeModel")]
+    WatchedFpAssume,
+    #[strum(serialize = "WatchedFpBeginModel")]
+    WatchedFpBegin,
+    #[strum(serialize = "WatchedFpCheckModel")]
+    WatchedFpCheck,
+    #[strum(serialize = "WatchedFpEnterModel")]
+    WatchedFpEnter,
+    #[strum(serialize = "WatchedFpEventModel")]
+    WatchedFpEvent,
+    #[strum(serialize = "WatchedFpGateOkModel")]
+    WatchedFpGateOk,
+    #[strum(serialize = "WatchedFpHavocTagModel")]
+    WatchedFpHavocTag,
+    #[strum(serialize = "WatchedFpIndirectModel")]
+    WatchedFpIndirect,
+    #[strum(serialize = "WatchedFpInitModel")]
+    WatchedFpInit,
+    #[strum(serialize = "WatchedFpGenTagModel")]
+    WatchedFpGenTag,
+    #[strum(serialize = "WatchedFpGenNoteModel")]
+    WatchedFpGenNote,
+    #[strum(serialize = "WatchedFpGenPlacementModel")]
+    WatchedFpGenPlacement,
+    #[strum(serialize = "WatchedFpGenExtentModel")]
+    WatchedFpGenExtent,
+    #[strum(serialize = "WatchedFpKeepModel")]
+    WatchedFpKeep,
+    #[strum(serialize = "WatchedFpKeepCheckModel")]
+    WatchedFpKeepCheck,
+    #[strum(serialize = "WatchedFpKeepSrcModel")]
+    WatchedFpKeepSrc,
+    #[strum(serialize = "WatchedFpKeepWhereModel")]
+    WatchedFpKeepWhere,
+    #[strum(serialize = "WatchedFpKeepsBeginModel")]
+    WatchedFpKeepsBegin,
+    #[strum(serialize = "WatchedFpKeepsDoneModel")]
+    WatchedFpKeepsDone,
+    #[strum(serialize = "WatchedFpKeepsEndModel")]
+    WatchedFpKeepsEnd,
+    #[strum(serialize = "WatchedFpKeptModel")]
+    WatchedFpKept,
+    #[strum(serialize = "WatchedFpLeaveModel")]
+    WatchedFpLeave,
+    #[strum(serialize = "WatchedFpSepModel")]
+    WatchedFpSep,
+    #[strum(serialize = "WatchedFpSepBeginModel")]
+    WatchedFpSepBegin,
+    #[strum(serialize = "WatchedFpSepEndModel")]
+    WatchedFpSepEnd,
+    #[strum(serialize = "WatchedFpSepUnknownModel")]
+    WatchedFpSepUnknown,
+    #[strum(serialize = "WatchedFpPlaceModel")]
+    WatchedFpPlace,
+    #[strum(serialize = "WatchedFpPlaceEndModel")]
+    WatchedFpPlaceEnd,
+    #[strum(serialize = "WatchedFpSimModel")]
+    WatchedFpSim,
+    #[strum(serialize = "WatchedFpSimEndModel")]
+    WatchedFpSimEnd,
+    #[strum(serialize = "WatchedFpStubBeginModel")]
+    WatchedFpStubBegin,
+    #[strum(serialize = "FootprintGenModel")]
+    FootprintGen,
+    #[strum(serialize = "FootprintItemModel")]
+    FootprintItem,
+    #[strum(serialize = "FootprintKeepSourceModel")]
+    FootprintKeepSource,
+    #[strum(serialize = "FootprintKeepStubModel")]
+    FootprintKeepStub,
+    #[strum(serialize = "FootprintKeepWhereModel")]
+    FootprintKeepWhere,
+    #[strum(serialize = "FootprintKeptModel")]
+    FootprintKept,
+    #[strum(serialize = "FootprintMarkModel")]
+    FootprintMark,
     #[strum(serialize = "AlignOfDynObjectModel")]
     AlignOfDynObject,
     #[strum(serialize = "NondetFn0Model")]
@@ -246,6 +334,8 @@ pub enum KaniModel {
     AnyWtf8Ref,
     #[strum(serialize = "AssumeSafeModel")]
     AssumeSafe,
+    #[strum(serialize = "AssumePostconditionModel")]
+    AssumePostcondition,
     #[strum(serialize = "BoundedAnyModel")]
     BoundedAny,
     #[strum(serialize = "CheckBinaryFmtModel")]
@@ -344,6 +434,8 @@ pub enum KaniModel {
     WriteAnySlice,
     #[strum(serialize = "WriteAnySlimModel")]
     WriteAnySlim,
+    #[strum(serialize = "WriteAnyRawModel")]
+    WriteAnyRaw,
     #[strum(serialize = "WriteAnyStrModel")]
     WriteAnyStr,
 }
@@ -373,6 +465,12 @@ pub enum KaniHook {
     // TODO: this is temporarily implemented as a hook, but should be implemented as an intrinsic
     #[strum(serialize = "FloatToIntInRangeHook")]
     FloatToIntInRange,
+    #[strum(serialize = "FootprintConditionalCheckHook")]
+    FootprintConditionalCheck,
+    #[strum(serialize = "FootprintCoverHook")]
+    FootprintCover,
+    #[strum(serialize = "FootprintGateCheckHook")]
+    FootprintGateCheck,
     #[strum(serialize = "InitContractsHook")]
     InitContracts,
     #[strum(serialize = "IsAllocatedHook")]

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this call that a footprint stub replaces: no harness proves the footprint of this instantiation of the generic function
+Verification failed for - use_unproved_instance

@@ -559,6 +559,27 @@ macro_rules! kani_aliasing_watched_monitor_m {
             }
         }
 
+        /// Whether the tracked byte is interior-mutable for a new borrow: inside an `UnsafeCell`
+        /// of its referent (`in_cell`) where the borrow covers it, and anywhere else if the
+        /// referent's type is not `Freeze`, as Miri decides it for the bytes outside the range.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedm_cellish"))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (if covers { in_cell } else { !freeze }),))]
+        pub fn watched_cellish(covers: bool, in_cell: bool, freeze: bool) -> bool {
+            if covers { in_cell } else { !freeze }
+        }
+
+        /// Whether a new borrow is a `Cell` at the tracked byte: a shared reference where the
+        /// byte is interior-mutable (`watched_cellish`). It creates no tag and fills no slot: it
+        /// acts through its parent. Footprint contracts make the same decision for the pointers
+        /// they keep (`watched_fp_kept`).
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedm_is_cell"))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (is_shared && (if covers { in_cell } else { !freeze })),))]
+        pub fn watched_is_cell(covers: bool, in_cell: bool, freeze: bool, is_shared: bool) -> bool {
+            is_shared & watched_cellish(covers, in_cell, freeze)
+        }
+
         /// Create a reference from a pointer tagged `parent` and return its tag (see
         /// `kani_aliasing_watched_monitor_k!`): the slot the choice names, if it may be filled,
         /// gets the retag's permission (`watched_slot_fill`, on the masks).
@@ -624,8 +645,8 @@ macro_rules! kani_aliasing_watched_monitor_m {
             let wild = may_wild & (parent == WATCHED_EXPOSED_TAG);
             let other = (parent == WATCHED_OTHER_TAG) | !in_object;
             let unknown = ((parent > WATCHED_LAST_TAG) & !wild) | (wild & !s.exposed_values);
-            let cellish = if covers { in_cell } else { !freeze };
-            let is_cell = is_shared & cellish;
+            let cellish = watched_cellish(covers, in_cell, freeze);
+            let is_cell = watched_is_cell(covers, in_cell, freeze, is_shared);
             let new_tree = s.exposed_values & wild;
             let tree_full = new_tree & (s.tree_count >= WATCHED_MAX_TREES);
             // A `Cell` may fill an exposure slot, never `W` or `T`: it is never the tag of a

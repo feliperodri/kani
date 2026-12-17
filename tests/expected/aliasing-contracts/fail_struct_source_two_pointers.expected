@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: its source holds several pointers; name the pointer field instead
+VERIFICATION:- FAILED

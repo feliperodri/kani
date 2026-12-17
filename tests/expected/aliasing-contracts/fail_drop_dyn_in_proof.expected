@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this drop in the proof of a footprint: it may drop a trait object, whose drop the harness chose, and other callers may pass other types
+VERIFICATION:- FAILED

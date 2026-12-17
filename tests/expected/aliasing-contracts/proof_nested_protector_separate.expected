@@ -1,0 +1,5 @@
+Checking harness check_via_inner...
+VERIFICATION:- SUCCESSFUL
+Failed Checks: !kani::mem::same_allocation(r as *const u8, p)
+Verification failed for - aliased_call
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

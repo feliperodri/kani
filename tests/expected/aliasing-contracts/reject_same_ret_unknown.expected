@@ -1,0 +1,1 @@
+`same(ret...)` names no pointer of the result that another `returns` item keeps with `keep_mut`, `keep_shr` or `same(src)`

@@ -1,0 +1,1 @@
+Kani cannot tell the enum of the variant `Hit` from the function's result type here: name it with its enum, as in `Enum::Hit`

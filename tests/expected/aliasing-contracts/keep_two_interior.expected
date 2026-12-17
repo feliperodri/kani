@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: two pointers it keeps are below one interior-mutable reference the function created, which footprints do not describe yet
+VERIFICATION:- FAILED

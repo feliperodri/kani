@@ -1,0 +1,6 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+Failed Checks: Kani's aliasing checks cannot check a call that a function contract replaces
+Verification failed for - plain_fnptr
+Verification failed for - fnptr
+Verification failed for - direct
+Complete - 2 successfully verified harnesses, 3 failures, 5 total.

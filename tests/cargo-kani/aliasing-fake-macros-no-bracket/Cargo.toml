@@ -1,0 +1,12 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "aliasing-fake-macros-no-bracket"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fake_macros = { path = "fake_macros" }
+
+[package.metadata.kani.unstable]
+aliasing-checks = true

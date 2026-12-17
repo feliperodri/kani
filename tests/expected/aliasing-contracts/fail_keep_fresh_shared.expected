@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: a pointer it keeps (`returns`, `stores`) points into memory the function allocated, which footprints do not describe yet
+VERIFICATION:- FAILED

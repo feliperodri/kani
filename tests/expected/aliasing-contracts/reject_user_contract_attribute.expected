@@ -1,0 +1,1 @@
+the `kanitool::is_contract_generated` attribute is reserved for Kani's macros: with `-Z aliasing-checks`, code cannot write it directly

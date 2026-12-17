@@ -1,0 +1,4 @@
+Failed Checks: Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks)
+Verification failed for - caller
+Verification failed for - caller_control
+Complete - 2 successfully verified harnesses, 2 failures, 4 total.

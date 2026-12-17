@@ -312,7 +312,7 @@ pub struct VerificationArgs {
     /// Pass -j to run with the thread pool's default number of threads.
     /// Pass -j <N> to specify N threads.
     #[arg(short, long, hide_short_help = true)]
-    jobs: Option<Option<usize>>,
+    pub(crate) jobs: Option<Option<usize>>,
 
     /// Keep temporary files generated throughout Kani process. This is already the default
     /// behavior for `cargo-kani`.
@@ -1248,6 +1248,17 @@ mod tests {
         let parse_res = StandaloneArgs::try_parse_from(args.split(' '))?;
         parse_res.verify_opts.validate()?;
         Ok(parse_res)
+    }
+
+    #[test]
+    fn check_footprints_ungated_rejected() {
+        let err = parse_unstable_enabled(
+            "--output-format=terse",
+            UnstableFeature::AliasingFootprintsUngated,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        assert!(err.to_string().contains("is not available in this version"));
     }
 
     #[test]

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the footprint of a function that calls itself: the inner call assumes the function's precondition, which may cut the executions of the proof
+VERIFICATION:- FAILED

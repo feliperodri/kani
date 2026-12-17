@@ -391,16 +391,25 @@ macro_rules! kani_aliasing {
         }
 
         /// A function contract replaces a call: whether the checks may skip what the function's
-        /// body would have done. A contract describes the values the function reads and writes,
-        /// not its Tree Borrows events (its reads, retags, protectors and the accesses through
-        /// pointers it does not receive), so the state after the replacement can miss
-        /// invalidations that the body performs. That is harmless only while a specification
-        /// is evaluated, where every event is ignored anyway (see `aliasing_spec`); elsewhere
-        /// the compiler reports the call as unsupported.
+        /// body would have done. Never: a contract describes the values the function reads and
+        /// writes, not its Tree Borrows events (its reads, retags, protectors and the accesses
+        /// through pointers it does not receive), so the state after the replacement can miss
+        /// invalidations that the body performs; and while a specification is evaluated, where
+        /// the events are ignored anyway (see `aliasing_spec`), the replacement's assumption of
+        /// its postcondition still cuts the executions of the program that runs the
+        /// specification. The compiler reports the call as unsupported.
         #[kanitool::fn_marker = "AliasingReplacedCallModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_replaced_call")]
         fn aliasing_replaced_call() -> bool {
-            calls!(spec) != 0
+            false
+        }
+
+        /// The depth of specification mode (`aliasing_spec`), which the clause brackets of the
+        /// contract macros must leave as they found it (`Action::SpecBalance`).
+        #[kanitool::fn_marker = "AliasingSpecDepthModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_spec_depth")]
+        fn aliasing_spec_depth() -> u8 {
+            calls!(spec)
         }
 
         /// Access `size` bytes at offset `offset` of object `obj` through `tag`. Return
@@ -500,15 +509,17 @@ macro_rules! kani_aliasing {
             0
         }
 
-        /// The last epoch: an object that reaches it keeps no tags.
-        const SATURATED_EPOCH: u8 = u8::MAX;
+        // The arithmetic of the epochs and of the stored fields is in the watched monitor's file,
+        // where Verus checks it (`watched_m::watched_epoch_sum`, `watched_epoch_next`,
+        // `watched_tag_record`, `watched_tag_accept`): the forgetting the proof of a footprint
+        // relies on at its call's entry and return (`theorem_forget`). Its unknown tag is this one.
+        const _: () = assert!(UNKNOWN_TAG == watched_m::WATCHED_UNKNOWN_TAG);
 
         /// The epoch of the object that holds `slot`: its own epoch plus the generation. Both
         /// only increase, so the sum changes whenever either does, until it saturates.
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_epoch_of")]
         fn epoch_of(slot: *const Word) -> u8 {
-            let epoch = shadow_get(slot, FIELD_EPOCH) as u16 + calls!(generation) as u16;
-            if epoch >= SATURATED_EPOCH as u16 { SATURATED_EPOCH } else { epoch as u8 }
+            watched_m::watched_epoch_sum(shadow_get(slot, FIELD_EPOCH), calls!(generation))
         }
 
         /// Memory may have been written without instrumentation: forget every stored tag.
@@ -519,10 +530,7 @@ macro_rules! kani_aliasing {
             if calls!(spec) != 0 {
                 return;
             }
-            let generation = calls!(generation);
-            if generation < SATURATED_EPOCH {
-                calls!(generation = generation + 1);
-            }
+            calls!(generation = watched_m::watched_epoch_next(calls!(generation)));
         }
 
         /// Forget the tags stored in the words that the `size` bytes at `slot`, just written,
@@ -589,11 +597,11 @@ macro_rules! kani_aliasing {
             }
             let slot = slot as *const Word;
             let epoch = epoch_of(slot);
-            if tag == UNKNOWN_TAG || epoch == SATURATED_EPOCH {
+            let (keep, stored) = watched_m::watched_tag_record(tag, epoch);
+            if !keep {
                 shadow_set(slot, FIELD_TAG_INV, u8::MAX);
                 return;
             }
-            let stored = core::intrinsics::wrapping_add(tag, 1);
             shadow_set(slot, FIELD_TAG, stored);
             shadow_set(slot, FIELD_TAG_INV, !stored);
             shadow_set(slot, FIELD_EPOCH_AT, epoch);
@@ -612,15 +620,13 @@ macro_rules! kani_aliasing {
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_load_tag")]
         fn aliasing_load_tag(slot: *const u8) -> u8 {
             let slot = slot as *const Word;
-            let stored = shadow_get(slot, FIELD_TAG);
-            if stored == 0 || stored != !shadow_get(slot, FIELD_TAG_INV) {
-                return UNKNOWN_TAG;
-            }
-            let epoch = shadow_get(slot, FIELD_EPOCH_AT);
-            if epoch != !shadow_get(slot, FIELD_EPOCH_AT_INV) || epoch != epoch_of(slot) {
-                return UNKNOWN_TAG;
-            }
-            core::intrinsics::wrapping_sub(stored, 1)
+            watched_m::watched_tag_accept(
+                shadow_get(slot, FIELD_TAG),
+                shadow_get(slot, FIELD_TAG_INV),
+                shadow_get(slot, FIELD_EPOCH_AT),
+                shadow_get(slot, FIELD_EPOCH_AT_INV),
+                epoch_of(slot),
+            )
         }
 
         /// The bytes of the object `ptr` points into were written without their tags (by a copy
@@ -639,8 +645,9 @@ macro_rules! kani_aliasing {
                 return;
             }
             let epoch = shadow_get(ptr as *const Word, FIELD_EPOCH);
-            if epoch < SATURATED_EPOCH {
-                shadow_set(ptr as *const Word, FIELD_EPOCH, core::intrinsics::wrapping_add(epoch, 1));
+            let next = watched_m::watched_epoch_next(epoch);
+            if next != epoch {
+                shadow_set(ptr as *const Word, FIELD_EPOCH, next);
             }
         }
 

@@ -9,6 +9,7 @@ use quote::quote;
 use syn::{Expr, ImplItemFn, Stmt};
 
 use super::{ContractConditionsHandler, INTERNAL_RESULT_IDENT, helpers::*};
+use crate::sysroot::clause_exits::clause_marker_fns;
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Generate initial contract.
@@ -28,6 +29,8 @@ impl<'a> ContractConditionsHandler<'a> {
         let assert_closure = self.assert_closure();
 
         let span = Span::call_site();
+        // The markers of the regions of the `modifies` targets, which the closures evaluate.
+        let clause_markers = clause_marker_fns();
         let replace_ident = Ident::new(&self.replace_name, span);
         let check_ident = Ident::new(&self.check_name, span);
         let recursion_ident = Ident::new(&self.recursion_name, span);
@@ -39,8 +42,10 @@ impl<'a> ContractConditionsHandler<'a> {
         // sees those attributes and can use them to determine
         // `function_state`.
         let ImplItemFn { attrs, vis, defaultness, sig, block } = self.annotated_fn;
+        let footprint_marker = self.footprint_marker();
         self.output.extend(quote!(
             #(#attrs)*
+            #footprint_marker
             #[kanitool::recursion_check = #recursion_name]
             #[kanitool::checked_with = #check_name]
             #[kanitool::replaced_with = #replace_name]
@@ -61,6 +66,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 const fn kani_force_fn_once_with_args<A, T, F: FnOnce(A) -> T>(f: F) -> F {
                     f
                 }
+                #clause_markers
                 // Dummy function used to force the compiler to capture the environment.
                 // We cannot call closures inside constant functions.
                 // This function gets replaced by `kani::internal::call_closure`.
@@ -112,6 +118,9 @@ impl<'a> ContractConditionsHandler<'a> {
     /// to the attribute being handled.
     pub fn handle_expanded(&mut self) {
         let mut annotated_fn = self.annotated_fn.clone();
+        if let Some(marker) = self.footprint_marker() {
+            annotated_fn.attrs.push(syn::parse_quote!(#marker));
+        }
         let ImplItemFn { block, .. } = &mut annotated_fn;
         let recursion_closure = expect_closure_in_match(&mut block.stmts, "recursion_check");
         self.expand_recursion(recursion_closure);
@@ -126,6 +135,15 @@ impl<'a> ContractConditionsHandler<'a> {
         self.expand_assert(assert_closure);
 
         self.output.extend(quote!(#annotated_fn));
+    }
+
+    /// For a footprint, the attribute that marks the function as having one
+    /// (`#[kanitool::footprint = "..."]`), which the aliasing checks read.
+    fn footprint_marker(&self) -> Option<TokenStream> {
+        matches!(self.condition_type, super::ContractConditionsData::Footprint { .. }).then(|| {
+            let text = self.attr_copy.to_string();
+            quote!(#[kanitool::footprint = #text])
+        })
     }
 
     /// Generate the tokens for the recursion closure.

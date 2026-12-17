@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the footprint of a function called with a pointer of a wildcard tree (derived from a pointer created from an integer): the proof's most general caller has no such tree
+VERIFICATION:- FAILED

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: a pointer it keeps as a `Cell` (a shared reference at `UnsafeCell` bytes) is below a reference the function created, which footprints do not describe yet
+VERIFICATION:- FAILED

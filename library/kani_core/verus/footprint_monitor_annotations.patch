@@ -1,0 +1,38 @@
+--- a/library/kani_core/src/aliasing_footprint_monitor.rs
++++ b/library/kani_core/src/aliasing_footprint_monitor.rs
+@@ -28,6 +28,8 @@
+         /// undefined behavior under a protector). Checked exhaustively on the node states of a
+         /// Tree Borrows model.
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_dom"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fdom_fn(*new, *old, m),))]
+         pub fn watched_dom_slots(new: &WatchedState, old: &WatchedState, m: u8) -> bool {
+             let a_d = !new.valid;
+             let a_f = new.valid & new.frozen;
+@@ -108,6 +110,8 @@
+         /// kept.
+         #[allow(clippy::too_many_arguments)]
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_havoc"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures fhavoc_rel(*old(s), *final(s), pick, valid, active, frozen, conflicted, interior, protected, strong, initialized, rel), r == fhavoc_ok(*final(s)),))]
+         pub fn watched_fp_havoc(
+             s: &mut WatchedState,
+             pick: u8,
+@@ -171,6 +175,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_havoc_tag_m")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fhtag_fn(*s, raw),))]
+         pub fn watched_fp_havoc_tag(s: &WatchedState, raw: u8) -> (u8, bool) {
+             let below = raw & s.chosen;
+             let closed = ((below & 1 == 0) | (s.anc_w & !below == 0))
+@@ -193,6 +199,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_violation")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fviol_fn(*s, tag, is_write),))]
+         pub fn watched_fp_violation(s: &WatchedState, tag: u8, is_write: bool) -> bool {
+             let main = (tag <= 0xE0) & ((s.tree_count == 0) | (watched_tree_of(s, tag) == 0));
+             let below = if tag < WATCHED_TREE_TAG { tag & WATCHED_ALL_SLOTS } else { 0 };

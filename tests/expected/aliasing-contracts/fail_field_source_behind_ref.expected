@@ -1,0 +1,5 @@
+Failed Checks: Kani's aliasing checks cannot check this call that a footprint stub replaces: the footprint writes memory that two of its unprotected pointer arguments reach, a placement that only the generated pointer harness (`#[kani::pointer_harness]`) checks
+Verification failed for - caller
+Failed Checks: Kani's aliasing checks cannot check this footprint: one of its accesses goes through a pointer whose provenance they do not know
+Verification failed for - check_f
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

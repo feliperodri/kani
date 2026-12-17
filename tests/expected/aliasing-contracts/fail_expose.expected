@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this exposure in the proof of a footprint: footprints do not describe which pointers a function exposes
+VERIFICATION:- FAILED

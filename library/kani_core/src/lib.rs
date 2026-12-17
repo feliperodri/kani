@@ -19,6 +19,8 @@
 #![no_core]
 
 mod aliasing;
+mod aliasing_footprint;
+mod aliasing_footprint_monitor;
 mod aliasing_monitor;
 mod aliasing_watched;
 mod aliasing_watched_monitor;
@@ -80,6 +82,7 @@ macro_rules! kani_lib {
             mod aliasing {
                 kani_core::kani_aliasing!(core);
                 kani_core::kani_aliasing_watched!(core);
+                kani_core::kani_aliasing_footprint!(core);
             }
         }
     };
@@ -168,6 +171,7 @@ macro_rules! kani_lib {
             //! of `kani_core::kani_aliasing`.
             kani_core::kani_aliasing!(std);
             kani_core::kani_aliasing_watched!(std);
+            kani_core::kani_aliasing_footprint!(std);
         }
     };
 }
@@ -639,6 +643,49 @@ macro_rules! kani_intrinsics {
             assert!(cond, "Safety check failed: {msg}");
         }
 
+        /// The check that a footprint stub was used (`#[kani::footprint]` with
+        /// `-Z aliasing-footprints`): it always fails, without stopping the execution, until
+        /// footprint stubs are proved sound.
+        /// It has its own property class, so that a run whose only failed checks are these reports
+        /// the status GATED.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "FootprintGateCheckHook"]
+        #[inline(never)]
+        pub(crate) fn footprint_gate_check(cond: bool, msg: &'static str) {
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            assert!(cond, "Footprint gate: {msg}");
+        }
+
+        /// A cover of footprint contracts (the covers of their proofs and the vacuity covers of
+        /// their stubs, `-Z aliasing-footprints`). Like `kani::cover`, but with a property class of
+        /// its own, which `kani::cover!` cannot produce: kani-driver relies on these covers, and
+        /// on no cover that a harness could write.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "FootprintCoverHook"]
+        #[inline(never)]
+        pub(crate) fn footprint_cover(cond: bool, msg: &'static str) {
+            let _ = (cond, msg);
+        }
+
+        /// The check that a footprint stub was used whose proof replaced functions with
+        /// `#[kani::stub]`: it always fails, without stopping the execution.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "FootprintConditionalCheckHook"]
+        #[inline(never)]
+        pub(crate) fn footprint_conditional_check(cond: bool, msg: &'static str) {
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            assert!(cond, "Footprint conditional: {msg}");
+        }
+
         /// This should indicate that Kani does not support a certain operation.
         #[doc(hidden)]
         #[allow(dead_code)]
@@ -751,6 +798,16 @@ macro_rules! kani_intrinsics {
                 f(x)
             }
 
+            /// The assumption of a contract's postconditions in its replacement (a verified stub).
+            /// For lifting the gate (not in this version), the aliasing checks recognize it as
+            /// the only assumption that the clauses of a footprint stub may reach.
+            #[doc(hidden)]
+            #[kanitool::fn_marker = "AssumePostconditionModel"]
+            #[inline(never)]
+            pub fn assume_postcondition(cond: bool) {
+                super::assume(cond)
+            }
+
             /// Recieves a reference to a pointer-like object and assigns kani::any_modifies to that object.
             /// Only for use within function contracts and will not be replaced if the recursive or function stub
             /// replace contracts are not used.
@@ -810,6 +867,15 @@ macro_rules! kani_intrinsics {
                 ptr::write(pointer, T::any())
             }
 
+            /// Fill in a thin raw pointer target with any pointer value (`any_raw`), as the
+            /// replacement of a contract does for a raw pointer result: raw pointers do not
+            /// implement `Arbitrary`. Intended as a post compilation replacement for write_any.
+            #[kanitool::fn_marker = "WriteAnyRawModel"]
+            #[inline(always)]
+            pub unsafe fn write_any_raw<T: Copy>(pointer: *mut T) {
+                ptr::write(pointer, super::any_raw::<T>())
+            }
+
             /// Fill in a str with kani::any.
             /// Intended as a post compilation replacement for write_any.
             /// Not yet implemented
@@ -820,6 +886,152 @@ macro_rules! kani_intrinsics {
                 //(*s).as_bytes_mut().fill_with(u8::any)
                 //TODO: String validation
                 unimplemented!("Kani does not support creating arbitrary `str`")
+            }
+
+            /// One access of a footprint (`#[kani::footprint]`), which the contract macros call
+            /// from a function's check and replace closures: through the pointer at `src` (the
+            /// place of the closure that holds an argument, or a pointer field of one), its whole
+            /// pointee (`unit` 0), elements `lo..hi` of its pointee (`unit` 1; of the element type
+            /// for arrays and slices) or bytes `lo..hi` (`unit` 2), relative to the pointer; in the
+            /// proof (`phase` 0), for the stub's placement check (`phase` 1), or as the stub's
+            /// access (`phase` 2). `unit` 3 is the source's whole allocation (the placement check
+            /// of a source with a keep), `unit` 4 the deallocation of its pointee (`frees`).
+            /// `source` numbers the footprint's distinct sources; bit 0 of `flags` says the source
+            /// is a static. `phase`, `unit`, `is_write`, `source` and `flags` are literals.
+            ///
+            /// It does nothing. With `-Z aliasing-checks -Z aliasing-footprints`, the aliasing
+            /// checks replace the call by the footprint's monitor events, with the tag of the
+            /// pointer.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintItemModel"]
+            #[allow(clippy::too_many_arguments)]
+            pub fn footprint_item<P>(
+                _src: *const P,
+                _lo: usize,
+                _hi: usize,
+                _phase: u8,
+                _unit: u8,
+                _is_write: bool,
+                _source: u8,
+                _flags: u8,
+            ) {
+            }
+
+            /// The source of keep `keep` of a footprint (a `returns` or `stores` item), in the
+            /// proof at the snapshot: the pointer at `src`, as for [footprint_item]. A literal
+            /// `keep`. It does nothing (see [footprint_item]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintKeepSourceModel"]
+            pub fn footprint_keep_source<P>(_src: *const P, _keep: u8) {}
+
+            /// A `where` clause of keep `keep`: the kept pointer has the permission `perm` at the
+            /// elements (`unit` 1) or bytes (`unit` 2) `lo..hi`, or the whole pointee (`unit` 0),
+            /// relative to the pointer at `src`; in the proof (`stub` false) or in the stub.
+            /// Literal `unit`, `perm`, `keep`, `stub`. It does nothing (see [footprint_item]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintKeepWhereModel"]
+            #[allow(clippy::too_many_arguments)]
+            pub fn footprint_keep_where<P>(
+                _src: *const P,
+                _lo: usize,
+                _hi: usize,
+                _unit: u8,
+                _perm: u8,
+                _keep: u8,
+                _stub: bool,
+            ) {
+            }
+
+            /// The pointer at `kept` that keep `keep` keeps, in the proof at the end of the body:
+            /// the keep's kind (0 `keep_mut`, 1 `keep_shr`, 2 `same(src)`, 3 `same(ret...)`), its
+            /// `as` permission `perm` (255 if none), and for kind 3 the keep `other` whose tag it
+            /// shares. Literals but `kept`. It does nothing (see [footprint_item]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintKeptModel"]
+            pub fn footprint_kept<Q>(_kept: *const Q, _keep: u8, _kind: u8, _perm: u8, _other: u8) {}
+
+            /// Keep `keep` of a footprint stub: the pointer at `kept` (in the stub's result, or
+            /// at a stored place) gets the tag the keep gives, from the pointer at `src` (for
+            /// kind 3, `src` is `kept`). As [footprint_kept] otherwise. It does nothing (see
+            /// [footprint_item]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintKeepStubModel"]
+            pub fn footprint_keep_stub<Q, P>(
+                _kept: *const Q,
+                _src: *const P,
+                _keep: u8,
+                _kind: u8,
+                _perm: u8,
+                _other: u8,
+            ) {
+            }
+
+            /// A step of a footprint without a source (`phase`, a literal): in the proof, the
+            /// snapshot (0), the assumption that the footprint's accesses are allowed (1), the
+            /// end check (2) and the keeps' checks (8); in the stub, its start (3), the placement
+            /// check (4), its end (5), its end for a footprint on the gate's exclusion list
+            /// (`0x80` with the list's reasons in the low bits: statics 1, `frees` 2, keeps 4, two
+            /// or more new borrows kept 8, `same(src)` 16, `same(ret...)` 32), the start of its
+            /// keeps (7) and their end (13).
+            /// It does nothing; the aliasing checks replace it (see [footprint_item]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintMarkModel"]
+            pub fn footprint_mark(_phase: u8) {}
+
+            /// An object that a function with a footprint may deallocate (`frees(b)`): the pointee
+            /// of the `Box` `b`. The contract macros add it to the targets of the function's
+            /// write-set check, which then allows the deallocation (CBMC's `frees` clause).
+            #[doc(hidden)]
+            pub struct FootprintFrees<T: ?Sized>(pub *const T);
+
+            /// The pointers of the generated pointer harness (`#[kani::pointer_harness(N)]`): a raw
+            /// pointer argument of the function whose footprint is proved becomes either the
+            /// harness's own pointer or an aligned pointer into a buffer of `N` bytes with
+            /// arbitrary contents, whose pointee lies inside the buffer.
+            #[doc(hidden)]
+            pub trait FootprintGen: Sized {
+                /// The pointer, or one into the `len` bytes at `buf`.
+                unsafe fn footprint_gen(self, buf: *mut u8, len: usize) -> Self;
+            }
+
+            impl<T> FootprintGen for *mut T {
+                unsafe fn footprint_gen(self, buf: *mut u8, len: usize) -> Self {
+                    let size = core::mem::size_of::<T>();
+                    let align = core::mem::align_of::<T>();
+                    if super::any::<bool>() && size <= len {
+                        let off: usize = super::any();
+                        let addr = (buf as usize).wrapping_add(off);
+                        super::assume(off <= len - size && addr % align == 0);
+                        buf.wrapping_add(off) as *mut T
+                    } else {
+                        self
+                    }
+                }
+            }
+
+            impl<T> FootprintGen for *const T {
+                unsafe fn footprint_gen(self, buf: *mut u8, len: usize) -> Self {
+                    unsafe { (self as *mut T).footprint_gen(buf, len) as *const T }
+                }
+            }
+
+
+            /// A pointer argument of the generated pointer harness (see [FootprintGen]), which the
+            /// compiler calls before each call of the function whose footprint is proved.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintGenModel"]
+            // Only the compiler calls it, with a buffer of the generated harness of at least `len`
+            // bytes.
+            #[allow(clippy::not_unsafe_ptr_arg_deref)]
+            pub fn footprint_gen<P: FootprintGen>(orig: P, buf: *mut u8, len: usize) -> P {
+                unsafe { orig.footprint_gen(buf, len) }
             }
 
             /// Function that calls a closure used to implement contracts.

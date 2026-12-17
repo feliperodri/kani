@@ -70,6 +70,15 @@ pub enum UnstableFeature {
     /// Automatically check accesses against Tree Borrows, the model of Rust's aliasing rules that
     /// Miri runs with `-Zmiri-tree-borrows`.
     AliasingChecks,
+    /// Footprint contracts for the aliasing checks (`#[kani::footprint]`): proofs of a function's
+    /// accesses through its arguments, and stubs that replay them.
+    AliasingFootprints,
+    /// With `aliasing-footprints`, report a harness that uses footprint stubs as verified, not
+    /// GATED, where every stub's call placement is one its proof covered and every proof it
+    /// relies on verified in the same run. Not available in this version: hidden from the help,
+    /// and rejected when the arguments are checked (`CommonArgs::validate`).
+    #[value(hide = true)]
+    AliasingFootprintsUngated,
     /// Enable Kani's unstable async library.
     AsyncLib,
     /// Enable the autoharness subcommand.

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this access through a pointer created from an integer: footprints do not describe such accesses, inside the proof of a footprint or after a footprint stub
+Verification failed for - int_argument

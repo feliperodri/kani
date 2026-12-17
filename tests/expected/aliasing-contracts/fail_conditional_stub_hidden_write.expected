@@ -1,0 +1,3 @@
+Failed Checks: Footprint stub used whose proof replaced functions with `#[kani::stub]`: it is only as sound as those replacements
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Verification failed for - caller

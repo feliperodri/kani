@@ -11,9 +11,12 @@ use syn::{Block, Stmt};
 use super::{
     ContractConditionsData, ContractConditionsHandler, ContractMode, INTERNAL_RESULT_IDENT,
     INTERNAL_SELF_IDENT,
+    footprint::{MARK_START, PHASE_EVENT, PHASE_PLACE, is_stub_start, is_stub_tail, mark},
     helpers::*,
     shared::{build_ensures, split_for_remembers, try_as_result_assign},
 };
+use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
+use syn::spanned::Spanned;
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Create initial set of replace statements which is the return havoc.
@@ -101,8 +104,9 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::Requires { attr } => {
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let wrapped = in_own_closure(attr);
                 let assert_bracketed =
-                    bracket_clause_stmt(quote!(kani::assert(#attr, stringify!(#attr_copy));));
+                    bracket_clause_stmt(quote!(kani::assert(#wrapped, stringify!(#attr_copy));));
                 quote!({
                     #assert_bracketed
                     #(#before)*
@@ -117,7 +121,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // contract.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({
@@ -138,7 +142,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // After checking the preconditions, the replacement panics if the condition holds.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({
@@ -167,23 +171,75 @@ impl<'a> ContractConditionsHandler<'a> {
                     #remembers
                     #(#rest_of_before)*
                     #(#after)*
-                    kani::assume(#ensures_bracketed);
+                    kani::internal::assume_postcondition(#ensures_bracketed);
                     #recv_move
+                    #result
+                })
+            }
+            ContractConditionsData::Footprint { footprint } => {
+                // The stub: its start first (mark 3: its covers, the checks of a stub that cannot
+                // be relied on, and the gate's check), before the
+                // preconditions, which may panic or assume and so end an execution before
+                // anything else of the stub runs, on every path into the stub (a direct call, a
+                // function pointer, `dyn`, a closure). Then, before the value havoc, the
+                // footprint's conditions, ranges and stored places, the placement check of its
+                // sources (`watched_fp_place`), the footprint's accesses against the caller's
+                // state, and the gate; after the postconditions, the keeps and the by-value
+                // arguments (`stub_tail`). Later clauses keep the start first and the tail last
+                // (`expand_replace`).
+                let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
+                let begin = mark(MARK_START);
+                let statics = footprint.statics();
+                let prepass = footprint.prepass();
+                let place = footprint.accesses(PHASE_PLACE);
+                let place_end = mark(4);
+                let events = footprint.accesses(PHASE_EVENT);
+                let end = mark(footprint.gate_mark());
+                let args: Vec<Ident> = self.arg_idents().into_iter().cloned().collect();
+                let receiver = self
+                    .has_owned_receiver()
+                    .then(|| Ident::new(INTERNAL_SELF_IDENT, Span::call_site()));
+                let saves = footprint.frees_saves(&args, receiver.is_some());
+                let tail = footprint.stub_tail(&args, receiver);
+                quote!({
+                    #begin
+                    #(#asserts)*
+                    #statics
+                    #prepass
+                    #saves
+                    #place
+                    #place_end
+                    #events
+                    #end
+                    #(#rest_of_before)*
+                    #(#after)*
+                    #recv_move
+                    #tail
                     #result
                 })
             }
             ContractConditionsData::Modifies { attr } => {
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                // The target's raw pointer is computed inside the clause: a reference that the
+                // target expression creates (`&out.ptr`) would otherwise be retagged when it
+                // leaves the clause, an aliasing event of the stub through a tag the clause did
+                // not record.
                 let havoc_stmts: Vec<_> = attr
                     .iter()
                     .map(|attr| {
-                        let bracketed =
-                            bracket_clause_expr(quote!(kani::internal::untracked_deref(&#attr)));
-                        quote!(unsafe {
-                            kani::internal::write_any(kani::internal::Pointer::assignable(
-                                #bracketed,
-                            ))
-                        };)
+                        // The target is evaluated in this closure, so it is in a region.
+                        let target = clause_region_expr(
+                            ClauseKind::Modifies,
+                            attr.span(),
+                            quote!(unsafe {
+                                kani::internal::Pointer::assignable(kani::internal::untracked_deref(
+                                    &#attr,
+                                ))
+                            }),
+                        );
+                        let bracketed = bracket_clause_expr(target);
+                        quote!(unsafe { kani::internal::write_any(#bracketed) };)
                     })
                     .collect();
                 quote!({
@@ -216,11 +272,30 @@ impl<'a> ContractConditionsHandler<'a> {
     }
 
     /// Expand the `replace` body with the new attribute.
+    ///
+    /// The start of a footprint stub (`MARK_START`) stays first: the attributes expand top-down,
+    /// and a clause written below the footprint would otherwise put its code (a precondition's
+    /// assert, a `panics_if` panic, the remembers of `old`) before the start, where a clause that
+    /// panics or assumes ends an execution before the stub's checks. The aliasing checks put the
+    /// start at the stub's entry too, and reject a stub where code runs before the mark. The
+    /// tail of a footprint stub (`Footprint::stub_tail`: its keeps and the by-value arguments it
+    /// forgets) stays last, right before the result: it must follow every postcondition and value
+    /// havoc, and nothing may use the arguments after it.
     pub fn expand_replace(&self, closure: &mut Stmt) {
         let body = closure_body(closure);
-        let (before, after) = self.split_replace(mem::take(&mut body.block.stmts));
+        let mut stmts = mem::take(&mut body.block.stmts);
+        let start = stmts.iter().position(is_stub_start).map(|index| stmts.remove(index));
+        let tail = stmts.iter().position(is_stub_tail).map(|index| stmts.remove(index));
+        let (before, after) = self.split_replace(stmts);
         let stream = self.expand_replace_body(&before, &after);
         *body = syn::parse2(stream).unwrap();
+        if let Some(tail) = tail {
+            let at = body.block.stmts.len().saturating_sub(1);
+            body.block.stmts.insert(at, tail);
+        }
+        if let Some(start) = start {
+            body.block.stmts.insert(0, start);
+        }
     }
 }
 

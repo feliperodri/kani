@@ -44,11 +44,48 @@ pub fn gen_proof_metadata(tcx: TyCtxt, instance: Instance, base_name: &Path) -> 
         contract: Default::default(),
         has_loop_contracts: false,
         checks_state: vec![],
+        footprint_proofs: footprint_proofs(tcx, instance),
         is_automatically_generated: false,
         is_bounded: false,
         is_ctor_based: false,
         has_refcount_caveat: false,
     }
+}
+
+/// The crate's `proof_for_contract` harnesses that prove the footprints of the functions that
+/// `instance` replaces by footprint stubs (`stub_verified` of a function with
+/// `#[kani::footprint]`), by mangled and pretty name, see `HarnessMetadata::footprint_proofs`.
+fn footprint_proofs(tcx: TyCtxt, instance: Instance) -> Vec<kani_metadata::FootprintProof> {
+    use crate::kani_middle::attributes::is_proof_harness;
+    use crate::kani_middle::reachability::filter_crate_items;
+    use rustc_public::rustc_internal;
+    let targets: Vec<_> = KaniAttributes::for_instance(tcx, instance)
+        .interpret_stub_verified_attribute()
+        .into_iter()
+        .map(|target| rustc_internal::internal(tcx, target.def_id()))
+        .filter(|target| KaniAttributes::for_item(tcx, *target).has_footprint())
+        .collect();
+    if targets.is_empty() {
+        return vec![];
+    }
+    let mut proofs: Vec<kani_metadata::FootprintProof> =
+        filter_crate_items(tcx, |_, harness| is_proof_harness(tcx, harness))
+            .into_iter()
+            .filter(|harness| {
+                KaniAttributes::for_instance(tcx, *harness)
+                    .interpret_for_contract_attribute()
+                    .is_some_and(|target| {
+                        targets.contains(&rustc_internal::internal(tcx, target.def_id()))
+                    })
+            })
+            .map(|harness| kani_metadata::FootprintProof {
+                mangled_name: harness.mangled_name(),
+                pretty_name: readable_name(harness),
+            })
+            .collect();
+    proofs.sort();
+    proofs.dedup();
+    proofs
 }
 
 /// Collects contract and contract harness metadata.
@@ -173,6 +210,7 @@ pub fn gen_automatic_proof_metadata(
         contract: Default::default(),
         has_loop_contracts: false,
         checks_state: vec![],
+        footprint_proofs: vec![],
         is_automatically_generated: true,
         is_bounded,
         is_ctor_based,

@@ -42,6 +42,7 @@ pub struct AnyModifiesPass {
     kani_any_modifies: Option<FnDef>,
     kani_write_any: Option<FnDef>,
     kani_write_any_slim: Option<FnDef>,
+    kani_write_any_raw: Option<FnDef>,
     kani_write_any_slice: Option<FnDef>,
     kani_write_any_str: Option<FnDef>,
     target_fn: Option<InternedString>,
@@ -88,6 +89,7 @@ impl AnyModifiesPass {
         let kani_any_modifies = kani_fns.get(&KaniIntrinsic::AnyModifies.into()).copied();
         let kani_write_any = kani_fns.get(&KaniIntrinsic::WriteAny.into()).copied();
         let kani_write_any_slim = kani_fns.get(&KaniModel::WriteAnySlim.into()).copied();
+        let kani_write_any_raw = kani_fns.get(&KaniModel::WriteAnyRaw.into()).copied();
         let kani_write_any_slice = kani_fns.get(&KaniModel::WriteAnySlice.into()).copied();
         let kani_write_any_str = kani_fns.get(&KaniModel::WriteAnyStr.into()).copied();
         let target_fn = if let Some(harness) = unit.harnesses.first() {
@@ -102,6 +104,7 @@ impl AnyModifiesPass {
             kani_any_modifies,
             kani_write_any,
             kani_write_any_slim,
+            kani_write_any_raw,
             kani_write_any_slice,
             kani_write_any_str,
             target_fn,
@@ -173,6 +176,17 @@ impl AnyModifiesPass {
                     let instance =
                         Instance::resolve(self.kani_write_any_str.unwrap(), &instance_args)
                             .unwrap();
+                    let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
+                    let span = bb.terminator.source_info.span;
+                    let new_func = ConstOperand { span, user_ty: None, const_: literal };
+                    *func = Operand::Constant(new_func);
+                } else if self.kani_any_raw.is_some()
+                    && let Some(write_any_raw) = self.kani_write_any_raw
+                    && is_thin_raw_pointer(internal_type)
+                {
+                    // A thin raw pointer target gets any pointer value, as a raw pointer result
+                    // does (raw pointers do not implement `Arbitrary`).
+                    let instance = Instance::resolve(write_any_raw, &instance_args).unwrap();
                     let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
                     let span = bb.terminator.source_info.span;
                     let new_func = ConstOperand { span, user_ty: None, const_: literal };
@@ -802,7 +816,15 @@ fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> ClosureD
     body.var_debug_info
         .iter()
         .find_map(|var_info| {
-            if var_info.name.as_str() == name {
+            // The binding that the contract macros wrote: one of the same name that user code
+            // wrote is not the contract's closure.
+            if var_info.name.as_str() == name
+                && crate::kani_middle::attributes::from_kani_crate_expansion(
+                    tcx,
+                    rustc_internal::internal(tcx, var_info.source_info.span),
+                    &["kani_macros"],
+                )
+            {
                 let ty = match &var_info.value {
                     VarDebugInfoContents::Place(place) => place.ty(body.locals()).unwrap(),
                     VarDebugInfoContents::Const(const_op) => const_op.ty(),

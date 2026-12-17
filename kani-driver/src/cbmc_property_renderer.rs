@@ -155,6 +155,8 @@ const UNWINDING_ASSERT_DESC: &str = "unwinding assertion loop";
 const UNWINDING_ASSERT_REC_DESC: &str = "recursion unwinding assertion";
 const UNDEFINED_FUNCTION_DESC: &str = "undefined function should be unreachable";
 const VACUITY_COVER_DESC: &str = kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX;
+const FOOTPRINT_CALL_COVER_DESC: &str = kani_metadata::FOOTPRINT_CALL_COVER_PREFIX;
+const FOOTPRINT_RETURN_COVER_DESC: &str = kani_metadata::FOOTPRINT_RETURN_COVER_PREFIX;
 
 impl ParserItem {
     /// Determines if an item must be skipped or not.
@@ -411,6 +413,14 @@ pub fn format_result(
         let vacuity_line = format!("{message}\n");
         result_str.push_str(&vacuity_line);
     }
+    for site in vacuous_footprint_stubs(properties) {
+        result_str.push_str(&format!(
+            "Failed Checks: Kani's aliasing checks cannot check the code after the call {site} \
+             that a footprint stub replaces: an execution reaches the call and none returns from \
+             it, so the stub's postcondition holds for none of the values it produces, and every \
+             check after the call would hold vacuously\n"
+        ));
+    }
 
     let verification_result = if status == VerificationStatus::Success {
         style("SUCCESSFUL").green()
@@ -431,6 +441,9 @@ pub fn format_result(
     };
     let overall_result = format!("\nVERIFICATION:- {verification_result}{should_panic_info}\n");
     result_str.push_str(&overall_result);
+    if let Some(message) = gated_message(properties) {
+        result_str.push_str(&message);
+    }
 
     // Ideally, we should generate two `ParserItem::Message` and push them
     // into the parser iterator so they are the next messages to be processed.
@@ -449,6 +462,46 @@ pub fn format_result(
     }
 
     result_str
+}
+
+/// The property class of the check that a footprint stub of the aliasing checks was used.
+const FOOTPRINT_GATE_CLASS: &str = "aliasing_footprint_gate";
+
+/// If every failed check is a footprint gate check (`-Z aliasing-footprints`) and every other
+/// check was decided, the status GATED: the harness would verify once footprint stubs are proved
+/// sound. Still a failed verification.
+fn gated_message(properties: &[Property]) -> Option<String> {
+    let failed: Vec<&Property> =
+        properties.iter().filter(|prop| prop.status == CheckStatus::Failure).collect();
+    let undecided = properties.iter().any(|prop| {
+        matches!(prop.status, CheckStatus::Undetermined | CheckStatus::Unknown | CheckStatus::Error)
+    });
+    (!failed.is_empty()
+        && !undecided
+        && vacuous_footprint_stubs(properties).is_empty()
+        && failed.iter().all(|prop| prop.property_class() == FOOTPRINT_GATE_CLASS))
+    .then(|| {
+        "** GATED: the only failed checks are footprint gate checks: the harness relies on \
+         footprint stubs of the aliasing checks, which are not proved sound yet.\n"
+            .to_string()
+    })
+}
+
+/// The call sites of footprint stubs (`kani_metadata::FOOTPRINT_CALL_COVER_PREFIX`) that an
+/// execution reaches and none returns from: there, the stub's postcondition holds for none of the
+/// values it produces, so the checks after the call would hold vacuously. Such a harness fails.
+pub fn vacuous_footprint_stubs(properties: &[Property]) -> Vec<String> {
+    let satisfied = |prefix: &str| -> std::collections::BTreeSet<String> {
+        properties
+            .iter()
+            .filter(|prop| {
+                prop.is_footprint_cover_property() && prop.status == CheckStatus::Satisfied
+            })
+            .filter_map(|prop| prop.description.strip_prefix(prefix).map(str::to_string))
+            .collect()
+    };
+    let returned = satisfied(FOOTPRINT_RETURN_COVER_DESC);
+    satisfied(FOOTPRINT_CALL_COVER_DESC).difference(&returned).cloned().collect()
 }
 
 /// Separate checks into coverage and non-coverage based on property class and

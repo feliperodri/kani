@@ -1,0 +1,2 @@
+error: expected parentheses
+#[kani::footprint(node g = keep_mut(p), returns(keep_mut(g)))]

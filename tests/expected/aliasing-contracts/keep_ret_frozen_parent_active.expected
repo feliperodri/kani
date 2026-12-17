@@ -1,0 +1,2 @@
+Failed Checks: Footprint check failed: a pointer the function keeps (`returns`, `stores`) does not have the tag or the permission its footprint declares (aliasing checks)
+VERIFICATION:- FAILED

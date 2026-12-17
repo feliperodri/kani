@@ -1,0 +1,4 @@
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+Failed Checks: Kani's aliasing checks cannot check a call that a function contract replaces
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

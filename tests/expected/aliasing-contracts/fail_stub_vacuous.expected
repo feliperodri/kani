@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check the code after the call of `same_allocation` in `after_call`
+Verification failed for - after_call

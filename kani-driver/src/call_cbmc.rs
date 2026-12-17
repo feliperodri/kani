@@ -23,6 +23,7 @@ use crate::cbmc_output_parser::{
 };
 use crate::cbmc_property_renderer::{
     format_coverage, format_result, is_vacuous_harness_cover, kani_cbmc_output_filter,
+    vacuous_footprint_stubs,
 };
 use crate::coverage::cov_results::{CoverageCheck, CoverageResults};
 use crate::coverage::cov_results::{CoverageRegion, CoverageTerm};
@@ -560,6 +561,12 @@ impl VerificationResult {
                 verification_outcome_from_properties(&results, should_panic);
             // `format_result` prints the explanation.
             if results.iter().any(is_vacuous_harness_cover) {
+                status = VerificationStatus::Failure;
+                failed_properties = FailedProperties::Other;
+            }
+            // A footprint stub whose postcondition cuts every execution at a call makes the
+            // checks after that call vacuous (`format_result` prints the explanation).
+            if !vacuous_footprint_stubs(&results).is_empty() {
                 status = VerificationStatus::Failure;
                 failed_properties = FailedProperties::Other;
             }

@@ -193,6 +193,7 @@ pub mod tests {
             contract: Default::default(),
             has_loop_contracts: false,
             checks_state: vec![],
+            footprint_proofs: vec![],
             is_automatically_generated: false,
             is_bounded: false,
             is_ctor_based: false,

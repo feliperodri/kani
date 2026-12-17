@@ -131,10 +131,19 @@ impl GotocCtx<'_, '_> {
     fn find_modifies(&mut self, instance: Instance) -> Option<Instance> {
         let contract_attrs =
             KaniAttributes::for_instance(self.tcx, instance).contract_attributes()?;
+        let tcx = self.tcx;
         let mut find_closure = |inside: Instance, name: &str| {
-            let body = self.transformer.body_ref(self.tcx, inside);
+            let body = self.transformer.body_ref(tcx, inside);
             body.var_debug_info.iter().find_map(|var_info| {
-                if var_info.name.as_str() == name {
+                // The binding that the contract macros wrote, not one of the same name in code that
+                // a user wrote there (a contract clause is evaluated in the check closure).
+                if var_info.name.as_str() == name
+                    && crate::kani_middle::attributes::from_kani_crate_expansion(
+                        tcx,
+                        rustc_internal::internal(tcx, var_info.source_info.span),
+                        &["kani_macros"],
+                    )
+                {
                     let ty = match &var_info.value {
                         VarDebugInfoContents::Place(place) => place.ty(body.locals()).unwrap(),
                         VarDebugInfoContents::Const(const_op) => const_op.ty(),
@@ -214,13 +223,44 @@ impl GotocCtx<'_, '_> {
             unreachable!("found {:?}", modifies_ty.kind())
         };
 
-        for ty in &modifies_tys {
+        // The objects the function may deallocate: the `Box`es of the `frees` items of its
+        // footprint, which the contract macros add to the tuple as `FootprintFrees` values.
+        // The type is recognized by its definition, Kani's (`attributes::kani_defined`), not by
+        // its path, which a type of user code can share.
+        let tcx = self.tcx;
+        let is_frees = |ty: &rustc_public::ty::Ty| match ty.kind() {
+            TyKind::RigidTy(RigidTy::Adt(def, _)) => {
+                def.trimmed_name() == "FootprintFrees"
+                    && crate::kani_middle::attributes::kani_defined(
+                        tcx,
+                        rustc_internal::internal(tcx, def.def_id()),
+                    )
+            }
+            _ => false,
+        };
+        let frees: Vec<_> = modifies_tys
+            .iter()
+            .enumerate()
+            .filter(|(_, ty)| is_frees(ty))
+            .map(|(idx, _)| {
+                let target = modifies_args.clone().member(idx.to_string(), &self.symbol_table);
+                Lambda::as_contract_for(
+                    &goto_annotated_fn_typ,
+                    None,
+                    target.member("0", &self.symbol_table),
+                )
+            })
+            .collect();
+
+        for ty in modifies_tys.iter().filter(|ty| !is_frees(ty)) {
             assert!(ty.kind().is_any_ptr(), "Expected pointer, but found {ty}");
         }
 
         let assigns: Vec<_> = modifies_tys
             .into_iter()
+            // The tuple index of each target, before any is left out.
             .enumerate()
+            .filter(|(_, ty)| !is_frees(ty))
             // do not attempt to dereference (and assign) a ZST
             .filter(|(_, ty)| !self.is_zst_stable(pointee_type_stable(*ty).unwrap()))
             .map(|(idx, ty)| {
@@ -265,7 +305,7 @@ impl GotocCtx<'_, '_> {
             .chain(shadow_memory_assign)
             .collect();
 
-        FunctionContract::new(assigns)
+        FunctionContract::with_frees(assigns, frees)
     }
 
     /// Convert the contract to a CBMC contract, then attach it to `instance`.

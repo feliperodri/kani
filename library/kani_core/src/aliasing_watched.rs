@@ -60,6 +60,8 @@ macro_rules! kani_aliasing_watched {
         #[allow(clippy::manual_range_contains)]
         pub mod watched_m {
             kani_core::kani_aliasing_watched_monitor_m!();
+            // What footprint contracts need from the monitor (`kani_aliasing_footprint!`).
+            kani_core::kani_aliasing_footprint_monitor!();
         }
 
         /// `WATCHED_VERSION`: which monitor runs.
@@ -324,7 +326,18 @@ macro_rules! kani_aliasing_watched {
                 if !m::watched_covers(s, obj, offset, size) {
                     return WATCHED_RESULT_OK;
                 }
-                m::watched_access_hint(s, tag, is_write, may_wild)
+                // Footprints: no wildcard access in a proof or after a stub (footprints do not
+                // describe exposures), none in a proof's harness where the call of the target
+                // touched the byte, and assume mode (`kani_aliasing_footprint!`).
+                if fp_after_call_event() {
+                    return FP_UNKNOWN_POST;
+                }
+                if fp_wild_undecided(tag, may_wild) {
+                    return FP_UNKNOWN_WILD;
+                }
+                let code = m::watched_access_hint(s, tag, is_write, may_wild);
+                fp_assume_result(code);
+                code
             });
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
@@ -499,6 +512,15 @@ macro_rules! kani_aliasing_watched {
                 let covers = m::watched_covers(s, obj, offset, size);
                 let cell = win_cell!(m, s, obj, offset, size, cell_mask);
                 let in_object = s.tracked_object_id == obj;
+                // Footprints: after a proof's call that touched the tracked byte, the bits of a new
+                // reference into the tracked object are not known. (A retag changes no
+                // permission there but by its read, an access of its own.)
+                if fp_after_call_borrow(in_object) {
+                    return WATCHED_UNKNOWN;
+                }
+                // Footprints: in the proof's top-level call, a protected entry retag into the
+                // tracked object through a tag the havoc kept unknown is undecided.
+                fp_unknown_entry_retag(parent, in_object, is_protected);
                 // Into the tracked allocation, through a pointer created from an integer or a tag
                 // of a wildcard tree (in the state before the retag, which may start a tree).
                 let wild = in_object
@@ -628,6 +650,20 @@ macro_rules! kani_aliasing_watched {
                 if !m::watched_covers(s, obj, offset, size) {
                     return WATCHED_RESULT_OK;
                 }
+                // Footprints: after a proof's call that touched the tracked byte, a deallocation
+                // there fails as undecided, like an access: it writes through the pointer.
+                if fp_after_call_event() {
+                    return FP_UNKNOWN_POST;
+                }
+                // Footprints: no wildcard access in a proof or after a stub (footprints do not
+                // describe exposures), and no deallocation in a proof of memory that existed when
+                // the target was called, unless a `frees` item covers it.
+                if fp_wild_undecided(tag, may_wild) {
+                    return FP_UNKNOWN_WILD;
+                }
+                if fp_free_undecided() {
+                    return FP_UNKNOWN_FREE;
+                }
                 m::watched_dealloc_hint(s, tag, may_wild)
             });
             #[cfg(kani_watched_all)]
@@ -638,11 +674,13 @@ macro_rules! kani_aliasing_watched {
         /// Record that the pointer `ptr`, tagged `tag`, was exposed. Only the exposures of
         /// pointers into the tracked allocation count: Miri exposes a tag in the tree of its
         /// allocation. A run whose slots cannot follow every exposed tag while another run's
-        /// can stops here (see `watched_expose`), unless it passed the head of a loop with a
-        /// contract (`WATCHED_PAST_LOOP_HEAD`): then it sets `many_exposed`, so that every later
-        /// wildcard access is undecided, and goes on. The exposure changes nothing else in the
-        /// state, and only wildcard accesses and the protector ends of runs with a wildcard tree
-        /// read `many_exposed`, so the other verdicts are those of the run without the exposure.
+        /// can stops here (see `watched_expose`), unless it passed a footprint stub, a loop head
+        /// that havocked carried tags or the head of any loop with a contract
+        /// (`WATCHED_PAST_LOOP_HEAD`; see `fp_expose_stop`): then it sets `many_exposed`, so that
+        /// every later wildcard access is undecided, and goes on. The exposure changes nothing
+        /// else in the state, and only wildcard accesses and the protector ends of runs with a
+        /// wildcard tree read `many_exposed`, so the other verdicts are those of the run without
+        /// the exposure.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedExposeModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_expose")]
@@ -653,10 +691,16 @@ macro_rules! kani_aliasing_watched {
             let object = super::mem::pointer_object(ptr);
             let go = wrun!(m, s, {
                 let tracked = object == s.tracked_object_id;
+                // Footprints: no exposure in a proof (footprints do not describe exposures).
+                fp_expose_check(tracked);
                 m::watched_expose(s, tag, tracked)
             });
             if !go {
-                if unsafe { WATCHED_PAST_LOOP_HEAD } {
+                // After a footprint stub, after a loop head that havocked carried tags, and after
+                // the head of any loop with a contract (`fp_expose_stop`), a run is not stopped by
+                // an exposure it cannot follow: it fails as undecided at its next wildcard access
+                // instead.
+                if fp_expose_stop() {
                     wrun!(m, s, {
                         s.many_exposed = true;
                     });
@@ -673,6 +717,8 @@ macro_rules! kani_aliasing_watched {
             if wcalls!(spec) != 0 {
                 return;
             }
+            // Footprints: undecided after a stub where the gate is lifted (not in this version).
+            fp_note_int_pointer();
             wrun!(m, s, { m::watched_note_exposed(s) })
         }
 
@@ -683,6 +729,13 @@ macro_rules! kani_aliasing_watched {
         fn watched_aliasing_end_protector(tag: u8) -> u8 {
             if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
+            }
+            // Footprints: after a proof's call that touched the tracked byte, the end of a
+            // protector of a tag of the tracked allocation fails as undecided, like an access: it
+            // may access the byte. Such a protector belongs to a frame that was running at the call
+            // (a frame's later retag there gets an unknown tag, `watched_aliasing_new_borrow`).
+            if fp_after_call_end(tag) {
+                return FP_UNKNOWN_POST;
             }
             // After a loop head, the iterations the head stands for may have exposed more tags
             // than the slots hold (see `WATCHED_PAST_LOOP_HEAD`): the end runs as with
@@ -696,6 +749,8 @@ macro_rules! kani_aliasing_watched {
                 s.many_exposed = many;
                 code
             });
+            // Footprints: assume mode (`kani_aliasing_footprint!`).
+            fp_assume_result(code);
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
             watched_poison(code)
@@ -715,11 +770,11 @@ macro_rules! kani_aliasing_watched {
             }
             let slot = slot as *const Word;
             let epoch = epoch_of(slot);
-            if tag == WATCHED_UNKNOWN || epoch == SATURATED_EPOCH {
+            let (keep, stored) = watched_m::watched_tag_record(tag, epoch);
+            if !keep {
                 shadow_set(slot, FIELD_TAG_INV, u8::MAX);
                 return;
             }
-            let stored = core::intrinsics::wrapping_add(tag, 1);
             shadow_set(slot, FIELD_TAG, stored);
             shadow_set(slot, FIELD_TAG_INV, !stored);
             shadow_set(slot, FIELD_EPOCH_AT, epoch);
@@ -790,6 +845,8 @@ macro_rules! kani_aliasing_watched {
             if wcalls!(spec) != 0 {
                 return;
             }
+            // Footprints: a loop with a contract changes the state at the tracked byte.
+            fp_after_call_touch();
             // SAFETY: the compiler passes a ghost local of the instrumented function.
             let e = unsafe { &mut *snapshot };
             wselect!(

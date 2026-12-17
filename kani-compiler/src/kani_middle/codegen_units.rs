@@ -89,6 +89,7 @@ impl CodegenUnits {
                     &args.harnesses,
                     args.exact,
                 );
+                warn_unchecked_footprints(queries, tcx, all_harnesses.keys());
                 // Even if no_stubs is empty we still need to store rustc metadata.
                 let units = group_by_stubs(tcx, &all_harnesses);
                 validate_units(tcx, &units);
@@ -356,6 +357,37 @@ fn apply_transitivity(tcx: TyCtxt, harness: Harness, stubs: Stubs) -> Stubs {
 }
 
 /// Fetch all manual harnesses (i.e., functions provided by the user) and generate their metadata
+/// Warns about each proof of a function with a footprint (`#[kani::footprint]`) that runs without
+/// the checks of footprints: it does not check the footprint, which footprint stubs rely on.
+/// With `-Z aliasing-checks`, the proof also fails (`check_aliasing::footprint_unchecked`).
+fn warn_unchecked_footprints<'a>(
+    queries: &QueryDb,
+    tcx: TyCtxt,
+    harnesses: impl Iterator<Item = &'a Harness>,
+) {
+    let args = queries.args();
+    let checked = args.ub_check.contains(&crate::args::ExtraChecks::Aliasing)
+        && args.unstable_features.iter().any(|feature| feature == "aliasing-footprints");
+    if checked {
+        return;
+    }
+    for harness in harnesses {
+        let attributes = KaniAttributes::for_instance(tcx, *harness);
+        if let Some(target) = attributes.interpret_for_contract_attribute()
+            && KaniAttributes::for_def_id(tcx, target.def_id()).has_footprint()
+        {
+            tcx.dcx().span_warn(
+                rustc_internal::internal(tcx, harness.def.span()),
+                format!(
+                    "the footprint of `{}` is not checked: it needs `-Z aliasing-checks -Z \
+                     aliasing-footprints`",
+                    crate::kani_middle::strip_local_crate_prefix(target.name())
+                ),
+            );
+        }
+    }
+}
+
 fn get_all_manual_harnesses(
     tcx: TyCtxt,
     base_filename: &Path,

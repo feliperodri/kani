@@ -11,21 +11,20 @@
 use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::codegen::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
-use crate::kani_middle::attributes;
-use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, try_get_kani_function};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniHook};
+use crate::kani_middle::{attributes, is_panic_function};
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
 use cbmc::goto_program::CIntType;
 use cbmc::goto_program::Symbol as GotoSymbol;
 use cbmc::goto_program::{BuiltinFn, Expr, Location, Stmt, StmtBody, SymbolValues, Type};
 use cbmc::{InternedString, goto_program::ExprValue};
-use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
 use rustc_public::ty::RigidTy;
-use rustc_public::{CrateDef, ty::Span};
+use rustc_public::ty::Span;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -357,6 +356,92 @@ impl GotocHook for SafetyCheckNoAssume {
     }
 }
 
+/// The checks of footprint stubs (`kani::footprint_gate_check` and
+/// `kani::footprint_conditional_check`): an assertion of their own property class, not followed by
+/// an assumption.
+struct FootprintCheck(PropertyClass);
+impl GotocHook for FootprintCheck {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let msg = fargs.pop().unwrap();
+        let cond = fargs.pop().unwrap().cast_to(Type::bool());
+        let msg = extract_msg_or_err(gcx, &msg, span, "footprint_check");
+        let target = target.unwrap();
+        let caller_loc = gcx.codegen_caller_span_stable(span);
+        Stmt::block(
+            vec![
+                gcx.codegen_assert(cond, self.0.clone(), &msg, caller_loc),
+                Stmt::goto(bb_label(target), caller_loc),
+            ],
+            caller_loc,
+        )
+    }
+}
+
+/// The covers of footprint contracts (`kani::internal::footprint_cover`): a cover of their own
+/// property class, which `kani::cover!` cannot produce, so that kani-driver can tell them from a
+/// harness's covers.
+struct FootprintCover;
+impl GotocHook for FootprintCover {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let msg = fargs.pop().unwrap();
+        let cond = fargs.pop().unwrap().cast_to(Type::bool());
+        let msg = extract_msg_or_err(gcx, &msg, span, "footprint_cover");
+        let target = target.unwrap();
+        let caller_loc = gcx.codegen_caller_span_stable(span);
+        Stmt::block(
+            vec![
+                // As `codegen_cover`: the cover is the assertion of its negation.
+                gcx.codegen_assert(
+                    cond.not(),
+                    PropertyClass::AliasingFootprintCover,
+                    &msg,
+                    caller_loc,
+                ),
+                Stmt::goto(bb_label(target), caller_loc),
+            ],
+            caller_loc,
+        )
+    }
+}
+
 // TODO: Remove this and replace occurrences with `SanityCheck`.
 struct Check;
 impl GotocHook for Check {
@@ -457,22 +542,7 @@ impl GotocHook for Panic {
         instance_name: &str,
         kani_tool_attr: Option<&String>,
     ) -> bool {
-        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
-
-        // we check the attributes to make sure this hook applies to
-        // panic functions we've stubbed too
-        kani_tool_attr.is_some_and(|kani| kani.contains("PanicStub"))
-            || Some(def_id) == tcx.lang_items().panic_fn()
-            || tcx.is_lang_item(def_id, LangItem::PanicDisplay)
-            || Some(def_id) == tcx.lang_items().panic_fmt()
-            || Some(def_id) == tcx.lang_items().begin_panic_fn()
-            // The diverging error path of string slicing. It is not a lang
-            // item, and (since nightly-2026-02-16) its message formatting
-            // uses `floor_char_boundary`/`ceil_char_boundary`, whose loops
-            // get codegen'd into every slicing call site and blow up
-            // symbolic execution. Treating it as a panic (which Kani models
-            // as `assert false` anyway) skips that dead formatting code.
-            || instance_name == "core::str::slice_error_fail"
+        is_panic_function(tcx, instance, instance_name, kani_tool_attr)
     }
 
     fn handle(
@@ -1925,6 +1995,15 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::AnyRaw, Rc::new(Nondet)),
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
+        (
+            KaniHook::FootprintGateCheck,
+            Rc::new(FootprintCheck(PropertyClass::AliasingFootprintGate)),
+        ),
+        (KaniHook::FootprintCover, Rc::new(FootprintCover)),
+        (
+            KaniHook::FootprintConditionalCheck,
+            Rc::new(FootprintCheck(PropertyClass::AliasingFootprintConditional)),
+        ),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
         (KaniHook::AliasingShadowDecl, Rc::new(AliasingShadowDecl)),
         (KaniHook::AliasingShadowGet, Rc::new(AliasingShadowField { is_set: false })),
@@ -1959,9 +2038,9 @@ pub struct GotocHooks {
 impl GotocHooks {
     pub fn hook_applies(&self, tcx: TyCtxt, instance: Instance) -> Option<Rc<dyn GotocHook>> {
         let fn_attr = attributes::fn_marker(instance.def);
-        if let Some(ref fn_attr) = fn_attr
-            && let Some(KaniFunction::Hook(hook)) = try_get_kani_function(fn_attr)
-        {
+        // A hook of Kani's library, recognized by its definition (`KaniFunction::try_from`): a
+        // function of another crate with a hook's marker is not that hook.
+        if let Ok(KaniFunction::Hook(hook)) = KaniFunction::try_from(instance) {
             return Some(self.kani_lib_hooks[&hook].clone());
         }
 

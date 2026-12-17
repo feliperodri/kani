@@ -1,0 +1,11 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "fake_macros"
+version = "0.1.0"
+edition = "2021"
+
+# The name of Kani's macro crate.
+[lib]
+name = "kani_macros"
+proc-macro = true

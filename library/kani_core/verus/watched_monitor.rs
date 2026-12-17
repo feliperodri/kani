@@ -185,6 +185,67 @@ pub mod watched_impl_m;
 #[path = "watched_impl_k.rs"]
 pub mod watched_impl_k;
 
+/// Footprint stubs are sound: the theorem that lets Kani rely on footprint stubs.
+#[path = "watched_stub.rs"]
+pub mod watched_stub;
+
+/// The proof's own call against the harness's state, a stub inside a footprint proof, the glue.
+#[path = "watched_stub_own_call.rs"]
+pub mod watched_stub_own_call;
+
+/// The proof's harness after the call: the restore and the post mode.
+#[path = "watched_stub_after_call.rs"]
+pub mod watched_stub_after_call;
+
+/// The stub theorem from any reachable configuration, recursion, and loops that carry pointers.
+#[path = "watched_stub_rec.rs"]
+pub mod watched_stub_rec;
+
+/// Keeps in the stub theorem (`theorem_stub_sound_k`).
+#[path = "watched_stub_keep.rs"]
+pub mod watched_stub_keep;
+
+/// `frees` items in the stub theorem.
+#[path = "watched_stub_frees.rs"]
+pub mod watched_stub_frees;
+
+/// An argument retagged at the entry whose tag the proof keeps unknown, and the entry-retag rule.
+#[path = "watched_stub_entry.rs"]
+pub mod watched_stub_entry;
+
+/// The hypothesis of `theorem_loop_head_link` and `theorem_loop_head_link_kept` on protector variables at a head.
+#[path = "watched_stub_head.rs"]
+pub mod watched_stub_head;
+
+/// The proof's harness after any number of top-level calls; recursion: any inner calls per frame.
+#[path = "watched_stub_n.rs"]
+pub mod watched_stub_n;
+
+/// Several footprint stubs in one harness, replaced in program order.
+#[path = "watched_stub_multi.rs"]
+pub mod watched_stub_multi;
+
+/// That theorem for the code's `k`-slot monitor: its events are the model's steps.
+#[path = "watched_stub_kcode.rs"]
+pub mod watched_stub_kcode;
+
+/// Keeps in that theorem: the code's keep is the model's.
+#[path = "watched_stub_kkeep.rs"]
+pub mod watched_stub_kkeep;
+
+/// That theorem for the mask code Kani runs: its events are the `k`-slot monitor's on the view.
+/// Needs the mask code's annotations (`--cfg watched_annot`).
+#[cfg(watched_annot)]
+#[path = "watched_stub_mcode.rs"]
+pub mod watched_stub_mcode;
+
+/// The code of footprint contracts against that theorem's model. Needs the mask code's
+/// annotations (`--cfg watched_annot`) and those of `aliasing_footprint_monitor.rs`
+/// (`--cfg fp_annot`): see README.md.
+#[cfg(all(watched_annot, fp_annot))]
+#[path = "watched_stub_code.rs"]
+pub mod watched_stub_code;
+
 /// Theorem 19 for the mask code (`theorem_mcomplete`), with `--cfg watched_annot`.
 #[cfg(watched_annot)]
 #[path = "watched_mcomplete.rs"]

@@ -1,0 +1,3 @@
+** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
+Verification failed for - caller
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.
