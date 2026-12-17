@@ -1918,6 +1918,20 @@ enum CallKey {
     Addr { local: Local, sig: u64 },
 }
 
+/// A part of a root pointer's pointee that a loop uses (`loop_roots`): the projections after the
+/// pointer's dereference, each a field or a constant index into an array, and whether the loop
+/// may write it.
+#[derive(Debug, Clone, PartialEq)]
+struct RootPart {
+    projection: Vec<ProjectionElem>,
+    is_write: bool,
+}
+
+/// A tag root of a loop (`Action::LoopRoots`): the tag, whether the loop may write through it, a
+/// pointer that has it if one is known, whether every use of the tag is exact, and the parts of
+/// the pointee those uses are at, if known.
+type LoopRootTag = (TagValue, bool, Option<Place>, bool, Option<Vec<RootPart>>);
+
 /// One piece of instrumentation for an instruction.
 #[derive(Debug, Clone)]
 enum Action {
@@ -2062,14 +2076,15 @@ enum Action {
     /// which it does not change, the locals it accesses directly, and the global allocations
     /// (statics, constants) that the functions it runs access directly, given by constant
     /// pointers to them; each with whether the loop may write through it (`globals_write` for
-    /// all globals), and for a tag, a pointer that has it if one is known and whether every use
-    /// of the tag is exact (`loop_roots`). `all` if they are unknown. `carried`: the tag locals of
-    /// the pointers the loop carries (with footprints), whose roots count at every byte of their
-    /// objects, never only at their pointees': the roots of such a loop are evaluated where it
+    /// all globals), and for a tag, a pointer that has it if one is known, whether every use
+    /// of the tag is exact, and, if those uses are at known parts of the pointee, those parts
+    /// (`loop_roots`). `all` if they are unknown. `carried`: the tag locals of the pointers the
+    /// loop carries (with footprints), whose roots count at every byte of their objects, never
+    /// only at their pointees' or at parts of them: the roots of such a loop are evaluated where it
     /// starts (`FpLoopSetMasks`), and a carried pointer may point elsewhere in its iterations.
     LoopRoots {
         all: bool,
-        tags: Vec<(TagValue, bool, Option<Place>, bool)>,
+        tags: Vec<LoopRootTag>,
         objects: Vec<(Place, bool)>,
         globals: Vec<MirConst>,
         globals_write: bool,
@@ -3042,6 +3057,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Some((self.dest_tag(&Place::from(*local))?, place.clone()))
             })
             .collect();
+        // The locals that index with a constant, for the parts of the roots (`RootParts`).
+        let constant_indices = self.constant_index_locals(&blocks, body.arg_count());
         // The pointers each loop saves where it starts, for the objects its head forgets.
         let mut loop_saves: HashMap<Local, Vec<(Local, Place)>> = HashMap::new();
         // The binding of each loop's `#[kani::loop_modifies]` clause, if it has one.
@@ -3093,6 +3110,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 &root_ptrs,
                 &through,
                 &mutated,
+                &RootParts { locals: &self.locals, indices: &constant_indices },
             );
             // What the head forgets of the tags stored in memory. CBMC havocs what the loop may
             // write where it registers the contract, and the shadow memory that holds the stored
@@ -3213,7 +3231,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let carried_roots: Vec<(Local, bool, Option<Place>)> = match &roots {
                     Action::LoopRoots { tags, .. } => tags
                         .iter()
-                        .filter_map(|(tag, is_write, ptr, _)| match tag {
+                        .filter_map(|(tag, is_write, ptr, ..)| match tag {
                             TagValue::Local(local) if carried_tags.contains(local) => {
                                 Some((*local, *is_write, ptr.clone()))
                             }
@@ -7755,17 +7773,51 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
                 let root_tag = self.model(KaniModel::AliasingLoopRootTag, vec![]);
-                for (tag, is_write, ptr, exact) in tags {
+                for (tag, is_write, ptr, exact, parts) in tags {
                     let whole = matches!(&tag, TagValue::Local(local) if carried.contains(local));
                     let tag = self.tag_operand(body, tag, source, position);
-                    let is_write = Operand::Constant(ConstOperand {
-                        span,
-                        user_ty: None,
-                        const_: MirConst::from_bool(is_write),
-                    });
+                    let bool_operand = |value: bool| {
+                        Operand::Constant(ConstOperand {
+                            span,
+                            user_ty: None,
+                            const_: MirConst::from_bool(value),
+                        })
+                    };
+                    let is_write = bool_operand(is_write);
                     let ret = unit_place(body, span);
-                    match ptr {
-                        Some(ptr) => {
+                    match (ptr, parts) {
+                        // The root counts only at the parts of the pointee the loop uses: one range
+                        // for each, at the place's address where the head evaluates the roots.
+                        // Never for a pointer the loop carries (see `Action::LoopRoots`).
+                        (Some(ptr), Some(parts)) if !whole => {
+                            for part in parts {
+                                let mut projection = ptr.projection.clone();
+                                projection.push(ProjectionElem::Deref);
+                                projection.extend(part.projection);
+                                let place = Place { local: ptr.local, projection };
+                                let pointee = place.ty(body.locals()).unwrap();
+                                let raw = body.insert_assignment(
+                                    Rvalue::AddressOf(RawPtrKind::Const, place),
+                                    source,
+                                    position,
+                                );
+                                let model =
+                                    self.model(KaniModel::AliasingLoopRootRange, vec![pointee]);
+                                let ret = unit_place(body, span);
+                                body.insert_call(
+                                    &model,
+                                    source,
+                                    position,
+                                    vec![
+                                        tag.clone(),
+                                        Operand::Move(Place::from(raw)),
+                                        bool_operand(part.is_write),
+                                    ],
+                                    ret,
+                                );
+                            }
+                        }
+                        (Some(ptr), _) => {
                             let ptr_ty = ptr.ty(body.locals()).unwrap();
                             let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
                             // A reference's root counts only at its pointee's bytes, and so does a
@@ -7794,7 +7846,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 ret,
                             );
                         }
-                        _ => {
+                        (None, _) => {
                             body.insert_call(&root_tag, source, position, vec![tag, is_write], ret)
                         }
                     }
@@ -9740,6 +9792,68 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             .collect()
     }
 
+    /// The locals of the original body that hold one `usize` constant wherever the body reads them
+    /// (`RootParts`): neither an argument, whose value on entry is the caller's, nor the return
+    /// place, with no address taken (`in_memory`), and with every write to it an assignment of that
+    /// same constant to the whole local. Any other write rules it out: an assignment of another
+    /// value or to a projection of it, a call's destination, an output of inline assembly or a
+    /// `SetDiscriminant`. A local that does not count gives no part, and the root counts for its
+    /// whole pointee.
+    fn constant_index_locals(
+        &self,
+        blocks: &[rustc_public::mir::BasicBlock],
+        arg_count: usize,
+    ) -> HashMap<Local, u64> {
+        // The value every write gives each local written so far, `None` if some write gives
+        // another or an unknown one.
+        let mut values: HashMap<Local, Option<u64>> = HashMap::new();
+        let mut write = |local: Local, value: Option<u64>| {
+            let known = values.entry(local).or_insert(value);
+            if *known != value {
+                *known = None;
+            }
+        };
+        for block in blocks {
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign(lhs, rvalue) => {
+                        let value = match rvalue {
+                            Rvalue::Use(Operand::Constant(constant), _)
+                                if lhs.projection.is_empty()
+                                    && constant.const_.ty().kind()
+                                        == TyKind::RigidTy(RigidTy::Uint(UintTy::Usize)) =>
+                            {
+                                constant.const_.eval_target_usize().ok()
+                            }
+                            _ => None,
+                        };
+                        write(lhs.local, value);
+                    }
+                    StatementKind::SetDiscriminant { place, .. } => write(place.local, None),
+                    _ => {}
+                }
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Call { destination, .. } => write(destination.local, None),
+                TerminatorKind::InlineAsm { operands, .. } => {
+                    for operand in operands {
+                        if let Some(place) = &operand.out_place {
+                            write(place.local, None);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        values
+            .into_iter()
+            .filter(|(local, _)| {
+                *local > arg_count && *local < self.locals.len() && !self.in_memory.contains(local)
+            })
+            .filter_map(|(local, value)| Some((local, value?)))
+            .collect()
+    }
+
     /// With footprints (for `loop_forget`): the ghost locals that hold the targets of each loop
     /// modifies clause (`binding_capture`, `loop_targets`), for the bindings that the loop contract
     /// pass matched with their loops (`AliasingPass::loop_bindings`). A binding whose targets the
@@ -10567,9 +10681,14 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// `Drop` implementation may reach past it), or a use without a place (a call's argument, a copy
 /// of a number of values, a deallocation, a store), may reach other bytes of the allocation, and
 /// the root counts for the whole object, as before: a loop that writes `*p.add(i)` would
-/// otherwise fail the latch check.
+/// otherwise fail the latch check. A tag root whose uses are all exact counts, for a reference or a
+/// raw pointer, only at the parts of the pointee they are at, when those are known (`RootParts`:
+/// a field, or an element at a constant index into an array, such as `x[0]`); the head then
+/// keeps the slots' permissions at the other bytes, which accesses through the root's
+/// descendants reach only by failing the latch check.
 /// A pointer the loop carries is the exception: it may point elsewhere in later iterations than
 /// where the roots are evaluated.
+#[allow(clippy::too_many_arguments)]
 fn loop_roots<'w>(
     instructions: impl Iterator<Item = (&'w SourceInstruction, &'w Vec<Action>, &'w Vec<Action>)>,
     callees: Reach,
@@ -10578,6 +10697,7 @@ fn loop_roots<'w>(
     root_ptrs: &HashMap<Local, Place>,
     through: &HashMap<Local, Place>,
     mutated: &HashSet<Local>,
+    parts: &RootParts,
 ) -> (Action, Action) {
     enum Def {
         Tag(TagValue, Option<Place>),
@@ -10660,7 +10780,8 @@ fn loop_roots<'w>(
     // The tag roots, with whether the loop may write through them and whether every use of them
     // is exact: an access to a place inside the pointee of the root's pointer, through the
     // pointer itself or through reborrows of such places (see `Action::LoopRoots`).
-    let mut tags: Vec<(TagValue, bool, bool)> = vec![];
+    // The tag roots, with the parts of the pointee their uses are at (`RootParts`), if known.
+    let mut tags: Vec<(TagValue, bool, bool, Option<Vec<RootPart>>)> = vec![];
     let mut objects: Vec<(Place, bool)> = vec![];
     let mut all = false;
     // Whether the loop may write through a pointer whose tag is unknown, into an object the
@@ -10732,34 +10853,58 @@ fn loop_roots<'w>(
                     }) =>
             {
                 let tag = TagValue::Load(ptr);
-                match tags.iter_mut().find(|(known, _, _)| *known == tag) {
-                    Some((_, write, all_exact)) => {
+                match tags.iter_mut().find(|(known, ..)| *known == tag) {
+                    Some((_, write, all_exact, _)) => {
                         *write |= is_write;
                         *all_exact &= exact;
                     }
-                    None => tags.push((tag, is_write, exact)),
+                    None => tags.push((tag, is_write, exact, None)),
                 }
             }
             TagValue::Const(_) | TagValue::Load(_) => all = true,
             TagValue::Local(local) => match defs.get(&local) {
                 None => {
-                    match tags.iter_mut().find(|(known, _, _)| *known == TagValue::Local(local)) {
-                        Some((_, write, all_exact)) => {
+                    // The part of the pointee this use is at, if it is exact.
+                    let part = place
+                        .as_ref()
+                        .filter(|_| exact)
+                        .zip(root_ptrs.get(&local))
+                        .and_then(|(place, ptr)| parts.part(place, ptr))
+                        .map(|projection| RootPart { projection, is_write });
+                    match tags.iter_mut().find(|(known, ..)| *known == TagValue::Local(local)) {
+                        Some((_, write, all_exact, known_parts)) => {
                             *write |= is_write;
                             *all_exact &= exact;
+                            *known_parts = match (known_parts.take(), part) {
+                                (Some(mut known), Some(part)) => {
+                                    match known.iter_mut().find(|k| k.projection == part.projection)
+                                    {
+                                        Some(k) => k.is_write |= part.is_write,
+                                        None => known.push(part),
+                                    }
+                                    Some(known)
+                                }
+                                _ => None,
+                            };
                         }
-                        None => tags.push((TagValue::Local(local), is_write, exact)),
+                        None => tags.push((
+                            TagValue::Local(local),
+                            is_write,
+                            exact,
+                            part.map(|part| vec![part]),
+                        )),
                     }
                 }
                 Some(local_defs) => {
                     if carried.contains(&local) {
                         // A carried pointer's uses are no exact ones (see `Action::LoopRoots`).
                         match tags.iter_mut().find(|(known, ..)| *known == TagValue::Local(local)) {
-                            Some((_, write, all_exact)) => {
+                            Some((_, write, all_exact, known_parts)) => {
                                 *write |= is_write;
                                 *all_exact = false;
+                                *known_parts = None;
                             }
-                            None => tags.push((TagValue::Local(local), is_write, false)),
+                            None => tags.push((TagValue::Local(local), is_write, false, None)),
                         }
                     }
                     if seen.insert((local, is_write, stored, exact)) {
@@ -10799,19 +10944,23 @@ fn loop_roots<'w>(
     // read through them, which disables no tag.
     let globals_write = callees.all || callees.writes || calls_write;
     if callees.all || callees.loads {
-        tags.push((TagValue::Const(ROOT_TAG), globals_write, false));
+        tags.push((TagValue::Const(ROOT_TAG), globals_write, false, None));
     }
     let globals: Vec<MirConst> =
         callees.globals.into_iter().map(|(_, constant)| constant).collect();
-    let tags: Vec<(TagValue, bool, Option<Place>, bool)> = tags
+    let tags: Vec<LoopRootTag> = tags
         .into_iter()
-        .map(|(tag, is_write, exact)| {
+        .map(|(tag, is_write, exact, parts)| {
             let ptr = match &tag {
                 TagValue::Local(local) => root_ptrs.get(local).cloned(),
                 TagValue::Load(place) => Some(place.clone()),
                 TagValue::Const(_) => None,
             };
-            (tag, is_write, ptr, exact)
+            // A part with no projection is the whole pointee: the parts then add nothing.
+            let parts = parts.filter(|parts| {
+                exact && ptr.is_some() && parts.iter().all(|part| !part.projection.is_empty())
+            });
+            (tag, is_write, ptr, exact, parts)
         })
         .collect();
     // CBMC havocs what the loop may write where it registers the contract, and the shadow
@@ -10826,15 +10975,15 @@ fn loop_roots<'w>(
     // stored tag.
     let named = !all
         && !unknown_write
-        && tags.iter().all(|(tag, is_write, ptr, _)| {
+        && tags.iter().all(|(tag, is_write, ptr, ..)| {
             !is_write || (matches!(tag, TagValue::Local(_) | TagValue::Load(_)) && ptr.is_some())
         });
     let forget = if named {
         Action::ForgetObjects {
             ptrs: tags
                 .iter()
-                .filter(|(_, is_write, _, _)| *is_write)
-                .filter_map(|(_, _, ptr, _)| ptr.clone())
+                .filter(|(_, is_write, ..)| *is_write)
+                .filter_map(|(_, _, ptr, ..)| ptr.clone())
                 .collect(),
             objects: objects
                 .iter()
@@ -10844,7 +10993,7 @@ fn loop_roots<'w>(
             globals: if globals_write { globals.clone() } else { vec![] },
             kept: tags
                 .iter()
-                .filter_map(|(tag, is_write, _, _)| match tag {
+                .filter_map(|(tag, is_write, ..)| match tag {
                     TagValue::Load(place) if *is_write => Some(place.clone()),
                     _ => None,
                 })
@@ -10856,6 +11005,53 @@ fn loop_roots<'w>(
     let mut carried: Vec<Local> = carried.iter().copied().collect();
     carried.sort();
     (Action::LoopRoots { all, tags, objects, globals, globals_write, carried }, forget)
+}
+
+/// What `loop_roots` needs to give a root the parts of its pointee its uses are at: the types of
+/// the body's locals, and the locals that every definition gives one constant `usize` (the indices
+/// rustc's MIR builds for `x[0]`: `_i = const 0_usize`, then `(*x)[_i]`).
+struct RootParts<'b> {
+    locals: &'b [rustc_public::mir::LocalDecl],
+    indices: &'b HashMap<Local, u64>,
+}
+
+impl RootParts<'_> {
+    /// The part of the pointee of the root pointer `ptr` that `place`, an exact use of the root,
+    /// is in: the projections after the pointer's dereference, up to the first one that is not a
+    /// field or an index by a constant (`indices`) into an array, each such index as a constant
+    /// one, so that the head can build the part's place without the index local. `None` if
+    /// `place` does not go through `ptr`.
+    fn part(&self, place: &Place, ptr: &Place) -> Option<Vec<ProjectionElem>> {
+        let base = ptr.projection.len();
+        if place.local != ptr.local
+            || place.projection.len() <= base
+            || place.projection[..base] != ptr.projection[..]
+            || place.projection[base] != ProjectionElem::Deref
+        {
+            return None;
+        }
+        let mut prefix = Place { local: ptr.local, projection: place.projection[..=base].to_vec() };
+        let mut part = vec![];
+        for elem in &place.projection[base + 1..] {
+            let ty = prefix.ty(self.locals).ok()?;
+            let next = match elem {
+                ProjectionElem::Field(..) => elem.clone(),
+                ProjectionElem::Index(index) => {
+                    let Some(&offset) = self.indices.get(index) else { break };
+                    let TyKind::RigidTy(RigidTy::Array(_, len)) = ty.kind() else { break };
+                    let Ok(len) = len.eval_target_usize() else { break };
+                    if offset >= len {
+                        break;
+                    }
+                    ProjectionElem::ConstantIndex { offset, min_length: len, from_end: false }
+                }
+                _ => break,
+            };
+            prefix.projection.push(next.clone());
+            part.push(next);
+        }
+        Some(part)
+    }
 }
 
 /// Whether the intrinsic `name` returns a value it reads through a pointer it is passed: the
