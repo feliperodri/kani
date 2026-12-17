@@ -440,7 +440,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3082 verified, 0 errors`, and `3101 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3096 verified, 0 errors`, and `3115 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -456,9 +456,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3082 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3101 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3244
+verus library/kani_core/verus/watched_monitor.rs                                   # 3096 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3115 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3258
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
