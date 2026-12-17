@@ -275,15 +275,14 @@ const MSG_FP_INDIRECT: &str = "Kani's aliasing checks cannot check this call thr
 const MSG_FP_INDIRECT_DROP: &str = "Kani's aliasing checks cannot check this drop in the proof \
     of a footprint: it may drop a trait object, whose drop the harness chose, and other callers \
     may pass other types";
-const MSG_FP_RECURSION_INNER: &str = "Kani's aliasing checks cannot check the footprint of a \
-    function that calls itself: the inner call assumes the function's precondition, which may cut \
-    the executions of the proof";
-/// Recursion: an inner call of the proof's target that its own body does not make directly, as in
-/// mutual recursion or a call through a closure, a function pointer or a helper (not supported).
-const MSG_FP_RECURSION_INDIRECT: &str = "Kani's aliasing checks cannot check this inner call of \
-    the recursive function whose footprint the harness proves: only direct calls from its own \
-    body are supported (not through closures, function pointers or other functions)";
-/// The recursion closure's stub where fewer than two calls of the proof's target are running.
+/// Recursion: an inner call of the proof's target that Kani's contract instrumentation does not
+/// replace by the target's stub (`kani::internal::contract_check_mode`): a call of another instance
+/// of the function, whose body runs where the proof follows the body only at the top-level call.
+const MSG_FP_RECURSION_INNER: &str = "Kani's aliasing checks cannot check this inner call of the \
+    function whose footprint the harness proves: Kani runs the function's body there instead of \
+    its contract (a call of another instance of a generic function), and the proof checks the \
+    body only at the top-level call";
+/// The stub of a re-entry where fewer than two calls of the proof's target are running.
 const MSG_FP_RECURSION_DEPTH: &str = "Kani's aliasing checks cannot check this stub of a recursive \
     function: it runs outside an inner call of the function whose footprint the harness proves";
 /// An inner stub (the induction hypothesis) whose value havoc or clauses could cut executions.
@@ -293,9 +292,6 @@ const MSG_FP_RECURSION_HAVOC: &str = "Kani's aliasing checks cannot check this i
 /// A recursive function whose footprint keeps pointers or frees memory (not supported yet).
 const MSG_FP_RECURSION_KEEPS: &str = "Kani's aliasing checks cannot check the footprint of a \
     recursive function that keeps pointers (`returns`, `stores`) or frees memory (`frees`)";
-/// A reference outside the recursion closure to its tracker, which is not memory of the program.
-const MSG_FP_TRACKER: &str = "Kani's aliasing checks cannot check this code: it refers to the \
-    tracker of a function's `#[kani::recursion]`, which only the contract's machinery may use";
 const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
     with more pointers in its arguments than they pass tags for";
 const MSG_FP_GENERIC: &str = "Kani's aliasing checks cannot check this call that a footprint stub \
@@ -311,7 +307,7 @@ const MSG_FP_GATE: &str = "Footprint stub used: the aliasing checks rely on a fu
 /// The gate's exclusion list (`kani_macros`' `Footprint::gate_exclusions`, whose `EXCLUDE_*`
 /// bits these are, in its order): what keeps a footprint's stubs gated where the gate is lifted
 /// (which this version does not do), for the gate's message there. The last reasons are the checks'
-/// own, which the macros never set: a function with `#[kani::recursion]` (`FP_EXCLUDE_RECURSIVE`,
+/// own, which the macros never set: a function that may call itself (`FP_EXCLUDE_RECURSIVE`,
 /// `FpStub::owner_recursive`), and one that may run a loop with a contract (`FP_EXCLUDE_LOOP`,
 /// `FpStub::owner_loops`).
 const FP_EXCLUSIONS: [(u16, &str); 8] = [
@@ -325,7 +321,7 @@ const FP_EXCLUSIONS: [(u16, &str); 8] = [
     ),
     (16, "a `same(src)` keep"),
     (32, "a `same(ret...)` keep"),
-    (FP_EXCLUDE_RECURSIVE, "recursion (`#[kani::recursion]`)"),
+    (FP_EXCLUDE_RECURSIVE, "recursion"),
     (
         FP_EXCLUDE_LOOP,
         "a loop with a contract (`#[kani::loop_invariant]`) in its function or a function it calls",
@@ -339,6 +335,9 @@ const FP_EXCLUDE_RECURSIVE: u16 = 64;
 /// its proof's obligations pass through the loop's abstraction, the havoc of a state that the stub
 /// soundness proof does not cover (what it assumes a footprint proof checked has no loop).
 const FP_EXCLUDE_LOOP: u16 = 256;
+/// The mode `REPLACE` of `kani::internal::contract_check_mode` (`kani::internal::REPLACE`): a
+/// re-entry of the function under contract verification that its replacement runs.
+const CONTRACT_MODE_REPLACE: u128 = 3;
 /// The mark that ends a stub on the exclusion list, with the reasons in its low bits
 /// (`kani_macros`' `MARK_GATE_EXCLUDED`).
 const FP_MARK_GATE_EXCLUDED: u8 = 0x80;
@@ -542,7 +541,7 @@ pub fn check_footprint_stub_starts(
     let mut checked = HashSet::new();
     for item in items {
         let rustc_public::mir::mono::MonoItem::Fn(instance) = item else { continue };
-        let Some((owner, _)) = contract_replacement(tcx, *instance) else { continue };
+        let Some(owner) = contract_replacement(tcx, *instance) else { continue };
         if !KaniAttributes::for_item(tcx, owner).has_footprint()
             || !checked.insert(instance.def.def_id())
         {
@@ -649,6 +648,10 @@ pub struct FootprintUnit {
     /// (`stub_verified`): their direct calls get the covers that detect a stub whose
     /// postcondition cuts every execution (`Action::FpCover`).
     pub stubbed: HashSet<rustc_span::def_id::DefId>,
+    /// The unit's stubs, which Kani's search for recursion follows (`reenters`).
+    pub stubs: crate::kani_middle::codegen_units::Stubs,
+    /// Whether each instance may call itself (`reenters`), as the search found.
+    pub reentry: std::cell::RefCell<HashMap<Instance, bool>>,
 }
 
 /// The footprint contracts of `unit`, if enabled.
@@ -656,7 +659,7 @@ pub fn footprint_unit(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> Opt
     if !footprints_enabled(queries) {
         return None;
     }
-    let mut footprints = FootprintUnit::default();
+    let mut footprints = FootprintUnit { stubs: unit.stubs.clone(), ..Default::default() };
     // Every proof of a function with a footprint in the crate: a stub of that function relies on
     // them (which instantiations they prove, their windows, whether they use `#[kani::stub]`).
     for item in tcx.hir_free_items() {
@@ -979,10 +982,6 @@ struct FpContext {
     /// The body is the function whose footprint the unit proves: its entry and return are those of
     /// the proof.
     target: bool,
-    /// That function is recursive (`#[kani::recursion]`): the recursion closure replaces its
-    /// inner calls by its stub, and only a direct call from its own body is accepted as one
-    /// (`MSG_FP_RECURSION_INDIRECT`).
-    recursive: bool,
     /// The body is a footprint stub: the closure that replaces a call of a function with a
     /// footprint.
     stub: Option<FpStub>,
@@ -992,10 +991,6 @@ struct FpContext {
     /// in the program; their entry retags would protect reborrows of the function's arguments that
     /// the function itself does not make, which the footprint cannot describe.
     transparent: bool,
-    /// The body is contract machinery of a function without a footprint, this one: the tracker
-    /// of its `#[kani::recursion]` is memory of the program there, as without footprints (only the
-    /// machinery of a function with a footprint treats its tracker as not the program's memory).
-    plain_owner: Option<rustc_span::def_id::DefId>,
     /// The body is contract machinery other than the modifies wrapper (whose statements are the
     /// function's body): its copies with retag move the function's arguments and result between
     /// the closures and helpers, and are not retags of the function either.
@@ -1005,11 +1000,10 @@ struct FpContext {
     /// on its pointer arguments, with the window of the generated pointer harnesses that prove it
     /// at this instantiation (0 if none, `Action::FpArg`).
     stub_args: Option<u64>,
-    /// The body is contract machinery of a recursive function with a footprint.
+    /// The body is contract machinery of the function whose footprint the unit proves, and that
+    /// function may call itself (`reenters`): its re-entries run its stub
+    /// (`kani::internal::contract_check_mode`).
     owner_recursive: bool,
-    /// The body is the modifies wrapper of the recursive function whose footprint the unit
-    /// proves: its direct calls of that function are its inner calls, the only ones accepted.
-    direct_target: Option<FnDef>,
 }
 
 /// The pointer that a footprint hook names (`Instrumenter::fp_pointer`): the type of the place
@@ -1049,9 +1043,10 @@ struct FpStub {
     clause_assumes: bool,
     /// The instantiation the stub replaces, as the covers name it (`fp_owner_instance_id`).
     instance_id: String,
-    /// The function is recursive (`#[kani::recursion]`): its proof relies on its own stub at
-    /// its inner calls, which the stub soundness proof does not cover, so the gate is never
-    /// lifted (`FP_EXCLUDE_RECURSIVE`).
+    /// The function may call itself (`reenters`, with the unit's stubs): its proof relies on its
+    /// own stub at its inner calls, which the stub soundness proof does not cover, so the gate is
+    /// never lifted (`FP_EXCLUDE_RECURSIVE`). Lifting it needs the recursion of the proofs' own
+    /// units, whose stubs may differ.
     owner_recursive: bool,
     /// The function, or a function it may call, runs a loop with a contract
     /// (`may_run_loop_contract`): the gate is never lifted (`FP_EXCLUDE_LOOP`).
@@ -1169,49 +1164,54 @@ impl AliasingPass {
         }
     }
 
+    /// Whether `instance` may call itself: the search for recursion of Kani's contract
+    /// instrumentation (`find_reentry_path`), with the unit's stubs, by which a re-entry of the
+    /// function under contract verification runs its replacement. A cache keeps the answers.
+    fn reenters(&self, tcx: TyCtxt, instance: Instance) -> bool {
+        let Some(footprints) = &self.footprints else { return false };
+        if let Some(found) = footprints.reentry.borrow().get(&instance) {
+            return *found;
+        }
+        let found = super::contracts::find_reentry_path(tcx, instance, &footprints.stubs).is_some();
+        footprints.reentry.borrow_mut().insert(instance, found);
+        found
+    }
+
     /// The footprint context of `instance`'s body, which `replacement` says is the replacement of
     /// calls of a function with a contract (`contract_replacement`).
     fn footprint_context(
         &self,
         tcx: TyCtxt,
         instance: Instance,
-        replacement: Option<(rustc_span::def_id::DefId, bool)>,
+        replacement: Option<rustc_span::def_id::DefId>,
     ) -> FpContext {
         let Some(footprints) = &self.footprints else { return FpContext::default() };
         let mut fp = FpContext {
             enabled: true,
             proof_unit: footprints.target.is_some(),
             target: false,
-            recursive: false,
             stub: None,
             transparent: contract_machinery_owner(tcx, instance)
                 .is_some_and(|owner| KaniAttributes::for_item(tcx, owner).has_footprint()),
-            plain_owner: contract_machinery_owner(tcx, instance)
-                .filter(|owner| !KaniAttributes::for_item(tcx, *owner).has_footprint()),
             machinery: false,
             stub_args: None,
             owner_recursive: false,
-            direct_target: None,
         };
         fp.machinery = fp.transparent && !is_modifies_wrapper(tcx, instance);
-        // Recursion: the machinery of a recursive function with a footprint, and the
-        // modifies wrapper of the recursive function the unit proves.
-        let owner = contract_machinery_owner(tcx, instance);
-        fp.owner_recursive = fp.transparent
-            && owner.is_some_and(|owner| KaniAttributes::for_item(tcx, owner).has_recursion());
-        if fp.owner_recursive
-            && !fp.machinery
-            && let Some(target) = footprints.target
-            && owner == Some(rustc_internal::internal(tcx, target.def_id()))
+        // Recursion: the machinery of the function the unit proves, if it may call itself.
+        let target = footprints.target.map(|target| rustc_internal::internal(tcx, target.def_id()));
+        if fp.transparent
+            && let Some(owner) = contract_machinery_owner(tcx, instance)
+            && Some(owner) == target
         {
-            fp.direct_target = Some(target);
+            fp.owner_recursive = fp_owner_instance(tcx, owner, instance)
+                .is_none_or(|owner| self.reenters(tcx, owner));
         }
         if let RigidTy::FnDef(def, _) =
             instance.ty().kind().rigid().cloned().unwrap_or(RigidTy::Bool)
             && footprints.target == Some(def)
         {
             fp.target = true;
-            fp.recursive = KaniAttributes::for_def_id(tcx, def.def_id()).has_recursion();
         }
         if let RigidTy::FnDef(def, _) =
             instance.ty().kind().rigid().cloned().unwrap_or(RigidTy::Bool)
@@ -1226,7 +1226,7 @@ impl AliasingPass {
             };
             fp.stub_args = Some(window);
         }
-        if let Some((owner, recursion)) = replacement
+        if let Some(owner) = replacement
             && KaniAttributes::for_item(tcx, owner).has_footprint()
         {
             let proofs = footprints.proofs.get(&owner).cloned().unwrap_or_default();
@@ -1236,14 +1236,10 @@ impl AliasingPass {
             } else {
                 0
             };
-            // The replacement of the function whose footprint the unit proves replaces its
+            // In the unit that proves the function's footprint, its replacement runs only at its
             // re-entries (`kani::internal::contract_check_mode`): it is the stub of an inner call.
-            let recursion = recursion
-                || footprints
-                    .target
-                    .is_some_and(|target| owner == rustc_internal::internal(tcx, target.def_id()));
             fp.stub = Some(FpStub {
-                recursion,
+                recursion: Some(owner) == target,
                 window,
                 conditional: proofs.uses_stubs,
                 proved_instance: proved.is_some(),
@@ -1251,7 +1247,8 @@ impl AliasingPass {
                 havoc_complete: false,
                 clause_assumes: true,
                 instance_id: fp_owner_instance_id(tcx, owner, instance),
-                owner_recursive: KaniAttributes::for_item(tcx, owner).has_recursion(),
+                owner_recursive: fp_owner_instance(tcx, owner, instance)
+                    .is_none_or(|owner| self.reenters(tcx, owner)),
                 owner_loops: fp_owner_instance(tcx, owner, instance)
                     .is_none_or(may_run_loop_contract),
             });
@@ -2221,8 +2218,10 @@ enum Action {
     /// A return of a footprint stub or proof: fail as unsupported, with `msg`, and stop the
     /// execution, unless every flag in `flags` is set.
     FpReturnCheck { flags: Vec<Local>, msg: &'static str },
-    /// Recursion: a direct call of the proof's target by its own body, the only inner call allowed.
-    FpDirectCall,
+    /// Recursion: the mode `mode` of a call of the proof's target was just picked
+    /// (`kani::internal::contract_check_mode`). An inner call (status 2) must be a re-entry that
+    /// the target's stub replaces (`REPLACE`): any other one fails closed.
+    FpReentry { mode: Place },
 }
 
 struct Instrumenter<'a, 'tcx> {
@@ -2302,6 +2301,10 @@ struct Instrumenter<'a, 'tcx> {
     /// For the function whose footprint the unit proves: the ghost local with the status of its
     /// call (`watched_fp_enter`: 1 for the top-level call).
     fp_status: Option<Local>,
+    /// For the same function: Kani's contract instrumentation picks the mode of each call
+    /// (`kani::internal::contract_check_mode`), after which inner calls are checked
+    /// (`Action::FpReentry`).
+    fp_reentry: bool,
     /// For the same function: whether this call has each pointer of its arguments alone in its
     /// allocation (`Action::FpSepEnd`), for the cover at its return.
     fp_sep: Option<Local>,
@@ -2376,6 +2379,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             name: crate::kani_middle::strip_local_crate_prefix(instance.name()),
             fp: FpContext::default(),
             fp_status: None,
+            fp_reentry: false,
             fp_sep: None,
             spec_depth: None,
             fp_gate_ran: None,
@@ -2405,6 +2409,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             self.fp_status =
                 Some(body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut));
             self.fp_sep = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+            self.fp_reentry = body.blocks().iter().any(|block| match &block.terminator.kind {
+                TerminatorKind::Call { func, .. } => direct_callee(body, func).is_some_and(|f| {
+                    KaniFunction::try_from(f)
+                        == Ok(KaniFunction::Model(KaniModel::ContractCheckMode))
+                }),
+                _ => false,
+            });
         }
         // A footprint stub's or proof's own closure: by the marks it holds (Kani's hooks).
         if self.fp.enabled {
@@ -2671,10 +2682,6 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut entry_snapshots: Vec<(usize, Local, Option<LoopCarried>)> = vec![];
         let blocks = body.blocks().to_vec();
         self.prepare_loop_targets(body);
-        // Recursion: the tracker of `#[kani::recursion]`, which the contract's machinery reads
-        // and writes as a static, and which is not memory of the program.
-        let trackers =
-            if self.fp.enabled { recursion_tracker_locals(self.tcx, body) } else { None };
         // The locals a pointer may reach where each call runs (`in_place_protections`).
         let reached_at_calls = reached_locals_at_calls(&blocks);
         let no_locals = HashSet::new();
@@ -2702,38 +2709,6 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     && let Some(capture) = self.binding_capture.get(&lhs.local)
                 {
                     before.push(Action::FpBindTargets { capture: capture.clone() });
-                }
-                // The tracker of `#[kani::recursion]`: its accesses in the contract's machinery
-                // are not events of the program (it is not the program's memory: the proof's
-                // havoc would give its byte slots of a fictional caller); any other body that
-                // refers to it fails closed. The machinery of a function without a footprint
-                // accesses its own tracker as memory of the program, as it does without
-                // footprints.
-                if let Some(trackers) = &trackers
-                    && trackers.stmts.contains(&(bb, idx))
-                    && !self.fp.plain_owner.is_some_and(|owner| {
-                        trackers
-                            .statics
-                            .iter()
-                            .all(|tracker| tracker_owner(self.tcx, *tracker) == Some(owner))
-                    })
-                {
-                    if self.fp.transparent {
-                        let tracked = |action: &Action| match action {
-                            Action::Access { place, .. }
-                            | Action::AccessBytes { place, .. }
-                            | Action::ReadOutsideCells { place, .. }
-                            | Action::ClearTags { place }
-                            | Action::StoreTag { place, .. } => {
-                                trackers.locals.contains(&place.local)
-                            }
-                            _ => false,
-                        };
-                        before.retain(|action| !tracked(action));
-                        after.retain(|action| !tracked(action));
-                    } else {
-                        before.push(Action::Unsupported { msg: MSG_FP_TRACKER.to_string() });
-                    }
                 }
                 if let StatementKind::StorageDead(local) = &stmt.kind
                     && pointed_to.contains(local)
@@ -2769,13 +2744,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 block.terminator.source_info.span,
                 reached_at_calls.get(&bb).unwrap_or(&no_locals),
             );
-            // Recursion: the body of the recursive function the unit proves calls it directly,
-            // and its entry at the inner call takes this flag, without which it fails closed.
-            if let TerminatorKind::Call { func, .. } = &block.terminator.kind
-                && let Some(target) = self.fp.direct_target
-                && fn_def(body, func).is_some_and(|(def, _)| def == target)
+            // Recursion: in the function whose footprint the unit proves, the mode of each call
+            // (`kani::internal::contract_check_mode`), right after it is picked.
+            if self.fp_status.is_some()
+                && let TerminatorKind::Call { func, destination, .. } = &block.terminator.kind
+                && direct_callee(body, func).is_some_and(|callee| {
+                    KaniFunction::try_from(callee)
+                        == Ok(KaniFunction::Model(KaniModel::ContractCheckMode))
+                })
             {
-                before.push(Action::FpDirectCall);
+                after.push(Action::FpReentry { mode: destination.clone() });
             }
             // A direct call of a function that a footprint stub replaces in this unit: covers
             // before and after it (`Action::FpCover`).
@@ -3377,45 +3355,19 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 vec![],
                 Place::from(status),
             );
-            // An inner call (status 2) is recursion. Without `#[kani::recursion]`, Kani's contracts
-            // check the inner call too, which assumes its precondition and cuts the executions
-            // where it does not hold: it fails closed, before that assumption. With it, the
-            // recursion closure replaces the inner call by the function's stub; only a direct call
-            // by the function's own body is accepted (the flag of `Action::FpDirectCall`), as
-            // mutual recursion is not supported.
-            let two = body.new_uint_operand(2, UintTy::U8, span);
-            let not_inner = body.insert_binary_op(
-                BinOp::Ne,
-                Operand::Copy(Place::from(status)),
-                two,
-                &mut source,
-                InsertPosition::Before,
-            );
-            if self.fp.recursive {
-                let take = self.model(KaniModel::WatchedFpDirectTake, vec![]);
-                let direct = body.new_local(Ty::bool_ty(), span, Mutability::Not);
-                body.insert_call(
-                    &take,
-                    &mut source,
-                    InsertPosition::Before,
-                    vec![],
-                    Place::from(direct),
-                );
-                let ok = body.insert_binary_op(
-                    BinOp::BitOr,
-                    Operand::Copy(Place::from(not_inner)),
-                    Operand::Copy(Place::from(direct)),
+            // An inner call (status 2) is recursion. Kani's contract instrumentation replaces a
+            // re-entry of the same instance by the function's stub, the induction hypothesis
+            // (`Action::FpReentry`, after the mode is picked). Without that call to pick the
+            // mode, an inner call fails closed here.
+            if !self.fp_reentry {
+                let two = body.new_uint_operand(2, UintTy::U8, span);
+                let not_inner = body.insert_binary_op(
+                    BinOp::Ne,
+                    Operand::Copy(Place::from(status)),
+                    two,
                     &mut source,
                     InsertPosition::Before,
                 );
-                body.insert_check(
-                    &self.pass.unknown_check_type,
-                    &mut source,
-                    InsertPosition::Before,
-                    Some(ok),
-                    MSG_FP_RECURSION_INDIRECT,
-                );
-            } else {
                 body.insert_check(
                     &self.pass.unknown_check_type,
                     &mut source,
@@ -8694,10 +8646,32 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     );
                 }
             }
-            Action::FpDirectCall => {
-                let model = self.model(KaniModel::WatchedFpDirectCall, vec![]);
-                let ret = unit_place(body, span);
-                body.insert_call(&model, source, position, vec![], ret);
+            Action::FpReentry { mode } => {
+                let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let two = body.new_uint_operand(2, UintTy::U8, span);
+                let not_inner = body.insert_binary_op(BinOp::Ne, status, two, source, position);
+                let replace = body.new_uint_operand(CONTRACT_MODE_REPLACE, UintTy::U8, span);
+                let replaced = body.insert_binary_op(
+                    BinOp::Eq,
+                    Operand::Copy(mode),
+                    replace,
+                    source,
+                    position,
+                );
+                let ok = body.insert_binary_op(
+                    BinOp::BitOr,
+                    Operand::Copy(Place::from(not_inner)),
+                    Operand::Copy(Place::from(replaced)),
+                    source,
+                    position,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(ok),
+                    MSG_FP_RECURSION_INNER,
+                );
             }
             Action::FpSetFlag { local, value } => {
                 body.assign_to(
@@ -10964,128 +10938,6 @@ fn loop_heads_by_register(tcx: TyCtxt, body: &MutableBody) -> HashMap<Instance, 
     result
 }
 
-/// Recursion: where a body refers to the tracker of `#[kani::recursion]` (a static that only an
-/// expansion of Kani's contract macros defines, with the attribute `kanitool::recursion_tracker`,
-/// and that only the contract's machinery may use): the statements that mention a constant pointer
-/// to it or a local that holds one, and those locals (a fixpoint over the copies and reborrows of
-/// such a pointer). Recognized by provenance, not by name: user code can name a static anything.
-struct Trackers {
-    stmts: HashSet<(usize, usize)>,
-    locals: HashSet<Local>,
-    /// The trackers the body mentions.
-    statics: HashSet<rustc_span::def_id::DefId>,
-}
-
-fn recursion_tracker_locals(tcx: TyCtxt, body: &MutableBody) -> Option<Trackers> {
-    struct Consts<'t, 's> {
-        tcx: TyCtxt<'t>,
-        per_stmt: Vec<bool>,
-        cur: bool,
-        statics: &'s mut HashSet<rustc_span::def_id::DefId>,
-    }
-    impl MirVisitor for Consts<'_, '_> {
-        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
-            self.cur = false;
-            self.super_statement(stmt, location);
-            self.per_stmt.push(self.cur);
-        }
-        fn visit_mir_const(&mut self, constant: &MirConst, _: Location) {
-            if let ConstantKind::Allocated(alloc) = constant.kind() {
-                for (_, prov) in &alloc.provenance.ptrs {
-                    if let GlobalAlloc::Static(def) = GlobalAlloc::from(prov.0)
-                        && is_recursion_tracker(self.tcx, def)
-                    {
-                        self.cur = true;
-                        self.statics.insert(rustc_internal::internal(self.tcx, def.def_id()));
-                    }
-                }
-            }
-        }
-    }
-    let blocks = body.blocks();
-    let mut statics = HashSet::new();
-    let consts: Vec<Vec<bool>> = blocks
-        .iter()
-        .map(|block| {
-            let mut consts = Consts { tcx, per_stmt: vec![], cur: false, statics: &mut statics };
-            consts.visit_basic_block(block);
-            consts.per_stmt
-        })
-        .collect();
-    if !consts.iter().flatten().any(|mentions| *mentions) {
-        return None;
-    }
-    let mentions: Vec<BlockMentions> = blocks
-        .iter()
-        .map(|block| {
-            let mut mentions = BlockMentions::default();
-            mentions.visit_basic_block(block);
-            mentions
-        })
-        .collect();
-    let mut locals: HashSet<Local> = HashSet::new();
-    loop {
-        let mut changed = false;
-        for (bb, block) in blocks.iter().enumerate() {
-            for (idx, stmt) in block.statements.iter().enumerate() {
-                if let StatementKind::Assign(lhs, _) = &stmt.kind
-                    && lhs.projection.is_empty()
-                    && (consts[bb][idx]
-                        || uses_and_def(mentions[bb].stmts[idx].clone(), Some(lhs.local))
-                            .0
-                            .iter()
-                            .any(|local| locals.contains(local)))
-                {
-                    changed |= locals.insert(lhs.local);
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let mut stmts = HashSet::new();
-    for (bb, block) in blocks.iter().enumerate() {
-        for idx in 0..block.statements.len() {
-            if consts[bb][idx] || mentions[bb].stmts[idx].iter().any(|local| locals.contains(local))
-            {
-                stmts.insert((bb, idx));
-            }
-        }
-    }
-    Some(Trackers { stmts, locals, statics })
-}
-
-/// The function whose `#[kani::recursion]` the tracker `tracker` is: its nearest enclosing
-/// function with the attribute.
-fn tracker_owner(
-    tcx: TyCtxt,
-    tracker: rustc_span::def_id::DefId,
-) -> Option<rustc_span::def_id::DefId> {
-    use rustc_hir::def::DefKind;
-    let mut item = tracker;
-    while let Some(parent) = tcx.opt_parent(item) {
-        if matches!(tcx.def_kind(parent), DefKind::Fn | DefKind::AssocFn)
-            && KaniAttributes::for_item(tcx, parent).has_recursion()
-        {
-            return Some(parent);
-        }
-        item = parent;
-    }
-    None
-}
-
-/// Whether `def` is the tracker of `#[kani::recursion]`: a static with the attribute
-/// `kanitool::recursion_tracker` that an expansion of Kani's contract macros defines.
-fn is_recursion_tracker(tcx: TyCtxt, def: rustc_public::mir::mono::StaticDef) -> bool {
-    !def.tool_attrs(&["kanitool".to_string(), "recursion_tracker".to_string()]).is_empty()
-        && crate::kani_middle::attributes::from_kani_crate_expansion(
-            tcx,
-            tcx.def_span(rustc_internal::internal(tcx, def.def_id())),
-            &["kani_macros"],
-        )
-}
-
 /// At most this many relations between the pointers of a loop that carries pointers
 /// (`LoopCarried::rels`); a loop with more gives every pointer it assigns the unknown tag.
 const MAX_LOOP_RELATIONS: usize = 96;
@@ -11601,9 +11453,10 @@ pub fn is_instrumented(instance: Instance) -> bool {
 
 /// Whether `instance` is the closure by which a function contract replaces a call to its function:
 /// the closure that the contract macros bind to the name in the function's `replaced_with`
-/// attribute, in the function's body (`#[kani::stub_verified]`) or in its recursion check's
-/// closure (the inner calls of a recursive function under `#[kani::proof_for_contract]`). The
-/// contract transformation empties it where the harness does not use it.
+/// attribute, in the function's body. It runs for the calls of a function under
+/// `#[kani::stub_verified]`, and for the re-entries of a recursive function under
+/// `#[kani::proof_for_contract]` (`kani::internal::contract_check_mode`). The contract
+/// transformation empties it where the harness does not use it.
 ///
 /// Fails closed: if the closure lies in a function with a contract whose body cannot be read, it
 /// counts as a replacement.
@@ -11612,22 +11465,18 @@ pub fn is_instrumented(instance: Instance) -> bool {
 /// rustc stores no attributes in crate metadata for anonymous constants (inline `const` blocks
 /// included), so asking for them panics (`thread_local!` in `std` puts a closure in one).
 ///
-/// Returns the function that owns the contract, and whether the closure is the replacement of the
-/// inner calls of a recursive function (bound in its recursion check's closure).
-fn contract_replacement(
-    tcx: TyCtxt,
-    instance: Instance,
-) -> Option<(rustc_span::def_id::DefId, bool)> {
+/// Returns the function that owns the contract.
+fn contract_replacement(tcx: TyCtxt, instance: Instance) -> Option<rustc_span::def_id::DefId> {
     contract_closure(tcx, instance, false)
 }
 
 /// The function whose contract machinery `instance` is part of: one of its contract closures
-/// (check, replace, recursion check, modifies wrapper, assert), or one of the helpers that the
+/// (check, replace, modifies wrapper, assert), or one of the helpers that the
 /// contract macros define in its body (`kani_force_fn_once`, `kani_force_fn_once_with_args`,
 /// `kani_register_contract`).
 fn contract_machinery_owner(tcx: TyCtxt, instance: Instance) -> Option<rustc_span::def_id::DefId> {
     use rustc_hir::def::DefKind;
-    if let Some((owner, _)) = contract_closure(tcx, instance, true) {
+    if let Some(owner) = contract_closure(tcx, instance, true) {
         return Some(owner);
     }
     let InstanceKind::Item = instance.kind else { return None };
@@ -11649,7 +11498,7 @@ fn contract_closure(
     tcx: TyCtxt,
     instance: Instance,
     any: bool,
-) -> Option<(rustc_span::def_id::DefId, bool)> {
+) -> Option<rustc_span::def_id::DefId> {
     contract_closure_named(tcx, instance, any, false)
 }
 
@@ -11665,7 +11514,7 @@ fn contract_closure_named(
     instance: Instance,
     any: bool,
     wrapper_only: bool,
-) -> Option<(rustc_span::def_id::DefId, bool)> {
+) -> Option<rustc_span::def_id::DefId> {
     use rustc_hir::def::DefKind;
     use rustc_middle::mir::VarDebugInfoContents as Contents;
     use rustc_middle::ty::TyKind as InternalTyKind;
@@ -11706,16 +11555,15 @@ fn contract_closure_named(
     if !attributes.has_contract() {
         return None;
     }
-    let in_recursion = tcx.def_kind(binder) == DefKind::Closure;
     // Without the contract's closure names or the binder's MIR, the closure cannot be told
     // apart from the function's own closures. A replacement (`any` false) is then assumed,
     // which fails closed (as a replaced call); transparency (`any`) is not, since removing the
     // entry retags of a closure of the function's body would fail open.
     let Some(contract) = attributes.contract_attributes() else {
-        return (!any).then_some((item, in_recursion));
+        return (!any).then_some(item);
     };
     if !tcx.is_mir_available(binder) {
-        return (!any).then_some((item, in_recursion));
+        return (!any).then_some(item);
     }
     let mir = tcx.optimized_mir(binder);
     let is_this_closure = |ty: rustc_middle::ty::Ty| match ty.kind() {
@@ -11744,7 +11592,7 @@ fn contract_closure_named(
                     Contents::Const(constant) => is_this_closure(constant.ty()),
                 }
         })
-        .then_some((item, in_recursion))
+        .then_some(item)
 }
 
 /// Whether `instance` is the body of a loop invariant's closure, which `#[kani::loop_invariant]`

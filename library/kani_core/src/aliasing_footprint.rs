@@ -185,10 +185,6 @@ macro_rules! kani_aliasing_footprint {
             /// run's slots cannot follow marks the run instead of stopping it, as after a footprint
             /// stub; no later stub's gate is lifted (`watched_fp_gate_ok`).
             loop_havocked: bool,
-            /// Recursion: the proof's target is about to be called directly by its own body (the
-            /// modifies wrapper of its check closure). Its entry at an inner call takes the flag,
-            /// and fails closed without it (mutual recursion stays unsupported).
-            direct: bool,
             /// The predicates of `kani::alias` evaluate the state (in loop invariants): footprints
             /// are on, so the mask monitor runs; without them every predicate fails as unsupported
             /// (`fp_alias`).
@@ -276,7 +272,6 @@ macro_rules! kani_aliasing_footprint {
             lc_fill: false,
             lc_anc: 0,
             loop_havocked: false,
-            direct: false,
             alias_on: false,
             alias_ctx: ALIAS_CTX_OUTSIDE,
             alias_fail: false,
@@ -429,7 +424,6 @@ macro_rules! kani_aliasing_footprint {
             f.lc_fill = false;
             f.lc_anc = 0;
             f.loop_havocked = false;
-            f.direct = false;
         }
 
         /// The entry of a call of the proof's target, once its argument tags are read. Returns 1
@@ -657,9 +651,9 @@ macro_rules! kani_aliasing_footprint {
             if wfp_calls!(spec) != 0 {
                 return;
             }
-            // Recursion: the check closure runs only at the top-level call of the target;
-            // elsewhere (its tracker reset by the program) it would check a call from a state
-            // that is not the havoc's.
+            // Recursion: the check closure runs only at the top-level call of the target, where
+            // Kani's contract instrumentation starts the check (`contract_check_mode`); elsewhere
+            // it would check a call from a state that is not the havoc's.
             if f.depth != 1 {
                 super::unsupported(MSG_FP_CHECK_DEPTH);
             }
@@ -1704,26 +1698,6 @@ macro_rules! kani_aliasing_footprint {
         const MSG_FP_CHECK_DEPTH: &str = "Kani's aliasing checks cannot check this proof of a \
             footprint: the function's check closure runs at a call other than the harness's call of \
             the function";
-
-        /// Recursion: the body of the proof's target calls it directly, as every inner call must.
-        #[kanitool::fn_marker = "WatchedFpDirectCallModel"]
-        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_direct_call")]
-        fn watched_fp_direct_call() {
-            if wfp_calls!(spec) == 0 {
-                wfp!().direct = true;
-            }
-        }
-
-        /// Recursion: at an inner call of the proof's target, whether its body called it directly
-        /// (the flag of `watched_fp_direct_call`, cleared): any other inner call fails closed.
-        #[kanitool::fn_marker = "WatchedFpDirectTakeModel"]
-        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_direct_take")]
-        fn watched_fp_direct_take() -> bool {
-            let f = wfp!();
-            let direct = f.direct;
-            f.direct = false;
-            direct
-        }
 
         /// How many calls of the proof's target are running (`FootprintState::depth`).
         #[kanitool::fn_marker = "WatchedFpDepthModel"]

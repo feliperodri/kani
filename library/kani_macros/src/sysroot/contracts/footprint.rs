@@ -221,8 +221,8 @@ pub const EXCLUDE_KEEPS_BELOW_ONE: u8 = 8;
 pub const EXCLUDE_SAME_SRC: u8 = 16;
 /// - A `same(ret.path)` keep: the proof has no keep that copies another keep's tag.
 pub const EXCLUDE_SAME_RET: u8 = 32;
-// - Bit 64 is the aliasing checks' own reason, which no footprint item sets: a function with
-//   `#[kani::recursion]`, whose stub is the induction's hypothesis inside its own proof and is
+// - Bit 64 is the aliasing checks' own reason, which no footprint item sets: a function that
+//   may call itself, whose stub is the induction's hypothesis inside its own proof and is
 //   covered at no other call (`FP_EXCLUDE_RECURSIVE` of `check_aliasing.rs`). So is a function
 //   that may run a loop with a contract (`FP_EXCLUDE_LOOP`, outside the byte of the phase).
 

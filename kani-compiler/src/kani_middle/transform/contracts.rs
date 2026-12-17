@@ -1241,7 +1241,11 @@ fn find_call_path(
 ///
 /// Callees are compared with `instance` instance-precisely: a call to another
 /// monomorphization of the same generic function is not a re-entry (see #5017).
-fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<Vec<String>> {
+pub(crate) fn find_reentry_path(
+    tcx: TyCtxt,
+    instance: Instance,
+    stubs: &Stubs,
+) -> Option<Vec<String>> {
     let root = MonoItem::Fn(instance);
     // Breadth-first, so that the path we report is a shortest one.
     let mut parents: HashMap<MonoItem, MonoItem> = HashMap::new();

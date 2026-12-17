@@ -428,12 +428,6 @@ impl<'tcx> KaniAttributes<'tcx> {
             .collect()
     }
 
-    /// Whether the item has the deprecated `#[kani::recursion]`, which the footprint contracts of
-    /// the aliasing checks still read.
-    pub(crate) fn has_recursion(&self) -> bool {
-        self.map.contains_key(&KaniAttributeKind::Recursion)
-    }
-
     /// Warn about the deprecated attributes of this item.
     pub(super) fn check_deprecated_attributes(&self) {
         if let Some(attrs) = self.map.get(&KaniAttributeKind::Recursion) {

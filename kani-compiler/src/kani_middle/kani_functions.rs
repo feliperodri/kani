@@ -224,10 +224,6 @@ pub enum KaniModel {
     WatchedFpCheck,
     #[strum(serialize = "WatchedFpDepthModel")]
     WatchedFpDepth,
-    #[strum(serialize = "WatchedFpDirectCallModel")]
-    WatchedFpDirectCall,
-    #[strum(serialize = "WatchedFpDirectTakeModel")]
-    WatchedFpDirectTake,
     #[strum(serialize = "WatchedFpEnterModel")]
     WatchedFpEnter,
     #[strum(serialize = "WatchedFpEventModel")]
