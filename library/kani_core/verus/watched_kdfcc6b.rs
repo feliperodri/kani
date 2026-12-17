@@ -61,7 +61,7 @@ verus! {
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn lemma_cregion6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, cw: CCtx,
     i: nat, p: nat, kn: spec_fn(nat) -> bool, h: int)
@@ -178,7 +178,7 @@ pub proof fn lemma_cregion6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<
 /// an exposure slot, the instance's exposure slots stay as they are.
 #[verifier::spinoff_prover]
 pub proof fn lemma_cestill6b(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, b: nat,
     l: nat)
@@ -235,7 +235,7 @@ pub proof fn lemma_xbx_sym_trans(d1: XDrv, d2: XDrv, d3: XDrv)
 
 /// A position's state has no wildcard tree and no tag of a pointer created from an integer.
 pub proof fn lemma_cat6m_noexp(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, q: nat,
     d: XDrv, kn: spec_fn(nat) -> bool)
@@ -279,7 +279,7 @@ pub proof fn lemma_cat6m_noexp(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: S
 #[verifier::spinoff_prover]
 #[verifier::rlimit(120)]
 pub proof fn lemma_cev6b(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, q: nat,
     d: XDrv, ds: XDrv, kn: spec_fn(nat) -> bool)
@@ -463,7 +463,7 @@ pub open spec fn cregion(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(in
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_cseg6b(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     e: nat, sb: nat, d: XDrv, ds: XDrv, kn: spec_fn(nat) -> bool)
@@ -540,7 +540,7 @@ pub proof fn lemma_cseg6b(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(i
 
 /// In a region, the instance's events are no exposure.
 pub proof fn lemma_cregion_e1(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     sb: nat)
@@ -583,7 +583,7 @@ pub proof fn lemma_cregion_e1(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Se
 #[verifier::spinoff_prover]
 #[verifier::rlimit(200)]
 pub proof fn lemma_chead6s(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, i: nat,
     knb: spec_fn(nat) -> bool, de: XDrv, h: int)
@@ -665,17 +665,17 @@ pub proof fn lemma_chead6s(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
         lemma_cgood_tr(evs, d0, lx, lp, rts, us, rho, tr0, m, plan, ch, trk, codes, chk, b, l, de,
             knb, r, us(i));
         reveal(cgood_k);
-        lemma_klatch_kmix(de.s, trk[l as int].s, r.0, r.1, r.2);
+        lemma_klatch_kmix(de.s, trk[l as int].s, r.0, r.1, r.2, r.3);
         lemma_kusable_kmix(de.s, trk[l as int].s, de.tags, us(i));
     }
-    assert(klatch(kmix(de.s, trk[l as int].s), de.s, r.0, r.1, r.2));
+    assert(klatch(kmix(de.s, trk[l as int].s), de.s, r.0, r.1, r.2, r.3));
     assert(cnorevive(trk, de, b, l));
     assert(kusable_ok(kmix(de.s, trk[l as int].s), de.s, de.tags, us(i)));
     // Theorem 24's slot lemma and the head with exposure slots.
     assert(e1.take(b as int) == v.take(b as int) && e1.take(l as int) == v.take(l as int));
-    lemma_chead_rel6(ch, e1, trk, codes, b, l, de, r.0, r.1, r.2);
+    lemma_chead_rel6(ch, e1, trk, codes, b, l, de, r.0, r.1, r.2, r.3);
     let hh = chead_x6(trk, lx, rts, i, h, de);
-    assert(hh == chead_g6(de, trk[l as int], trk[b as int].tags.len() as nat, r.0, r.1, r.2));
+    assert(hh == chead_g6(de, trk[l as int], trk[b as int].tags.len() as nat, r.0, r.1, r.2, r.3));
     // The `usable` clauses at the head.
     assert(de.s.w.chosen ==> ksim(kmix(de.s, trk[l as int].s).w, hh.s.w)) by {
         if de.s.w.chosen {
@@ -686,7 +686,7 @@ pub proof fn lemma_chead6s(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
     }
     reveal(chead_g);
     assert(hh.s.tree_count == kmix(de.s, trk[l as int].s).tree_count) by {
-        lemma_khv_flags(de.s, kmix(de.s, trk[l as int].s), r.0, r.1, r.2);
+        lemma_khv_flags(de.s, kmix(de.s, trk[l as int].s), r.0, r.1, r.2, r.3);
     }
     lemma_kusable_head(de.s, kmix(de.s, trk[l as int].s), hh.s, de.tags, us(i));
     // What the check knows at the head.
@@ -721,154 +721,187 @@ pub proof fn lemma_chead6s(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
 // =============================================================================================
 
 /// A slot's head and its checks read no `exposed`.
-pub proof fn lemma_sbx_head(x: WatchedSlot, y: WatchedSlot, c: bool, w: bool, m: bool, vv: bool,
+pub proof fn lemma_sbx_head(x: WatchedSlot, y: WatchedSlot, c: bool, w: bool, m: bool, i: bool, vv: bool,
     va: bool, vf: bool, vc: bool, vi: bool)
     requires
         sbx(x, y),
     ensures
-        sbx(khead_slot(x, c, w, m, vv, va, vf, vc, vi), khead_slot(y, c, w, m, vv, va, vf, vc, vi)),
-        khead_slot(y, c, w, m, vv, va, vf, vc, vi) == y ==> khead_slot(x, c, w, m, vv, va, vf, vc,
+        sbx(khead_slot(x, c, w, m, i, vv, va, vf, vc, vi), khead_slot(y, c, w, m, i, vv, va, vf, vc, vi)),
+        khead_slot(y, c, w, m, i, vv, va, vf, vc, vi) == y ==> khead_slot(x, c, w, m, i, vv, va, vf, vc,
             vi) == x,
 {
 }
 
 pub proof fn lemma_sbx_checks(x1: WatchedSlot, x2: WatchedSlot, y1: WatchedSlot, y2: WatchedSlot,
-    c: bool, w: bool, m: bool, wr: bool)
+    c: bool, w: bool, m: bool, i: bool, wr: bool)
     requires
         sbx(x1, x2),
         sbx(y1, y2),
     ensures
         khead_ok(x1, y1) == khead_ok(x2, y2),
-        klatch_slot(y1, x1, c, w, m) == klatch_slot(y2, x2, c, w, m),
+        klatch_slot(y1, x1, c, w, m, i) == klatch_slot(y2, x2, c, w, m, i),
         check_fn(x1, true, false, wr) == check_fn(x2, true, false, wr),
 {
 }
 
-pub proof fn lemma_khead_w_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_w_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.w, s2.w),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).w, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).w),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).w == s2.w ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).w == s1.w,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).w, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).w),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).w == s2.w ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).w == s1.w,
 {
-    lemma_sbx_head(s1.w, s2.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, vv & 1 != 0, va
+    lemma_sbx_head(s1.w, s2.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0, vv & 1 != 0, va
         & 1 != 0, vf & 1 != 0, vc & 1 != 0, vi & 1 != 0);
 }
 
-pub proof fn lemma_khead_t_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_t_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.t, s2.t),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).t, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).t),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).t == s2.t ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).t == s1.t,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).t, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).t),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).t == s2.t ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).t == s1.t,
 {
-    lemma_sbx_head(s1.t, s2.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, vv & 2 != 0, va
+    lemma_sbx_head(s1.t, s2.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0, vv & 2 != 0, va
         & 2 != 0, vf & 2 != 0, vc & 2 != 0, vi & 2 != 0);
 }
 
-pub proof fn lemma_khead_e1_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_e1_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.e1, s2.e1),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e1, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e1),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e1 == s2.e1 ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e1 == s1.e1,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1 == s2.e1 ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1 == s1.e1,
 {
-    lemma_sbx_head(s1.e1, s2.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, vv & 4 != 0, va
+    lemma_sbx_head(s1.e1, s2.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, inits & 4 != 0, vv & 4 != 0, va
         & 4 != 0, vf & 4 != 0, vc & 4 != 0, vi & 4 != 0);
 }
 
-pub proof fn lemma_khead_e2_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_e2_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.e2, s2.e2),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e2, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e2),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e2 == s2.e2 ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e2 == s1.e2,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2 == s2.e2 ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2 == s1.e2,
 {
-    lemma_sbx_head(s1.e2, s2.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, vv & 8 != 0, va
+    lemma_sbx_head(s1.e2, s2.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, inits & 8 != 0, vv & 8 != 0, va
         & 8 != 0, vf & 8 != 0, vc & 8 != 0, vi & 8 != 0);
 }
 
-pub proof fn lemma_khead_e3_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_e3_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.e3, s2.e3),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e3, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e3),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e3 == s2.e3 ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e3 == s1.e3,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3 == s2.e3 ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3 == s1.e3,
 {
-    lemma_sbx_head(s1.e3, s2.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, vv & 16 != 0, va
+    lemma_sbx_head(s1.e3, s2.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, inits & 16 != 0, vv & 16 != 0, va
         & 16 != 0, vf & 16 != 0, vc & 16 != 0, vi & 16 != 0);
 }
 
-pub proof fn lemma_khead_e4_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_e4_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         sbx(s1.e4, s2.e4),
     ensures
-        sbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e4, khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e4),
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e4 == s2.e4 ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e4 == s1.e4,
+        sbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4, khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4),
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4 == s2.e4 ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4 == s1.e4,
 {
-    lemma_sbx_head(s1.e4, s2.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, vv & 32 != 0, va
+    lemma_sbx_head(s1.e4, s2.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, inits & 32 != 0, vv & 32 != 0, va
         & 32 != 0, vf & 32 != 0, vc & 32 != 0, vi & 32 != 0);
 }
 
 /// The head reads no exposure bookkeeping.
-pub proof fn lemma_khead_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, vv: u8,
+pub proof fn lemma_khead_bx(s1: KState, s2: KState, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, vu: bool)
     requires
         kbx(s1, s2),
     ensures
-        kbx(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu), khead(s2, common, writers, may, vv, va, vf, vc, vi, vu)),
-        !vu && khead(s2, common, writers, may, vv, va, vf, vc, vi, vu) == s2 ==> khead(s1, common, writers, may, vv, va, vf, vc, vi, vu) == s1,
+        kbx(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu), khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu)),
+        !vu && khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu) == s2 ==> khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu) == s1,
 {
     hide(khead);
     hide(sbx);
-    lemma_khead_w_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    lemma_khead_t_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    lemma_khead_e1_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    lemma_khead_e2_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    lemma_khead_e3_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    lemma_khead_e4_bx(s1, s2, common, writers, may, vv, va, vf, vc, vi, vu);
-    assert(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).unknown_exposed == (s1.unknown_exposed || vu) && khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).unknown_exposed == (
+    lemma_khead_w_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    lemma_khead_t_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    lemma_khead_e1_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    lemma_khead_e2_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    lemma_khead_e3_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    lemma_khead_e4_bx(s1, s2, common, writers, may, inits, vv, va, vf, vc, vi, vu);
+    assert(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).unknown_exposed == (s1.unknown_exposed || vu) && khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).unknown_exposed == (
         s2.unknown_exposed || vu)) by {
         reveal(khead);
     }
-    assert(khead(s1, common, writers, may, vv, va, vf, vc, vi, vu) == KState { w: khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).w, t: khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).t, e1: khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e1, e2: khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e2, e3: khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e3, e4:
-        khead(s1, common, writers, may, vv, va, vf, vc, vi, vu).e4, unknown_exposed: s1.unknown_exposed || vu, ..s1 }) by {
+    assert(khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu) == KState { w: khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).w, t: khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).t, e1: khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1, e2: khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2, e3: khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3, e4:
+        khead(s1, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4, unknown_exposed: s1.unknown_exposed || vu, ..s1 }) by {
         reveal(khead);
     }
-    assert(khead(s2, common, writers, may, vv, va, vf, vc, vi, vu) == KState { w: khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).w, t: khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).t, e1: khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e1, e2: khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e2, e3: khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e3, e4:
-        khead(s2, common, writers, may, vv, va, vf, vc, vi, vu).e4, unknown_exposed: s2.unknown_exposed || vu, ..s2 }) by {
+    assert(khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu) == KState { w: khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).w, t: khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).t, e1: khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e1, e2: khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e2, e3: khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e3, e4:
+        khead(s2, common, writers, may, inits, vv, va, vf, vc, vi, vu).e4, unknown_exposed: s2.unknown_exposed || vu, ..s2 }) by {
         reveal(khead);
     }
 }
 
-/// The head's check and the latch check read no exposure bookkeeping.
+/// The head's check reads no exposure bookkeeping.
 #[verifier::spinoff_prover]
-pub proof fn lemma_khl_bx(e1: KState, e2: KState, x1: KState, x2: KState, r: (u8, u8, u8))
+pub proof fn lemma_kh_bx(e1: KState, e2: KState, x1: KState, x2: KState)
     requires
         kbx(e1, e2),
         kbx(x1, x2),
     ensures
         khead_result(e1, x1) == khead_result(e2, x2),
-        klatch(x1, e1, r.0, r.1, r.2) == klatch(x2, e2, r.0, r.1, r.2),
 {
     hide(khead_ok);
     hide(klatch_slot);
     hide(check_fn);
     hide(sbx);
-    lemma_sbx_checks(e1.w, e2.w, x1.w, x2.w, r.0 & 1 != 0, r.1 & 1 != 0, r.2 & 1 != 0, false);
-    lemma_sbx_checks(e1.t, e2.t, x1.t, x2.t, r.0 & 2 != 0, r.1 & 2 != 0, r.2 & 2 != 0, false);
-    lemma_sbx_checks(e1.e1, e2.e1, x1.e1, x2.e1, r.0 & 4 != 0, r.1 & 4 != 0, r.2 & 4 != 0, false);
-    lemma_sbx_checks(e1.e2, e2.e2, x1.e2, x2.e2, r.0 & 8 != 0, r.1 & 8 != 0, r.2 & 8 != 0, false);
-    lemma_sbx_checks(e1.e3, e2.e3, x1.e3, x2.e3, r.0 & 16 != 0, r.1 & 16 != 0, r.2 & 16 != 0,
-        false);
-    lemma_sbx_checks(e1.e4, e2.e4, x1.e4, x2.e4, r.0 & 32 != 0, r.1 & 32 != 0, r.2 & 32 != 0,
-        false);
+    lemma_sbx_checks(e1.w, e2.w, x1.w, x2.w, false, false, false, true, false);
+    lemma_sbx_checks(e1.t, e2.t, x1.t, x2.t, false, false, false, true, false);
+    lemma_sbx_checks(e1.e1, e2.e1, x1.e1, x2.e1, false, false, false, true, false);
+    lemma_sbx_checks(e1.e2, e2.e2, x1.e2, x2.e2, false, false, false, true, false);
+    lemma_sbx_checks(e1.e3, e2.e3, x1.e3, x2.e3, false, false, false, true, false);
+    lemma_sbx_checks(e1.e4, e2.e4, x1.e4, x2.e4, false, false, false, true, false);
+}
+
+/// One slot's latch check reads no exposure bookkeeping.
+pub proof fn lemma_klatch_slot_sbx(x1: WatchedSlot, x2: WatchedSlot, e1: WatchedSlot,
+    e2: WatchedSlot, c: bool, w: bool, m: bool, i: bool)
+    requires
+        sbx(x1, x2),
+        sbx(e1, e2),
+    ensures
+        klatch_slot(x1, e1, c, w, m, i) == klatch_slot(x2, e2, c, w, m, i),
+{
+}
+
+/// The latch check reads no exposure bookkeeping.
+pub proof fn lemma_kl_bx(e1: KState, e2: KState, x1: KState, x2: KState, c: u8, w: u8, m: u8,
+    i: u8)
+    requires
+        kbx(e1, e2),
+        kbx(x1, x2),
+    ensures
+        klatch(x1, e1, c, w, m, i) == klatch(x2, e2, c, w, m, i),
+{
+    reveal(sbx);
+}
+
+/// The head's check and the latch check read no exposure bookkeeping.
+pub proof fn lemma_khl_bx(e1: KState, e2: KState, x1: KState, x2: KState, r: (u8, u8, u8, u8))
+    requires
+        kbx(e1, e2),
+        kbx(x1, x2),
+    ensures
+        khead_result(e1, x1) == khead_result(e2, x2),
+        klatch(x1, e1, r.0, r.1, r.2, r.3) == klatch(x2, e2, r.0, r.1, r.2, r.3),
+{
+    lemma_kh_bx(e1, e2, x1, x2);
+    lemma_kl_bx(e1, e2, x1, x2, r.0, r.1, r.2, r.3);
 }
 
 /// One `usable` clause reads no exposure bookkeeping.
@@ -882,8 +915,8 @@ pub proof fn lemma_kusable_one_bx(e1: KState, e2: KState, x1: KState, x2: KState
 {
     hide(check_fn);
     hide(sbx);
-    lemma_sbx_checks(e1.w, e2.w, x1.w, x2.w, false, false, false, wr);
-    lemma_sbx_checks(x1.w, x2.w, e1.w, e2.w, false, false, false, wr);
+    lemma_sbx_checks(e1.w, e2.w, x1.w, x2.w, false, false, false, true, wr);
+    lemma_sbx_checks(x1.w, x2.w, e1.w, e2.w, false, false, false, true, wr);
     assert(ktree_of(x1, tag) == ktree_of(x2, tag)) by {
         reveal(sbx);
     }
@@ -921,13 +954,13 @@ pub proof fn lemma_kusable_bx(e1: KState, e2: KState, x1: KState, x2: KState, ta
 
 /// The head's check, the latch check and the `usable` clauses read no exposure bookkeeping.
 pub proof fn lemma_kchecks_bx(e1: KState, e2: KState, x1: KState, x2: KState, tags: Seq<u8>,
-    usi: Seq<(nat, bool)>, r: (u8, u8, u8))
+    usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8))
     requires
         kbx(e1, e2),
         kbx(x1, x2),
     ensures
         khead_result(e1, x1) == khead_result(e2, x2),
-        klatch_u(x1, e1, tags, usi, r.0, r.1, r.2) == klatch_u(x2, e2, tags, usi, r.0, r.1, r.2),
+        klatch_u(x1, e1, tags, usi, r.0, r.1, r.2, r.3) == klatch_u(x2, e2, tags, usi, r.0, r.1, r.2, r.3),
         kusable_ok(x1, e1, tags, usi) == kusable_ok(x2, e2, tags, usi),
 {
     hide(khead_result);
@@ -939,7 +972,7 @@ pub proof fn lemma_kchecks_bx(e1: KState, e2: KState, x1: KState, x2: KState, ta
 
 /// A head state and the base pass's identity head read no exposure bookkeeping.
 #[verifier::spinoff_prover]
-pub proof fn lemma_chead_bx(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat) -> (u8, u8, u8),
+pub proof fn lemma_chead_bx(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat) -> (u8, u8, u8, u8),
     i: nat, h: int, de: XDrv, des: XDrv, usi: Seq<(nat, bool)>)
     requires
         xbx(de, des),
@@ -967,18 +1000,18 @@ pub proof fn lemma_chead_bx(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat)
         && x1.unknown_exposed == x2.unknown_exposed) by {
         reveal(kbx);
     }
-    lemma_khead_bx(de.s, des.s, r.0, r.1, r.2, kvalid(x1), kv_active(x1), kv_frozen(x1),
+    lemma_khead_bx(de.s, des.s, r.0, r.1, r.2, r.3, kvalid(x1), kv_active(x1), kv_frozen(x1),
         kv_conflicted(x1), kv_init(x1), x1.unknown_exposed);
     let hh = chead_x6(trh, lx, rts, i, h, de);
     let hs = chead_x6(trh, lx, rts, i, h, des);
-    assert(hh.s == khv(de.s, x1, r.0, r.1, r.2) && hs.s == khv(des.s, x2, r.0, r.1, r.2));
+    assert(hh.s == khv(de.s, x1, r.0, r.1, r.2, r.3) && hs.s == khv(des.s, x2, r.0, r.1, r.2, r.3));
     assert(hh.tags =~= hs.tags);
     lemma_kchecks_bx(de.s, des.s, hh.s, hs.s, de.tags, usi, r);
     // The base pass's identity head.
     assert(kvalid(de.s) == kvalid(des.s)) by {
         reveal(kbx);
     }
-    lemma_khead_bx(de.s, des.s, r.0, r.1, r.2, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false);
+    lemma_khead_bx(de.s, des.s, r.0, r.1, r.2, r.3, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false);
     lemma_kchecks_bx(de.s, des.s, de.s, des.s, de.tags, usi, r);
 }
 

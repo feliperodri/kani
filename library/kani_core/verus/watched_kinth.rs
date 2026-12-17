@@ -800,7 +800,7 @@ pub proof fn lemma_ckhc_id(dc: XDrv)
 /// check, stands for the instance's slot `x` at the head up to the ancestors, and keeps the
 /// snapshot's ancestors.
 pub proof fn lemma_khead_slot_w(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlot, common: bool,
-    writers: bool, may: bool)
+    writers: bool, may: bool, init_ok: bool)
     requires
         e2.chosen,
         ksim_w(a, e2),
@@ -808,10 +808,10 @@ pub proof fn lemma_khead_slot_w(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlot,
         kraw_ok(a),
         kraw_ok(x),
         kmono2(a, x),
-        klatch_slot(x, e2, common, writers, may),
+        klatch_slot(x, e2, common, writers, may, init_ok),
     ensures
         ({
-            let h = khead_slot(e2, common, writers, may, x.valid, x.valid && x.active, x.valid
+            let h = khead_slot(e2, common, writers, may, init_ok, x.valid, x.valid && x.active, x.valid
                 && x.frozen, x.valid && x.conflicted, x.initialized);
             &&& khead_ok(e2, h)
             &&& ksim_w(x, h)
@@ -826,16 +826,16 @@ pub proof fn lemma_khead_slot_w(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlot,
         assert(slot_node(a2) == slot_node(a) && slot_node(x2) == slot_node(x));
     }
     assert(kmono2(a2, x2));
-    assert(klatch_slot(x2, e2, common, writers, may));
-    lemma_khead_slot_rel(a2, e2, x2, common, writers, may);
+    assert(klatch_slot(x2, e2, common, writers, may, init_ok));
+    lemma_khead_slot_rel(a2, e2, x2, common, writers, may, init_ok);
 }
 
 /// The head state at head `dh` of a loop execution entered with the check's snapshot `de`
 /// (`nb` tags then): `watched_loop_head` with the instance's choices at the head and
 /// `unknown_exposed` chosen; the tags created since the entry unknown.
-pub open spec fn chead_i(de: XDrv, dh: XDrv, nb: nat, r: (u8, u8, u8)) -> XDrv {
+pub open spec fn chead_i(de: XDrv, dh: XDrv, nb: nat, r: (u8, u8, u8, u8)) -> XDrv {
     XDrv {
-        s: KState { unknown_exposed: true, ..khv(de.s, dh.s, r.0, r.1, r.2) },
+        s: KState { unknown_exposed: true, ..khv(de.s, dh.s, r.0, r.1, r.2, r.3) },
         tags: Seq::new(
             dh.tags.len(),
             |q: int|
@@ -851,9 +851,9 @@ pub open spec fn chead_i(de: XDrv, dh: XDrv, nb: nat, r: (u8, u8, u8)) -> XDrv {
 }
 
 /// `chead_i`'s state is `watched_loop_head`'s with `v_unknown_exposed` set.
-pub proof fn lemma_chead_i_state(de: XDrv, dh: XDrv, nb: nat, r: (u8, u8, u8))
+pub proof fn lemma_chead_i_state(de: XDrv, dh: XDrv, nb: nat, r: (u8, u8, u8, u8))
     ensures
-        chead_i(de, dh, nb, r).s == khead(de.s, r.0, r.1, r.2, kvalid(dh.s), kv_active(dh.s),
+        chead_i(de, dh, nb, r).s == khead(de.s, r.0, r.1, r.2, r.3, kvalid(dh.s), kv_active(dh.s),
             kv_frozen(dh.s), kv_conflicted(dh.s), kv_init(dh.s), true),
 {
 }
@@ -901,7 +901,7 @@ pub proof fn lemma_chead_run_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XD
 /// the head's consistency; the latch check of the instance at `l` against `de`; no slot dead at the
 /// entry comes back.
 pub open spec fn chead_pre_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
-    b: nat, l: nat, de: XDrv, r: (u8, u8, u8)) -> bool {
+    b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8)) -> bool {
     &&& xtrace(ch, evs, tr, codes)
     &&& a5_frames(evs)
     &&& b <= l <= evs.len()
@@ -911,7 +911,7 @@ pub open spec fn chead_pre_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
     &&& cnowild(evs, tr, b, l)
     &&& crel_i(tree_run(evs.take(b as int))->Ok_0, tr[b as int], kue(de))
     &&& ckhc(de)
-    &&& klatch(tr[l as int].s, de.s, r.0, r.1, r.2)
+    &&& klatch(tr[l as int].s, de.s, r.0, r.1, r.2, r.3)
     &&& cnorevive(tr, de, b, l)
 }
 
@@ -921,7 +921,7 @@ pub open spec fn chead_pre_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
-    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8))
+    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8))
     requires
         chead_pre_i(ch, evs, tr, codes, b, l, de, r),
     ensures
@@ -964,7 +964,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
     let ab = tree_run(evs.take(b as int))->Ok_0;
     assert(xtrace(ch, evs, tr, codes) && a5_frames(evs) && b <= l <= evs.len() && tree_ok(evs.take(
         l as int)) && cl2(evs, b, l) && crel_i(ab, tr[b as int], kue(de)) && ckhc(de) && klatch(x,
-        e2, r.0, r.1, r.2)) by {
+        e2, r.0, r.1, r.2, r.3)) by {
         reveal(chead_pre_i);
     }
     assert(forall|q: int| 0 <= q < l ==> #[trigger] codes[q] == WATCHED_OK) by {
@@ -972,7 +972,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
     }
     lemma_chead_run_i(ch, evs, tr, codes, b, l);
     lemma_ci_get(ab, tr[b as int], kue(de), 0);
-    let h = khv(e2, x, r.0, r.1, r.2);
+    let h = khv(e2, x, r.0, r.1, r.2, r.3);
     assert(hh.s == KState { unknown_exposed: true, ..h });
     assert forall|j: int| 0 <= j < 6 implies #[trigger] kslot(hh.s, j) == kslot(h, j) by {
     }
@@ -980,14 +980,15 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
     kslot(e2, j).chosen ==> kslot(h, j).chosen && kslot(h, j).anc == kslot(e2, j).anc && kslot(h,
         j).tree == kslot(e2, j).tree && ksim_w(kslot(x, j), kslot(h, j)) && khc(kslot(h, j))) && (
     !kslot(e2, j).chosen ==> kslot(h, j) == kslot(e2, j)) by {
-        lemma_khv_j(e2, x, r.0, r.1, r.2, j);
-        lemma_klatch_j(x, e2, r.0, r.1, r.2, j);
+        lemma_khv_j(e2, x, r.0, r.1, r.2, r.3, j);
+        lemma_klatch_j(x, e2, r.0, r.1, r.2, r.3, j);
         let ej = kslot(e2, j);
         let xj = kslot(x, j);
         let aj = kslot(tr[b as int].s, j);
         let c = r.0 & kbit(j) != 0;
         let w = r.1 & kbit(j) != 0;
         let m = r.2 & kbit(j) != 0;
+        let ib = r.3 & kbit(j) != 0;
         if ej.chosen {
             // The instance's slot at the entry, which the snapshot's stands for.
             assert(kslot(kue(de).s, j) == ej);
@@ -1009,7 +1010,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
                 lemma_kraw_ok_j(x, j);
             }
             assert(kmono2(aj, xj));
-            lemma_khead_slot_w(aj, ej, xj, c, w, m);
+            lemma_khead_slot_w(aj, ej, xj, c, w, m, ib);
         } else {
             assert(kall_raw2(e2)) by {
                 assert(ckhc(de));
@@ -1029,7 +1030,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
         assert(hh.s.w == h.w && hh.s.t == h.t && hh.s.e1 == h.e1 && hh.s.e2 == h.e2 && hh.s.e3
             == h.e3 && hh.s.e4 == h.e4);
     }
-    lemma_khv_flags(e2, x, r.0, r.1, r.2);
+    lemma_khv_flags(e2, x, r.0, r.1, r.2, r.3);
     assert(kall_raw2(hh.s)) by {
         assert forall|j: int| 0 <= j < 6 implies kraw2(#[trigger] kslot(hh.s, j)) by {
             reveal(khc);
@@ -1040,7 +1041,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
                 assert(kslot(e2, 0) == e2.w && kslot(e2, 1) == e2.t && kslot(e2, 2) == e2.e1
                     && kslot(e2, 3) == e2.e2 && kslot(e2, 4) == e2.e3 && kslot(e2, 5) == e2.e4);
             } else {
-                lemma_khv_j(e2, x, r.0, r.1, r.2, j);
+                lemma_khv_j(e2, x, r.0, r.1, r.2, r.3, j);
                 reveal(khead_slot);
             }
         }
@@ -1058,7 +1059,7 @@ pub proof fn lemma_chead_i_slots(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
 #[verifier::spinoff_prover]
 #[verifier::rlimit(60)]
 pub proof fn lemma_chead_i_facts(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
-    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8))
+    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8))
     requires
         chead_pre_i(ch, evs, tr, codes, b, l, de, r),
     ensures
@@ -1117,7 +1118,7 @@ pub proof fn lemma_chead_i_facts(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_chead_i_codes(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
-    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8))
+    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8))
     requires
         chead_pre_i(ch, evs, tr, codes, b, l, de, r),
     ensures
@@ -1206,7 +1207,7 @@ pub proof fn lemma_chead_i_codes(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn lemma_chead_i_slot(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
-    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8), j: int)
+    codes: Seq<u8>, b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8), j: int)
     requires
         chead_pre_i(ch, evs, tr, codes, b, l, de, r),
         0 <= j < 6,
@@ -1331,7 +1332,7 @@ pub proof fn lemma_chead_i_slot(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<X
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn lemma_chead_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
-    b: nat, l: nat, de: XDrv, r: (u8, u8, u8))
+    b: nat, l: nat, de: XDrv, r: (u8, u8, u8, u8))
     requires
         chead_pre_i(ch, evs, tr, codes, b, l, de, r),
     ensures
@@ -1475,22 +1476,22 @@ pub proof fn lemma_chead_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
 
 /// The base pass's head after a loop head: the snapshot itself, with `unknown_exposed` chosen,
 /// passes the head's check and the `usable` clauses.
-pub open spec fn cbase_i_ok(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8)) -> bool {
-    &&& khead(de.s, r.0, r.1, r.2, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, true) == kue(de).s
+pub open spec fn cbase_i_ok(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8)) -> bool {
+    &&& khead(de.s, r.0, r.1, r.2, r.3, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, true) == kue(de).s
     &&& khead_result(de.s, kue(de).s)
     &&& kusable_ok(kue(de).s, de.s, de.tags, usi)
 }
 
-pub proof fn lemma_cbase_i(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8))
+pub proof fn lemma_cbase_i(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8))
     requires
         ckhc(de),
     ensures
         cbase_i_ok(de, usi, r),
 {
     lemma_cbasek(de, usi, r);
-    let k0 = khead(de.s, r.0, r.1, r.2, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false);
+    let k0 = khead(de.s, r.0, r.1, r.2, r.3, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false);
     assert(k0 == de.s);
-    assert(khead(de.s, r.0, r.1, r.2, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, true) == KState {
+    assert(khead(de.s, r.0, r.1, r.2, r.3, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, true) == KState {
         unknown_exposed: true,
         ..k0
     });
@@ -1566,7 +1567,7 @@ pub proof fn lemma_ktree_same2(x: KState, y: KState, c: u8)
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_clatch_i(a: AbsState, dc: XDrv, dk: XDrv, e: KState, tags: Seq<u8>,
-    usi: Seq<(nat, bool)>, r: (u8, u8, u8))
+    usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8))
     requires
         crel_i(a, dc, dk),
         forall|j: int| 0 <= j < 6 && #[trigger] kslot(e, j).chosen ==> kslot(dk.s, j).chosen,
@@ -1574,7 +1575,7 @@ pub proof fn lemma_clatch_i(a: AbsState, dc: XDrv, dk: XDrv, e: KState, tags: Se
             0 <= i < usi.len() && tags[usi[i].0 as int] <= 0xCDu8 ==> cnamed(dk.s, #[trigger] tags[
                 usi[i].0 as int], ktree_of(dk.s, tags[usi[i].0 as int])),
     ensures
-        klatch_u(dk.s, e, tags, usi, r.0, r.1, r.2) == klatch_u(dc.s, e, tags, usi, r.0, r.1, r.2),
+        klatch_u(dk.s, e, tags, usi, r.0, r.1, r.2, r.3) == klatch_u(dc.s, e, tags, usi, r.0, r.1, r.2, r.3),
 {
     hide(crel_vw);
     hide(crel_slotw);
@@ -1597,14 +1598,14 @@ pub proof fn lemma_clatch_i(a: AbsState, dc: XDrv, dk: XDrv, e: KState, tags: Se
         }
     }
     assert forall|j: int| 0 <= j < 6 implies klatch_slot(#[trigger] kslot(dk.s, j), kslot(e, j), r.0
-        & kbit(j) != 0, r.1 & kbit(j) != 0, r.2 & kbit(j) != 0) == klatch_slot(kslot(dc.s, j),
-        kslot(e, j), r.0 & kbit(j) != 0, r.1 & kbit(j) != 0, r.2 & kbit(j) != 0) by {
+        & kbit(j) != 0, r.1 & kbit(j) != 0, r.2 & kbit(j) != 0, r.3 & kbit(j) != 0) == klatch_slot(kslot(dc.s, j),
+        kslot(e, j), r.0 & kbit(j) != 0, r.1 & kbit(j) != 0, r.2 & kbit(j) != 0, r.3 & kbit(j) != 0) by {
         reveal(klatch_slot);
         if kslot(e, j).chosen {
             reveal(ksim_w);
         }
     }
-    assert(klatch(dk.s, e, r.0, r.1, r.2) == klatch(dc.s, e, r.0, r.1, r.2)) by {
+    assert(klatch(dk.s, e, r.0, r.1, r.2, r.3) == klatch(dc.s, e, r.0, r.1, r.2, r.3)) by {
         assert(kbit(0) == 1u8 && kbit(1) == 2u8 && kbit(2) == 4u8 && kbit(3) == 8u8 && kbit(4)
             == 16u8 && kbit(5) == 32u8);
         assert(kslot(dk.s, 0) == dk.s.w && kslot(dk.s, 1) == dk.s.t && kslot(dk.s, 2) == dk.s.e1

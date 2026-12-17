@@ -61,7 +61,7 @@ verus! {
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn lemma_cbase6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, c: CCtx6,
     cw: CCtx, i: nat, p: nat, kn: spec_fn(nat) -> bool, de: XDrv, h: int) -> (pb: spec_fn(nat)
@@ -146,7 +146,7 @@ pub proof fn lemma_cbase6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
 #[verifier::spinoff_prover]
 #[verifier::rlimit(120)]
 pub proof fn lemma_cmain6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, c: CCtx6,
     cw: CCtx, i: nat, p: nat, d: XDrv, g: CGoal, kn: spec_fn(nat) -> bool) -> (bplan: spec_fn(nat)
@@ -209,7 +209,7 @@ pub proof fn lemma_cmain6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
 #[verifier::spinoff_prover]
 #[verifier::rlimit(200)]
 pub proof fn lemma_cloop6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, c: CCtx6,
     cw: CCtx, i: nat, p: nat, d: XDrv, g: CGoal, kn: spec_fn(nat) -> bool) -> (bplan: spec_fn(nat)
@@ -396,7 +396,7 @@ pub proof fn lemma_cloop6d(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(
 /// choices `chk`, states `trh` from which its heads take `W` and `T`, and the heads that the
 /// executions inside its base passes pick (`bplan`).
 pub open spec fn ccatch6d(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, d0: XDrv,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, d0: XDrv,
     rho: spec_fn(nat) -> bool) -> bool {
     exists|plan: spec_fn(nat) -> int, bplan: spec_fn(nat) -> int, chk: spec_fn(nat) -> u8,
         trh: Seq<XDrv>|
@@ -423,7 +423,7 @@ pub open spec fn ccatch6d(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn theorem_kcontract_multi_dfcc6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>)
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>)
     requires
         xinit(d0),
         no_int(evs),
@@ -498,7 +498,7 @@ pub proof fn theorem_kcontract_multi_dfcc6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<
 /// Theorem 29 with the frame model in place of A5, L2 and L4: each loop execution's heads are in
 /// the code of one frame (`kf`), before the run's last event.
 pub proof fn theorem_kcontract_multi_dfcc6_frames(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     fs: Seq<Frame>, kf: spec_fn(nat) -> int)
     requires
         xinit(d0),

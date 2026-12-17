@@ -110,7 +110,10 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   state; a slot the latch accepts is a head slot; a failing `usable` check stays failing), and
   `theorem_khead_cover` (theorem 21, code level): if the latch check passes (with the `lost`
   condition), the state where an iteration ends has a head state that passes the head's check
-  and stands for it.
+  and stands for it. The roots give four masks: `common`, `writers`, `may_activate`, and
+  `inits`, the slots an access of the loop at the tracked byte may be local to (the ancestors of
+  the roots that reach it). A protected slot outside `inits` keeps the head's initialization,
+  and the latch check fails if an iteration initialized it.
 - `watched_kloopr.rs`: `theorem_kloop_cover` (theorem 21 along runs): in any run, at every end
   of an iteration whose latch check passes, on a prefix the tree accepts, the head covers the
   state; the slots filled at entry move forward by the code's steps alone (`lemma_kfw_run`).
@@ -694,16 +697,19 @@ accesses. The proof that this is sound has three parts:
    `lemma_loop_wildcard`, `lemma_loop_dealloc`, `lemma_loop_end_protector`,
    `lemma_loop_new_borrow`, `lemma_loop_expose`, `lemma_loop_store`, `lemma_loop_return`), from
    the operations' theorems above, if the functions called in the loop return in it. What the
-   head assumes from the loop's roots, writers and `actives` is decided where each iteration
-   ends: `monitor_loop_latch`, `monitor_loop_valid` and `monitor_loop_reserved` decide
-   `loop_latch_ok`, `loop_valid_ok` and `loop_reserved_ok`, and `lemma_loop_latch` adds the
-   roots to the relation. So the compiler's account of what the loop accesses only affects
+   head assumes from the loop's roots, writers, `actives` and `inits` (the tags an access of
+   the loop at the tracked byte may be local to: only those of the protected tags may become
+   initialized at the head) is decided where each iteration ends: `monitor_loop_latch`,
+   `monitor_loop_valid`, `monitor_loop_reserved` and `monitor_loop_init` decide
+   `loop_latch_ok`, `loop_valid_ok`, `loop_reserved_ok` and `loop_init_ok`, and
+   `lemma_loop_latch` adds the roots to the relation. So the compiler's account of what the loop accesses only affects
    precision: an iteration that breaks one of these assumptions fails as undecided.
 2. Dropping the tags created by earlier iterations keeps the state well formed and the other
    tags unchanged (`lemma_project`).
 3. For every well-formed state in the relation, some choice of the nondeterministic values makes
    `monitor_loop_head` produce it, up to the abstraction, and accept it
-   (`lemma_loop_head_complete`, `lemma_loop_head_sound`).
+   (`lemma_loop_head_complete`, `lemma_loop_head_sound`), with the choices the head takes from
+   the masks above (`lemma_loop_head_sound_inits`).
 
 So the havoc covers every state the loop can reach at its head, without the tags of earlier
 iterations. Results the checks cannot decide

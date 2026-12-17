@@ -700,15 +700,15 @@ pub open spec fn mend_fn(s: WatchedState, tag: u8) -> (u8, WatchedState) {
 }
 
 /// `watched_loop_head`.
-pub open spec fn mhead_fn(e: WatchedState, common: u8, writers: u8, may_activate: u8, v_valid: u8,
-    v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8, v_unknown_exposed: bool)
-    -> (bool, WatchedState) {
+pub open spec fn mhead_fn(e: WatchedState, common: u8, writers: u8, may_activate: u8, inits: u8,
+    v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8,
+    v_unknown_exposed: bool) -> (bool, WatchedState) {
     let keep = e.chosen;
     let valid = keep & e.valid & (v_valid | writers | common);
     let active = keep & (e.active | (v_active & may_activate));
     let frozen = keep & (e.frozen | (v_frozen & !common));
     let conflicted = keep & (e.conflicted | (v_conflicted & e.protected & !common));
-    let initialized = keep & (e.initialized | v_initialized);
+    let initialized = keep & (e.initialized | (v_initialized & (inits | !e.protected)));
     ((frozen & !e.frozen & !active) | (frozen & e.interior & !active) | (conflicted & (active
         | frozen)) | (active & !initialized) == 0, WatchedState {
         valid,
@@ -723,7 +723,7 @@ pub open spec fn mhead_fn(e: WatchedState, common: u8, writers: u8, may_activate
 
 /// `watched_loop_latch`.
 pub open spec fn mlatch_fn(s: WatchedState, e: WatchedState, common: u8, writers: u8,
-    may_activate: u8) -> bool {
+    may_activate: u8, inits: u8) -> bool {
     let x_active = s.valid & !s.frozen & s.active;
     let x_same_reserved = s.valid & !s.frozen & !s.active & !(s.conflicted ^ e.conflicted) & !(
     s.interior ^ e.interior);
@@ -733,7 +733,8 @@ pub open spec fn mlatch_fn(s: WatchedState, e: WatchedState, common: u8, writers
     let lost = writers & e.valid & !s.valid;
     let activated = !may_activate & e.valid & !e.frozen & !e.active & s.valid & (s.frozen
         | s.active);
-    (e.chosen & ((common & !keep) | lost | activated) == 0) && (e.lost || !s.lost)
+    let inited = !inits & e.protected & !e.initialized & s.initialized;
+    (e.chosen & ((common & !keep) | lost | activated | inited) == 0) && (e.lost || !s.lost)
 }
 
 /// `watched_loop_usable`.
@@ -1416,7 +1417,7 @@ pub proof fn lemma_skip_lt(md: u8, chosen: u8, valid: u8, interior: u8, active: 
 
 /// `watched_loop_head`, bit `b`.
 pub proof fn lemma_head_bits(keep: u8, valid: u8, active: u8, frozen: u8, conflicted: u8,
-    protected: u8, initialized: u8, interior: u8, common: u8, writers: u8, may: u8, vv: u8,
+    protected: u8, initialized: u8, interior: u8, common: u8, writers: u8, may: u8, inits: u8, vv: u8,
     va: u8, vf: u8, vc: u8, vi: u8, b: u8)
     requires
         is_bit(b),
@@ -1467,7 +1468,7 @@ pub proof fn lemma_head_bits(keep: u8, valid: u8, active: u8, frozen: u8, confli
 
 /// The head's check is below 64.
 pub proof fn lemma_head_lt(keep: u8, valid: u8, active: u8, frozen: u8, conflicted: u8,
-    protected: u8, initialized: u8, interior: u8, common: u8, may: u8, va: u8, vf: u8, vc: u8,
+    protected: u8, initialized: u8, interior: u8, common: u8, may: u8, inits: u8, va: u8, vf: u8, vc: u8,
     vi: u8)
     requires
         keep < 64,
@@ -1494,7 +1495,8 @@ pub proof fn lemma_head_lt(keep: u8, valid: u8, active: u8, frozen: u8, conflict
 
 /// `watched_loop_latch`, bit `b`.
 pub proof fn lemma_latch_bits(sv: u8, sa: u8, sf: u8, sc: u8, si: u8, ec: u8, ev: u8, ea: u8,
-    ef: u8, ecf: u8, ei: u8, common: u8, writers: u8, may: u8, b: u8)
+    ef: u8, ecf: u8, ei: u8, common: u8, writers: u8, may: u8, inits: u8, ep: u8, ein: u8,
+    sin: u8, b: u8)
     requires
         is_bit(b),
     ensures
@@ -1505,6 +1507,7 @@ pub proof fn lemma_latch_bits(sv: u8, sa: u8, sf: u8, sc: u8, si: u8, ec: u8, ev
                 & !ea & (x_same_reserved | (!ecf & x_active)));
             let lost = writers & ev & !sv;
             let activated = !may & ev & !ef & !ea & sv & (sf | sa);
+            let inited = !inits & ep & !ein & sin;
             let xv = sv & b != 0;
             let xf = sf & b != 0;
             let xa = sa & b != 0;
@@ -1518,8 +1521,9 @@ pub proof fn lemma_latch_bits(sv: u8, sa: u8, sf: u8, sc: u8, si: u8, ec: u8, ev
                 && !yf && !ya && (xsame || (!yc && xact)));
             let lb = writers & b != 0 && yv && !xv;
             let ab = !(may & b != 0) && yv && !yf && !ya && xv && (xf || xa);
-            ((ec & ((common & !keep) | lost | activated)) & b != 0) == (ec & b != 0 && ((common & b
-                != 0 && !kb) || lb || ab))
+            let ib = !(inits & b != 0) && ep & b != 0 && !(ein & b != 0) && sin & b != 0;
+            ((ec & ((common & !keep) | lost | activated | inited)) & b != 0) == (ec & b != 0 && ((
+                common & b != 0 && !kb) || lb || ab || ib))
         }),
 {
     assert({
@@ -1529,6 +1533,7 @@ pub proof fn lemma_latch_bits(sv: u8, sa: u8, sf: u8, sc: u8, si: u8, ec: u8, ev
             & (x_same_reserved | (!ecf & x_active)));
         let lost = writers & ev & !sv;
         let activated = !may & ev & !ef & !ea & sv & (sf | sa);
+        let inited = !inits & ep & !ein & sin;
         let xv = sv & b != 0;
         let xf = sf & b != 0;
         let xa = sa & b != 0;
@@ -1542,8 +1547,9 @@ pub proof fn lemma_latch_bits(sv: u8, sa: u8, sf: u8, sc: u8, si: u8, ec: u8, ev
             && !ya && (xsame || (!yc && xact)));
         let lb = writers & b != 0 && yv && !xv;
         let ab = !(may & b != 0) && yv && !yf && !ya && xv && (xf || xa);
-        ((ec & ((common & !keep) | lost | activated)) & b != 0) == (ec & b != 0 && ((common & b
-            != 0 && !kb) || lb || ab))
+        let ib = !(inits & b != 0) && ep & b != 0 && !(ein & b != 0) && sin & b != 0;
+        ((ec & ((common & !keep) | lost | activated | inited)) & b != 0) == (ec & b != 0 && ((
+            common & b != 0 && !kb) || lb || ab || ib))
     }) by (bit_vector)
         requires
             b == 1 || b == 2 || b == 4 || b == 8 || b == 16 || b == 32,
@@ -2727,87 +2733,105 @@ pub proof fn lemma_mnb(s0: WatchedState, s: WatchedState, parent: u8, in_object:
 
 /// The head on one slot.
 pub proof fn lemma_mhead_slot(e: WatchedState, h: WatchedState, common: u8, writers: u8,
-    may_activate: u8, v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8,
+    may_activate: u8, inits: u8, v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8,
     v_initialized: u8, v_unknown_exposed: bool, b: u8, anc: u8, tree: u8)
     requires
         is_bit(b),
-        h == mhead_fn(e, common, writers, may_activate, v_valid, v_active, v_frozen, v_conflicted,
-            v_initialized, v_unknown_exposed).1,
+        h == mhead_fn(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+            v_conflicted, v_initialized, v_unknown_exposed).1,
     ensures
         mslot(h, b, anc, tree) == khead_slot(mslot(e, b, anc, tree), common & b != 0, writers & b
-            != 0, may_activate & b != 0, v_valid & b != 0, v_active & b != 0, v_frozen & b != 0,
-            v_conflicted & b != 0, v_initialized & b != 0),
-        (mhead_fn(e, common, writers, may_activate, v_valid, v_active, v_frozen, v_conflicted,
-            v_initialized, v_unknown_exposed).0 ==> khead_ok(mslot(e, b, anc, tree), mslot(h, b,
-            anc, tree))),
+            != 0, may_activate & b != 0, inits & b != 0, v_valid & b != 0, v_active & b != 0,
+            v_frozen & b != 0, v_conflicted & b != 0, v_initialized & b != 0),
+        (mhead_fn(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+            v_conflicted, v_initialized, v_unknown_exposed).0 ==> khead_ok(mslot(e, b, anc, tree),
+            mslot(h, b, anc, tree))),
 {
+    let vi = v_initialized & (inits | !e.protected);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, b);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, b);
+    lemma_vinit_bit(v_initialized, inits, e.protected, b);
     let keep = e.chosen;
     let na = keep & (e.active | (v_active & may_activate));
     let nf = keep & (e.frozen | (v_frozen & !common));
     let nc = keep & (e.conflicted | (v_conflicted & e.protected & !common));
-    let ni = keep & (e.initialized | v_initialized);
+    let ni = keep & (e.initialized | vi);
     let x = (nf & !e.frozen & !na) | (nf & e.interior & !na) | (nc & (na | nf)) | (na & !ni);
     assert(x == 0 ==> x & b == 0) by (bit_vector);
 }
 
+/// Bit `b` of the head's initialization choices: the choice where the slot may become
+/// initialized (in `inits`, or unprotected).
+pub proof fn lemma_vinit_bit(vi: u8, inits: u8, protected: u8, b: u8)
+    requires
+        is_bit(b),
+    ensures
+        ((vi & (inits | !protected)) & b != 0) == (vi & b != 0 && (inits & b != 0 || !(protected
+            & b != 0))),
+{
+    assert(((vi & (inits | !protected)) & b != 0) == (vi & b != 0 && (inits & b != 0 || !(protected
+        & b != 0)))) by (bit_vector)
+        requires
+            b == 1 || b == 2 || b == 4 || b == 8 || b == 16 || b == 32,
+    ;
+}
+
 /// The head's check is the six slots' checks.
 pub proof fn lemma_mhead_ok(e: WatchedState, common: u8, writers: u8, may_activate: u8,
-    v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8,
+    inits: u8, v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8,
     v_unknown_exposed: bool)
     requires
         minv(e),
     ensures
         ({
-            let r = mhead_fn(e, common, writers, may_activate, v_valid, v_active, v_frozen,
+            let r = mhead_fn(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
                 v_conflicted, v_initialized, v_unknown_exposed);
             r.0 == khead_result(mview(e), mview(r.1))
         }),
 {
+    let vi = v_initialized & (inits | !e.protected);
     let keep = e.chosen;
     let na = keep & (e.active | (v_active & may_activate));
     let nf = keep & (e.frozen | (v_frozen & !common));
     let nc = keep & (e.conflicted | (v_conflicted & e.protected & !common));
-    let ni = keep & (e.initialized | v_initialized);
+    let ni = keep & (e.initialized | vi);
     let x = (nf & !e.frozen & !na) | (nf & e.interior & !na) | (nc & (na | nf)) | (na & !ni);
     lemma_head_lt(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, may_activate, v_active, v_frozen, v_conflicted,
-        v_initialized);
+        e.initialized, e.interior, common, may_activate, inits, v_active, v_frozen, v_conflicted, vi);
     lemma_zero6(x);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 1);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 1);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 2);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 2);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 4);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 4);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 8);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 8);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 16);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 16);
     lemma_head_bits(e.chosen, e.valid, e.active, e.frozen, e.conflicted, e.protected,
-        e.initialized, e.interior, common, writers, may_activate, v_valid, v_active, v_frozen,
-        v_conflicted, v_initialized, 32);
+        e.initialized, e.interior, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
+        v_conflicted, vi, 32);
 }
 
 /// `watched_loop_head` on the masks is `khead` on the view.
 #[verifier::spinoff_prover]
-pub proof fn lemma_mhead(e: WatchedState, common: u8, writers: u8, may_activate: u8,
+pub proof fn lemma_mhead(e: WatchedState, common: u8, writers: u8, may_activate: u8, inits: u8,
     v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8,
     v_unknown_exposed: bool)
     requires
         minv(e),
     ensures
         ({
-            let r = mhead_fn(e, common, writers, may_activate, v_valid, v_active, v_frozen,
+            let r = mhead_fn(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
                 v_conflicted, v_initialized, v_unknown_exposed);
-            let h = khead(mview(e), common, writers, may_activate, v_valid, v_active, v_frozen,
+            let h = khead(mview(e), common, writers, may_activate, inits, v_valid, v_active, v_frozen,
                 v_conflicted, v_initialized, v_unknown_exposed);
             &&& mview(r.1) == h
             &&& r.0 == khead_result(mview(e), h)
@@ -2818,22 +2842,22 @@ pub proof fn lemma_mhead(e: WatchedState, common: u8, writers: u8, may_activate:
     hide(khead_slot);
     hide(mhead_fn);
     hide(khead_result);
-    lemma_mhead_ok(e, common, writers, may_activate, v_valid, v_active, v_frozen, v_conflicted,
+    lemma_mhead_ok(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen, v_conflicted,
         v_initialized, v_unknown_exposed);
-    let r = mhead_fn(e, common, writers, may_activate, v_valid, v_active, v_frozen, v_conflicted,
+    let r = mhead_fn(e, common, writers, may_activate, inits, v_valid, v_active, v_frozen, v_conflicted,
         v_initialized, v_unknown_exposed);
     let h = r.1;
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 1, e.anc_w, e.tree_w);
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 2, e.anc_t, e.tree_t);
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 4, e.anc_e1, e.tree_e1);
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 8, e.anc_e2, e.tree_e2);
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 16, e.anc_e3, e.tree_e3);
-    lemma_mhead_slot(e, h, common, writers, may_activate, v_valid, v_active, v_frozen,
+    lemma_mhead_slot(e, h, common, writers, may_activate, inits, v_valid, v_active, v_frozen,
         v_conflicted, v_initialized, v_unknown_exposed, 32, e.anc_e4, e.tree_e4);
     reveal(mhead_fn);
 }
@@ -2841,12 +2865,12 @@ pub proof fn lemma_mhead(e: WatchedState, common: u8, writers: u8, may_activate:
 /// `watched_loop_latch` on the masks is `klatch` on the view.
 #[verifier::spinoff_prover]
 pub proof fn lemma_mlatch(s: WatchedState, e: WatchedState, common: u8, writers: u8,
-    may_activate: u8)
+    may_activate: u8, inits: u8)
     requires
         minv(e),
     ensures
-        mlatch_fn(s, e, common, writers, may_activate) == klatch(mview(s), mview(e), common,
-            writers, may_activate),
+        mlatch_fn(s, e, common, writers, may_activate, inits) == klatch(mview(s), mview(e),
+            common, writers, may_activate, inits),
 {
     let x_active = s.valid & !s.frozen & s.active;
     let x_same_reserved = s.valid & !s.frozen & !s.active & !(s.conflicted ^ e.conflicted) & !(
@@ -2857,21 +2881,28 @@ pub proof fn lemma_mlatch(s: WatchedState, e: WatchedState, common: u8, writers:
     let lost = writers & e.valid & !s.valid;
     let activated = !may_activate & e.valid & !e.frozen & !e.active & s.valid & (s.frozen
         | s.active);
-    let x = e.chosen & ((common & !keep) | lost | activated);
-    lemma_and_lt(e.chosen, (common & !keep) | lost | activated);
+    let inited = !inits & e.protected & !e.initialized & s.initialized;
+    let x = e.chosen & ((common & !keep) | lost | activated | inited);
+    lemma_and_lt(e.chosen, (common & !keep) | lost | activated | inited);
     lemma_zero6(x);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 1);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 1);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 2);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 2);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 4);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 4);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 8);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 8);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 16);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 16);
     lemma_latch_bits(s.valid, s.active, s.frozen, s.conflicted, s.interior, e.chosen, e.valid,
-        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, 32);
+        e.active, e.frozen, e.conflicted, e.interior, common, writers, may_activate, inits,
+        e.protected, e.initialized, s.initialized, 32);
 }
 
 /// `watched_loop_usable` on the masks is `kusable` on the view.

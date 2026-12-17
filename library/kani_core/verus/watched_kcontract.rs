@@ -103,11 +103,11 @@ pub proof fn lemma_ksim_fill(x: WatchedSlot, y: WatchedSlot, pick: bool, anc: u8
 
 /// The latch check reads only what `ksim` keeps.
 pub proof fn lemma_klatch_ksim(x: WatchedSlot, y: WatchedSlot, e: WatchedSlot, common: bool,
-    writers: bool, may: bool)
+    writers: bool, may: bool, init_ok: bool)
     requires
         ksim(x, y),
     ensures
-        klatch_slot(y, e, common, writers, may) == klatch_slot(x, e, common, writers, may),
+        klatch_slot(y, e, common, writers, may, init_ok) == klatch_slot(x, e, common, writers, may, init_ok),
 {
 }
 

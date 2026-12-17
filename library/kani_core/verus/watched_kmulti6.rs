@@ -92,10 +92,10 @@ pub open spec fn crep6(chk: spec_fn(nat) -> u8, evs: Seq<TEv>, rho: spec_fn(nat)
 
 /// The head state at head `h` of loop execution `i` from the snapshot `de`, with `W` and `T`
 /// chosen from `trh` there.
-pub open spec fn chead_x6(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat) -> (u8, u8, u8),
+pub open spec fn chead_x6(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat) -> (u8, u8, u8, u8),
     i: nat, h: int, de: XDrv) -> XDrv {
     let r = rts(i);
-    chead_g6(de, trh[lx[i as int][h] as int], de.tags.len() as nat, r.0, r.1, r.2)
+    chead_g6(de, trh[lx[i as int][h] as int], de.tags.len() as nat, r.0, r.1, r.2, r.3)
 }
 
 /// The path of the check from `d` at `p` in context `c`, before loop execution `i`, with the
@@ -104,7 +104,7 @@ pub open spec fn chead_x6(trh: Seq<XDrv>, lx: Seq<Seq<nat>>, rts: spec_fn(nat) -
 /// only if every head state on it is one the head can produce and satisfies the `usable`
 /// clauses.
 pub open spec fn cfrom6(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
     i: nat, p: nat, d: XDrv) -> bool
     decreases lx.len() - i,
@@ -114,7 +114,8 @@ pub open spec fn cfrom6(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Se
         ||| crep6(chk, evs, rho, p, e, d)
         ||| c.id >= 0 && cfeas(chk, evs, rho, p, e, d) && !klatch_u(cst(chk, evs, rho, p, e, d).s,
             c.snap.s, c.snap.tags, us(c.id as nat), rts(c.id as nat).0, rts(c.id as nat).1, rts(
-            c.id as nat).2)
+            c.id as nat).2, rts(
+            c.id as nat).3)
     } else if !cin(lp, i as int, cw_of(c, d.s)) {
         cfrom6(evs, trh, lx, lp, rts, us, rho, chk, plan, c, (i + 1) as nat, p, d)
     } else {
@@ -179,7 +180,7 @@ pub open spec fn ck0_ok(d: XDrv) -> bool {
 /// proof takes; the instance `trk` (choices `ch`) runs on the path's virtual run up to `m`, with
 /// `tr0`'s `W`, `T` and `W` bits, and reports at `m`; the check's choices `chk` agree with it.
 pub open spec fn cset6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8) -> bool {
     let kk = (evs.len() - 1) as nat;
@@ -216,7 +217,7 @@ pub open spec fn cset6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int
 #[verifier::spinoff_prover]
 #[verifier::rlimit(60)]
 pub proof fn lemma_cset6m_at(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, q: nat)
     requires
@@ -271,7 +272,7 @@ pub proof fn lemma_cset6m_at(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq
 /// related to the instance there, its exposure slots to the tree, it keeps the head's
 /// consistency, and it knows what `kn` says.
 pub open spec fn cat6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, q: nat,
     d: XDrv, kn: spec_fn(nat) -> bool) -> bool {
@@ -693,7 +694,7 @@ pub proof fn lemma_cstep_tags(chk: spec_fn(nat) -> u8, d: XDrv, ev: TEv, rs: boo
 #[verifier::spinoff_prover]
 #[verifier::rlimit(120)]
 pub proof fn lemma_cev6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, q: nat,
     d: XDrv, kn: spec_fn(nat) -> bool)

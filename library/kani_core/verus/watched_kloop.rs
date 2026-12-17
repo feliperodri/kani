@@ -49,11 +49,11 @@ pub open spec fn kvalid(s: KState) -> u8 {
 }
 
 /// The snapshot slot is a head slot, and passes the head's check.
-pub proof fn lemma_khead_snapshot_slot(e: WatchedSlot, common: bool, writers: bool, may: bool)
+pub proof fn lemma_khead_snapshot_slot(e: WatchedSlot, common: bool, writers: bool, may: bool, init_ok: bool)
     requires
         kraw_ok(e),
     ensures
-        khead_slot(e, common, writers, may, e.valid, false, false, false, false) == e,
+        khead_slot(e, common, writers, may, init_ok, e.valid, false, false, false, false) == e,
         khead_ok(e, e),
 {
 }
@@ -62,11 +62,11 @@ pub proof fn lemma_khead_snapshot_slot(e: WatchedSlot, common: bool, writers: bo
 /// `v_valid` = the valid slots and nothing else returns it, and its check passes.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(60)]
-pub proof fn lemma_khead_snapshot(e: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_khead_snapshot(e: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kall_raw_ok(e),
     ensures
-        khead(e, common, writers, may, kvalid(e), 0u8, 0u8, 0u8, 0u8, false) == e,
+        khead(e, common, writers, may, inits, kvalid(e), 0u8, 0u8, 0u8, 0u8, false) == e,
         khead_result(e, e),
 {
     hide(khead_slot);
@@ -75,12 +75,12 @@ pub proof fn lemma_khead_snapshot(e: KState, common: u8, writers: u8, may: u8)
     lemma_m6_bit6(e.w.valid, e.t.valid, e.e1.valid, e.e2.valid, e.e3.valid, e.e4.valid);
     assert(0u8 & 1u8 == 0u8 && 0u8 & 2u8 == 0u8 && 0u8 & 4u8 == 0u8 && 0u8 & 8u8 == 0u8 && 0u8
         & 16u8 == 0u8 && 0u8 & 32u8 == 0u8) by (bit_vector);
-    lemma_khead_snapshot_slot(e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0);
-    lemma_khead_snapshot_slot(e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0);
-    lemma_khead_snapshot_slot(e.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0);
-    lemma_khead_snapshot_slot(e.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0);
-    lemma_khead_snapshot_slot(e.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0);
-    lemma_khead_snapshot_slot(e.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0);
+    lemma_khead_snapshot_slot(e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0);
+    lemma_khead_snapshot_slot(e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0);
+    lemma_khead_snapshot_slot(e.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, inits & 4 != 0);
+    lemma_khead_snapshot_slot(e.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, inits & 8 != 0);
+    lemma_khead_snapshot_slot(e.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, inits & 16 != 0);
+    lemma_khead_snapshot_slot(e.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, inits & 32 != 0);
 }
 
 /// How an iteration can change a slot filled at entry: valid only goes from true to false; a
@@ -123,20 +123,20 @@ pub proof fn lemma_kstep_mono(x: WatchedSlot, local: bool, foreign: bool, wr: bo
 /// head state whose check passes: `watched_loop_head`'s choices `v_*` = the slot's bits give
 /// that state.
 pub proof fn lemma_klatch_head(e: WatchedSlot, x: WatchedSlot, common: bool, writers: bool,
-    may: bool)
+    may: bool, init_ok: bool)
     requires
         e.chosen,
         kraw_ok(e),
         kraw_ok(x),
         kmono(e, x),
-        klatch_slot(x, e, common, writers, may),
+        klatch_slot(x, e, common, writers, may, init_ok),
     ensures
         ({
             let h = if x.valid {
-                khead_slot(e, common, writers, may, x.valid, x.active, x.frozen, x.conflicted,
+                khead_slot(e, common, writers, may, init_ok, x.valid, x.active, x.frozen, x.conflicted,
                     x.initialized)
             } else {
-                khead_slot(e, common, writers, may, false, false, false, false, x.initialized)
+                khead_slot(e, common, writers, may, init_ok, false, false, false, false, x.initialized)
             };
             &&& khead_ok(e, h)
             &&& slot_perm(h) == slot_perm(x)
@@ -238,16 +238,16 @@ pub proof fn lemma_kmono2_refl_trans(a: WatchedSlot, b: WatchedSlot, c: WatchedS
 /// The latch check accepts a slot that the code moved forward (`kmono2`) only if the slot has
 /// the node of a head slot whose check passes.
 pub proof fn lemma_klatch_head2(e: WatchedSlot, x: WatchedSlot, common: bool, writers: bool,
-    may: bool)
+    may: bool, init_ok: bool)
     requires
         e.chosen,
         kraw_ok(e),
         kraw_ok(x),
         kmono2(e, x),
-        klatch_slot(x, e, common, writers, may),
+        klatch_slot(x, e, common, writers, may, init_ok),
     ensures
         ({
-            let h = khead_slot(e, common, writers, may, x.valid, x.valid && x.active, x.valid
+            let h = khead_slot(e, common, writers, may, init_ok, x.valid, x.valid && x.active, x.valid
                 && x.frozen, x.valid && x.conflicted, x.initialized);
             &&& khead_ok(e, h)
             &&& slot_node(h) == slot_node(x)
@@ -281,21 +281,21 @@ pub open spec fn kv_init(x: KState) -> u8 {
 
 /// The head state that stands for `x`, the state where an iteration ends: `watched_loop_head`
 /// of the snapshot `e`, with the choices of `x`'s slots.
-pub open spec fn khv(e: KState, x: KState, common: u8, writers: u8, may: u8) -> KState {
-    khead(e, common, writers, may, kvalid(x), kv_active(x), kv_frozen(x), kv_conflicted(x),
+pub open spec fn khv(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8) -> KState {
+    khead(e, common, writers, may, inits, kvalid(x), kv_active(x), kv_frozen(x), kv_conflicted(x),
         kv_init(x), x.unknown_exposed)
 }
 
 /// One slot of theorem 21.
 pub proof fn lemma_khv_slot(e: WatchedSlot, x: WatchedSlot, common: bool, writers: bool,
-    may: bool)
+    may: bool, init_ok: bool)
     requires
         kraw_ok(e),
         e.chosen ==> kraw_ok(x) && kmono2(e, x),
-        e.chosen ==> klatch_slot(x, e, common, writers, may),
+        e.chosen ==> klatch_slot(x, e, common, writers, may, init_ok),
     ensures
         ({
-            let h = khead_slot(e, common, writers, may, x.valid, x.valid && x.active, x.valid
+            let h = khead_slot(e, common, writers, may, init_ok, x.valid, x.valid && x.active, x.valid
                 && x.frozen, x.valid && x.conflicted, x.initialized);
             &&& khead_ok(e, h)
             &&& e.chosen ==> kseq(x, h) && ksim(x, h)
@@ -303,7 +303,7 @@ pub proof fn lemma_khv_slot(e: WatchedSlot, x: WatchedSlot, common: bool, writer
         }),
 {
     if e.chosen {
-        lemma_klatch_head2(e, x, common, writers, may);
+        lemma_klatch_head2(e, x, common, writers, may, init_ok);
     }
 }
 
@@ -354,26 +354,26 @@ pub proof fn lemma_kv_bits(x: KState)
 /// `khv`'s slots and fields.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_khv_fields(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_khv_fields(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     ensures
         ({
-            let h = khv(e, x, common, writers, may);
-            &&& h.w == khead_slot(e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, kvalid(x)
+            let h = khv(e, x, common, writers, may, inits);
+            &&& h.w == khead_slot(e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0, kvalid(x)
                 & 1 != 0, kv_active(x) & 1 != 0, kv_frozen(x) & 1 != 0, kv_conflicted(x) & 1 != 0,
                 kv_init(x) & 1 != 0)
-            &&& h.t == khead_slot(e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, kvalid(x)
+            &&& h.t == khead_slot(e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0, kvalid(x)
                 & 2 != 0, kv_active(x) & 2 != 0, kv_frozen(x) & 2 != 0, kv_conflicted(x) & 2 != 0,
                 kv_init(x) & 2 != 0)
-            &&& h.e1 == khead_slot(e.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, kvalid(x)
+            &&& h.e1 == khead_slot(e.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, inits & 4 != 0, kvalid(x)
                 & 4 != 0, kv_active(x) & 4 != 0, kv_frozen(x) & 4 != 0, kv_conflicted(x) & 4 != 0,
                 kv_init(x) & 4 != 0)
-            &&& h.e2 == khead_slot(e.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, kvalid(x)
+            &&& h.e2 == khead_slot(e.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, inits & 8 != 0, kvalid(x)
                 & 8 != 0, kv_active(x) & 8 != 0, kv_frozen(x) & 8 != 0, kv_conflicted(x) & 8 != 0,
                 kv_init(x) & 8 != 0)
-            &&& h.e3 == khead_slot(e.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0,
+            &&& h.e3 == khead_slot(e.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, inits & 16 != 0,
                 kvalid(x) & 16 != 0, kv_active(x) & 16 != 0, kv_frozen(x) & 16 != 0,
                 kv_conflicted(x) & 16 != 0, kv_init(x) & 16 != 0)
-            &&& h.e4 == khead_slot(e.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0,
+            &&& h.e4 == khead_slot(e.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, inits & 32 != 0,
                 kvalid(x) & 32 != 0, kv_active(x) & 32 != 0, kv_frozen(x) & 32 != 0,
                 kv_conflicted(x) & 32 != 0, kv_init(x) & 32 != 0)
             &&& h.lost == e.lost
@@ -388,17 +388,18 @@ pub proof fn lemma_khv_fields(e: KState, x: KState, common: u8, writers: u8, may
 /// Theorem 21 for slot `w`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_w(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_w(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.w),
         e.w.chosen ==> kraw_ok(x.w) && kmono2(e.w, x.w),
         e.w.chosen ==> klatch_slot(x.w, e.w, common & 1 != 0, writers & 1 != 0, may & 1
+            != 0, inits & 1
             != 0),
     ensures
-        khead_ok(e.w, khv(e, x, common, writers, may).w),
-        e.w.chosen ==> kseq(x.w, khv(e, x, common, writers, may).w),
-        e.w.chosen ==> ksim(x.w, khv(e, x, common, writers, may).w),
-        !e.w.chosen ==> khv(e, x, common, writers, may).w == e.w,
+        khead_ok(e.w, khv(e, x, common, writers, may, inits).w),
+        e.w.chosen ==> kseq(x.w, khv(e, x, common, writers, may, inits).w),
+        e.w.chosen ==> ksim(x.w, khv(e, x, common, writers, may, inits).w),
+        !e.w.chosen ==> khv(e, x, common, writers, may, inits).w == e.w,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -413,25 +414,26 @@ pub proof fn lemma_cover_w(e: KState, x: KState, common: u8, writers: u8, may: u
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.w, x.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0);
+    lemma_khv_slot(e.w, x.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0);
 }
 
 /// Theorem 21 for slot `t`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_t(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_t(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.t),
         e.t.chosen ==> kraw_ok(x.t) && kmono2(e.t, x.t),
         e.t.chosen ==> klatch_slot(x.t, e.t, common & 2 != 0, writers & 2 != 0, may & 2
+            != 0, inits & 2
             != 0),
     ensures
-        khead_ok(e.t, khv(e, x, common, writers, may).t),
-        e.t.chosen ==> kseq(x.t, khv(e, x, common, writers, may).t),
-        e.t.chosen ==> ksim(x.t, khv(e, x, common, writers, may).t),
-        !e.t.chosen ==> khv(e, x, common, writers, may).t == e.t,
+        khead_ok(e.t, khv(e, x, common, writers, may, inits).t),
+        e.t.chosen ==> kseq(x.t, khv(e, x, common, writers, may, inits).t),
+        e.t.chosen ==> ksim(x.t, khv(e, x, common, writers, may, inits).t),
+        !e.t.chosen ==> khv(e, x, common, writers, may, inits).t == e.t,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -446,25 +448,26 @@ pub proof fn lemma_cover_t(e: KState, x: KState, common: u8, writers: u8, may: u
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.t, x.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0);
+    lemma_khv_slot(e.t, x.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0);
 }
 
 /// Theorem 21 for slot `e1`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_e1(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_e1(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.e1),
         e.e1.chosen ==> kraw_ok(x.e1) && kmono2(e.e1, x.e1),
         e.e1.chosen ==> klatch_slot(x.e1, e.e1, common & 4 != 0, writers & 4 != 0, may & 4
+            != 0, inits & 4
             != 0),
     ensures
-        khead_ok(e.e1, khv(e, x, common, writers, may).e1),
-        e.e1.chosen ==> kseq(x.e1, khv(e, x, common, writers, may).e1),
-        e.e1.chosen ==> ksim(x.e1, khv(e, x, common, writers, may).e1),
-        !e.e1.chosen ==> khv(e, x, common, writers, may).e1 == e.e1,
+        khead_ok(e.e1, khv(e, x, common, writers, may, inits).e1),
+        e.e1.chosen ==> kseq(x.e1, khv(e, x, common, writers, may, inits).e1),
+        e.e1.chosen ==> ksim(x.e1, khv(e, x, common, writers, may, inits).e1),
+        !e.e1.chosen ==> khv(e, x, common, writers, may, inits).e1 == e.e1,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -479,25 +482,26 @@ pub proof fn lemma_cover_e1(e: KState, x: KState, common: u8, writers: u8, may: 
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.e1, x.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0);
+    lemma_khv_slot(e.e1, x.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, inits & 4 != 0);
 }
 
 /// Theorem 21 for slot `e2`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_e2(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_e2(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.e2),
         e.e2.chosen ==> kraw_ok(x.e2) && kmono2(e.e2, x.e2),
         e.e2.chosen ==> klatch_slot(x.e2, e.e2, common & 8 != 0, writers & 8 != 0, may & 8
+            != 0, inits & 8
             != 0),
     ensures
-        khead_ok(e.e2, khv(e, x, common, writers, may).e2),
-        e.e2.chosen ==> kseq(x.e2, khv(e, x, common, writers, may).e2),
-        e.e2.chosen ==> ksim(x.e2, khv(e, x, common, writers, may).e2),
-        !e.e2.chosen ==> khv(e, x, common, writers, may).e2 == e.e2,
+        khead_ok(e.e2, khv(e, x, common, writers, may, inits).e2),
+        e.e2.chosen ==> kseq(x.e2, khv(e, x, common, writers, may, inits).e2),
+        e.e2.chosen ==> ksim(x.e2, khv(e, x, common, writers, may, inits).e2),
+        !e.e2.chosen ==> khv(e, x, common, writers, may, inits).e2 == e.e2,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -512,25 +516,26 @@ pub proof fn lemma_cover_e2(e: KState, x: KState, common: u8, writers: u8, may: 
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.e2, x.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0);
+    lemma_khv_slot(e.e2, x.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, inits & 8 != 0);
 }
 
 /// Theorem 21 for slot `e3`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_e3(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_e3(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.e3),
         e.e3.chosen ==> kraw_ok(x.e3) && kmono2(e.e3, x.e3),
         e.e3.chosen ==> klatch_slot(x.e3, e.e3, common & 16 != 0, writers & 16 != 0, may & 16
+            != 0, inits & 16
             != 0),
     ensures
-        khead_ok(e.e3, khv(e, x, common, writers, may).e3),
-        e.e3.chosen ==> kseq(x.e3, khv(e, x, common, writers, may).e3),
-        e.e3.chosen ==> ksim(x.e3, khv(e, x, common, writers, may).e3),
-        !e.e3.chosen ==> khv(e, x, common, writers, may).e3 == e.e3,
+        khead_ok(e.e3, khv(e, x, common, writers, may, inits).e3),
+        e.e3.chosen ==> kseq(x.e3, khv(e, x, common, writers, may, inits).e3),
+        e.e3.chosen ==> ksim(x.e3, khv(e, x, common, writers, may, inits).e3),
+        !e.e3.chosen ==> khv(e, x, common, writers, may, inits).e3 == e.e3,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -545,25 +550,26 @@ pub proof fn lemma_cover_e3(e: KState, x: KState, common: u8, writers: u8, may: 
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.e3, x.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0);
+    lemma_khv_slot(e.e3, x.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, inits & 16 != 0);
 }
 
 /// Theorem 21 for slot `e4`.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn lemma_cover_e4(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn lemma_cover_e4(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kraw_ok(e.e4),
         e.e4.chosen ==> kraw_ok(x.e4) && kmono2(e.e4, x.e4),
         e.e4.chosen ==> klatch_slot(x.e4, e.e4, common & 32 != 0, writers & 32 != 0, may & 32
+            != 0, inits & 32
             != 0),
     ensures
-        khead_ok(e.e4, khv(e, x, common, writers, may).e4),
-        e.e4.chosen ==> kseq(x.e4, khv(e, x, common, writers, may).e4),
-        e.e4.chosen ==> ksim(x.e4, khv(e, x, common, writers, may).e4),
-        !e.e4.chosen ==> khv(e, x, common, writers, may).e4 == e.e4,
+        khead_ok(e.e4, khv(e, x, common, writers, may, inits).e4),
+        e.e4.chosen ==> kseq(x.e4, khv(e, x, common, writers, may, inits).e4),
+        e.e4.chosen ==> ksim(x.e4, khv(e, x, common, writers, may, inits).e4),
+        !e.e4.chosen ==> khv(e, x, common, writers, may, inits).e4 == e.e4,
 {
     hide(khead_slot);
     hide(khead_ok);
@@ -578,9 +584,9 @@ pub proof fn lemma_cover_e4(e: KState, x: KState, common: u8, writers: u8, may: 
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
-    lemma_khv_slot(e.e4, x.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0);
+    lemma_khv_slot(e.e4, x.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, inits & 32 != 0);
 }
 
 /// Theorem 21 (the loop induction, code level). Take the snapshot `e` of a loop's entry and a
@@ -594,7 +600,7 @@ pub proof fn lemma_cover_e4(e: KState, x: KState, common: u8, writers: u8, may: 
 /// earlier iteration filled and the bookkeeping the head forgets.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub proof fn theorem_khead_cover(e: KState, x: KState, common: u8, writers: u8, may: u8)
+pub proof fn theorem_khead_cover(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8)
     requires
         kall_raw_ok(e),
         e.w.chosen ==> kraw_ok(x.w) && kmono2(e.w, x.w),
@@ -605,10 +611,10 @@ pub proof fn theorem_khead_cover(e: KState, x: KState, common: u8, writers: u8, 
         e.e4.chosen ==> kraw_ok(x.e4) && kmono2(e.e4, x.e4),
         e.lost ==> x.lost,
         e.unknown_exposed ==> x.unknown_exposed,
-        klatch(x, e, common, writers, may),
+        klatch(x, e, common, writers, may, inits),
     ensures
         ({
-            let h = khv(e, x, common, writers, may);
+            let h = khv(e, x, common, writers, may, inits);
             &&& khead_result(e, h)
             &&& e.w.chosen ==> kseq(x.w, h.w) && ksim(x.w, h.w)
             &&& e.t.chosen ==> kseq(x.t, h.t) && ksim(x.t, h.t)
@@ -635,13 +641,13 @@ pub proof fn theorem_khead_cover(e: KState, x: KState, common: u8, writers: u8, 
     hide(kseq);
     hide(ksim);
     hide(khv);
-    lemma_khv_fields(e, x, common, writers, may);
-    lemma_cover_w(e, x, common, writers, may);
-    lemma_cover_t(e, x, common, writers, may);
-    lemma_cover_e1(e, x, common, writers, may);
-    lemma_cover_e2(e, x, common, writers, may);
-    lemma_cover_e3(e, x, common, writers, may);
-    lemma_cover_e4(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
+    lemma_cover_w(e, x, common, writers, may, inits);
+    lemma_cover_t(e, x, common, writers, may, inits);
+    lemma_cover_e1(e, x, common, writers, may, inits);
+    lemma_cover_e2(e, x, common, writers, may, inits);
+    lemma_cover_e3(e, x, common, writers, may, inits);
+    lemma_cover_e4(e, x, common, writers, may, inits);
 }
 
 } // verus!

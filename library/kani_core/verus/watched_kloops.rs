@@ -67,7 +67,7 @@ pub proof fn lemma_khc_raw(y: WatchedSlot)
 /// (`ksim`), which moved to `x`; if the latch check of `x` against `e2` passes, the head slot
 /// from `e2` with `x`'s choices passes the head's check and stands for `x`.
 pub proof fn lemma_khead_slot_rel(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlot, common: bool,
-    writers: bool, may: bool)
+    writers: bool, may: bool, init_ok: bool)
     requires
         e2.chosen,
         ksim(a, e2),
@@ -75,17 +75,17 @@ pub proof fn lemma_khead_slot_rel(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlo
         kraw_ok(a),
         kraw_ok(x),
         kmono2(a, x),
-        klatch_slot(x, e2, common, writers, may),
+        klatch_slot(x, e2, common, writers, may, init_ok),
     ensures
         ({
-            let h = khead_slot(e2, common, writers, may, x.valid, x.valid && x.active, x.valid
+            let h = khead_slot(e2, common, writers, may, init_ok, x.valid, x.valid && x.active, x.valid
                 && x.frozen, x.valid && x.conflicted, x.initialized);
             &&& khead_ok(e2, h)
             &&& ksim(x, h)
             &&& khc(h)
         }),
 {
-    let h = khead_slot(e2, common, writers, may, x.valid, x.valid && x.active, x.valid
+    let h = khead_slot(e2, common, writers, may, init_ok, x.valid, x.valid && x.active, x.valid
         && x.frozen, x.valid && x.conflicted, x.initialized);
     assert(a.chosen);
     if x.valid {
@@ -108,14 +108,14 @@ pub proof fn lemma_khead_slot_rel(a: WatchedSlot, e2: WatchedSlot, x: WatchedSlo
 }
 
 /// Slot `j` of the head state `khv(e, x)`.
-pub proof fn lemma_khv_j(e: KState, x: KState, common: u8, writers: u8, may: u8, j: int)
+pub proof fn lemma_khv_j(e: KState, x: KState, common: u8, writers: u8, may: u8, inits: u8, j: int)
     requires
         0 <= j < 6,
     ensures
         ({
             let xj = kslot(x, j);
-            kslot(khv(e, x, common, writers, may), j) == khead_slot(kslot(e, j), common & kbit(j)
-                != 0, writers & kbit(j) != 0, may & kbit(j) != 0, xj.valid, xj.valid && xj.active,
+            kslot(khv(e, x, common, writers, may, inits), j) == khead_slot(kslot(e, j), common & kbit(j)
+                != 0, writers & kbit(j) != 0, may & kbit(j) != 0, inits & kbit(j) != 0, xj.valid, xj.valid && xj.active,
                 xj.valid && xj.frozen, xj.valid && xj.conflicted, xj.initialized)
         }),
 {
@@ -127,17 +127,18 @@ pub proof fn lemma_khv_j(e: KState, x: KState, common: u8, writers: u8, may: u8,
     hide(kv_frozen);
     hide(kv_conflicted);
     hide(kv_init);
-    lemma_khv_fields(e, x, common, writers, may);
+    lemma_khv_fields(e, x, common, writers, may, inits);
     lemma_kv_bits(x);
 }
 
 /// Slot `j` of the latch check.
-pub proof fn lemma_klatch_j(s: KState, e: KState, common: u8, writers: u8, may: u8, j: int)
+pub proof fn lemma_klatch_j(s: KState, e: KState, common: u8, writers: u8, may: u8, inits: u8, j: int)
     requires
         0 <= j < 6,
-        klatch(s, e, common, writers, may),
+        klatch(s, e, common, writers, may, inits),
     ensures
         klatch_slot(kslot(s, j), kslot(e, j), common & kbit(j) != 0, writers & kbit(j) != 0, may
+            & kbit(j) != 0, inits
             & kbit(j) != 0),
 {
     hide(klatch_slot);
@@ -169,14 +170,14 @@ pub open spec fn khrel_j(e: KState, e2: KState, x: KState, j: int) -> bool {
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
 pub proof fn lemma_cover_rel_j(e: KState, e2: KState, x: KState, common: u8, writers: u8,
-    may: u8, j: int)
+    may: u8, inits: u8, j: int)
     requires
         0 <= j < 6,
         khrel_j(e, e2, x, j),
-        klatch(x, e2, common, writers, may),
+        klatch(x, e2, common, writers, may, inits),
     ensures
         ({
-            let h = khv(e2, x, common, writers, may);
+            let h = khv(e2, x, common, writers, may, inits);
             &&& khead_ok(kslot(e2, j), kslot(h, j))
             &&& kslot(e2, j).chosen ==> ksim(kslot(x, j), kslot(h, j)) && khc(kslot(h, j))
             &&& !kslot(e2, j).chosen ==> kslot(h, j) == kslot(e2, j)
@@ -193,12 +194,13 @@ pub proof fn lemma_cover_rel_j(e: KState, e2: KState, x: KState, common: u8, wri
     let c = common & kbit(j) != 0;
     let w = writers & kbit(j) != 0;
     let m = may & kbit(j) != 0;
-    lemma_khv_j(e2, x, common, writers, may, j);
-    lemma_klatch_j(x, e2, common, writers, may, j);
+    let ib = inits & kbit(j) != 0;
+    lemma_khv_j(e2, x, common, writers, may, inits, j);
+    lemma_klatch_j(x, e2, common, writers, may, inits, j);
     let e2j = kslot(e2, j);
     let xj = kslot(x, j);
     if e2j.chosen {
-        lemma_khead_slot_rel(kslot(e, j), e2j, xj, c, w, m);
+        lemma_khead_slot_rel(kslot(e, j), e2j, xj, c, w, m, ib);
     } else {
         reveal(khead_slot);
         reveal(khead_ok);
@@ -213,14 +215,14 @@ pub proof fn lemma_cover_rel_j(e: KState, e2: KState, x: KState, common: u8, wri
 /// that `e2` fills stand for `x`'s (and keep the head's consistency), its other slots are `e2`'s,
 /// and its `lost` is `x`'s.
 pub proof fn theorem_khead_cover_rel(e: KState, e2: KState, x: KState, common: u8, writers: u8,
-    may: u8)
+    may: u8, inits: u8)
     requires
         forall|j: int| 0 <= j < 6 ==> #[trigger] khrel_j(e, e2, x, j),
         e2.lost ==> x.lost,
-        klatch(x, e2, common, writers, may),
+        klatch(x, e2, common, writers, may, inits),
     ensures
         ({
-            let h = khv(e2, x, common, writers, may);
+            let h = khv(e2, x, common, writers, may, inits);
             &&& khead_result(e2, h)
             &&& forall|j: int|
                 0 <= j < 6 && #[trigger] kslot(e2, j).chosen ==> ksim(kslot(x, j), kslot(h, j))
@@ -240,15 +242,15 @@ pub proof fn theorem_khead_cover_rel(e: KState, e2: KState, x: KState, common: u
     hide(ksim);
     hide(khv);
     hide(khrel_j);
-    let h = khv(e2, x, common, writers, may);
+    let h = khv(e2, x, common, writers, may, inits);
     assert forall|j: int| 0 <= j < 6 implies khead_ok(#[trigger] kslot(e2, j), kslot(h, j)) && (
     kslot(e2, j).chosen ==> ksim(kslot(x, j), kslot(h, j)) && khc(kslot(h, j))) && (!kslot(e2,
         j).chosen ==> kslot(h, j) == kslot(e2, j)) by {
         assert(khrel_j(e, e2, x, j));
-        lemma_cover_rel_j(e, e2, x, common, writers, may, j);
+        lemma_cover_rel_j(e, e2, x, common, writers, may, inits, j);
     }
     lemma_khead_result_of(e2, h);
-    lemma_khv_fields(e2, x, common, writers, may);
+    lemma_khv_fields(e2, x, common, writers, may, inits);
 }
 
 // =============================================================================================
@@ -1015,9 +1017,9 @@ pub proof fn lemma_canc_run(evs: Seq<TEv>, b: int, l: int)
 /// The contract run's start at the head `dh` (the unrolled run's state there) of a loop whose
 /// snapshot `de` is a state of the check: the head state from `de.s` with `dh.s`'s choices; the
 /// check's codes for the tags older than the loop (`nb` tags at its entry), the others unknown.
-pub open spec fn chead_g(de: XDrv, dh: XDrv, nb: nat, common: u8, writers: u8, may: u8) -> XDrv {
+pub open spec fn chead_g(de: XDrv, dh: XDrv, nb: nat, common: u8, writers: u8, may: u8, inits: u8) -> XDrv {
     XDrv {
-        s: khv(de.s, dh.s, common, writers, may),
+        s: khv(de.s, dh.s, common, writers, may, inits),
         tags: Seq::new(
             dh.tags.len(),
             |q: int|
@@ -1106,7 +1108,7 @@ pub proof fn lemma_kraw_ok_j(s: KState, j: int)
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_chead_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
-    b: nat, l: nat, de: XDrv, common: u8, writers: u8, may: u8)
+    b: nat, l: nat, de: XDrv, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xtrace(ch, evs, tr, codes),
         no_int(evs),
@@ -1119,12 +1121,12 @@ pub proof fn lemma_chead_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
         cl4(evs, b, l),
         crel(tree_run(evs.take(b as int))->Ok_0, tr[b as int], de),
         ckhc(de),
-        klatch(tr[l as int].s, de.s, common, writers, may),
+        klatch(tr[l as int].s, de.s, common, writers, may, inits),
         cnorevive(tr, de, b, l),
     ensures
         ({
             let dk = chead_g(de, tr[l as int], tr[b as int].tags.len() as nat, common, writers,
-                may);
+                may, inits);
             &&& khead_result(de.s, dk.s)
             &&& crel(tree_run(evs.take(l as int))->Ok_0, tr[l as int], dk)
             &&& ckhc(dk)
@@ -1142,7 +1144,7 @@ pub proof fn lemma_chead_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
     hide(khrel_j);
     let nb = tr[b as int].tags.len() as nat;
     let dc = tr[l as int];
-    let dk = chead_g(de, dc, nb, common, writers, may);
+    let dk = chead_g(de, dc, nb, common, writers, may, inits);
     let e = tr[b as int].s;
     let x = dc.s;
     let hs = dk.s;
@@ -1175,8 +1177,8 @@ pub proof fn lemma_chead_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
             lemma_kraw_ok_j(x, j);
         }
     }
-    theorem_khead_cover_rel(e, de.s, x, common, writers, may);
-    lemma_khv_flags(de.s, x, common, writers, may);
+    theorem_khead_cover_rel(e, de.s, x, common, writers, may, inits);
+    lemma_khv_flags(de.s, x, common, writers, may, inits);
     // The tags.
     assert(dk.tags.len() == dc.tags.len());
     assert forall|q: int| 0 <= q < dk.tags.len() implies #[trigger] dk.tags[q] == dc.tags[q]
@@ -1248,7 +1250,7 @@ pub proof fn lemma_chead_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
         assert forall|j: int| 0 <= j < 6 implies kraw2(#[trigger] kslot(hs, j)) by {
             reveal(khc);
             if kslot(de.s, j).chosen {
-                lemma_khv_j(de.s, x, common, writers, may, j);
+                lemma_khv_j(de.s, x, common, writers, may, inits, j);
                 assert(kslot(hs, j).chosen);
             } else {
                 assert(kslot(hs, j) == kslot(de.s, j));

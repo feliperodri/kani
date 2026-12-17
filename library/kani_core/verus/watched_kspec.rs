@@ -837,15 +837,15 @@ pub open spec fn kcovers(s: KState, obj: usize, offset: usize, size: usize) -> b
 /// `watched_slot_loop_head` for one slot `x` of the snapshot, with the slot's bits of the
 /// roots and of the nondeterministic choices.
 pub open spec fn khead_slot(x: WatchedSlot, common: bool, writers: bool, may_activate: bool,
-    v_valid: bool, v_active: bool, v_frozen: bool, v_conflicted: bool, v_initialized: bool)
-    -> WatchedSlot {
+    init_ok: bool, v_valid: bool, v_active: bool, v_frozen: bool, v_conflicted: bool,
+    v_initialized: bool) -> WatchedSlot {
     let keep = x.chosen;
     WatchedSlot {
         valid: keep && x.valid && (v_valid || writers || common),
         active: keep && (x.active || (v_active && may_activate)),
         frozen: keep && (x.frozen || (v_frozen && !common)),
         conflicted: keep && (x.conflicted || (v_conflicted && x.protected && !common)),
-        initialized: keep && (x.initialized || v_initialized),
+        initialized: keep && (x.initialized || (v_initialized && (init_ok || !x.protected))),
         ..x
     }
 }
@@ -860,26 +860,26 @@ pub open spec fn khead_ok(e: WatchedSlot, x: WatchedSlot) -> bool {
 }
 
 /// `watched_loop_head`: the result and the state.
-pub open spec fn khead(e: KState, common: u8, writers: u8, may_activate: u8, v_valid: u8,
-    v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8, v_unknown_exposed: bool)
-    -> KState {
+pub open spec fn khead(e: KState, common: u8, writers: u8, may_activate: u8, inits: u8,
+    v_valid: u8, v_active: u8, v_frozen: u8, v_conflicted: u8, v_initialized: u8,
+    v_unknown_exposed: bool) -> KState {
     KState {
-        w: khead_slot(e.w, common & 1 != 0, writers & 1 != 0, may_activate & 1 != 0, v_valid & 1
+        w: khead_slot(e.w, common & 1 != 0, writers & 1 != 0, may_activate & 1 != 0, inits & 1 != 0, v_valid & 1
             != 0, v_active & 1 != 0, v_frozen & 1 != 0, v_conflicted & 1 != 0, v_initialized & 1
             != 0),
-        t: khead_slot(e.t, common & 2 != 0, writers & 2 != 0, may_activate & 2 != 0, v_valid & 2
+        t: khead_slot(e.t, common & 2 != 0, writers & 2 != 0, may_activate & 2 != 0, inits & 2 != 0, v_valid & 2
             != 0, v_active & 2 != 0, v_frozen & 2 != 0, v_conflicted & 2 != 0, v_initialized & 2
             != 0),
-        e1: khead_slot(e.e1, common & 4 != 0, writers & 4 != 0, may_activate & 4 != 0, v_valid & 4
+        e1: khead_slot(e.e1, common & 4 != 0, writers & 4 != 0, may_activate & 4 != 0, inits & 4 != 0, v_valid & 4
             != 0, v_active & 4 != 0, v_frozen & 4 != 0, v_conflicted & 4 != 0, v_initialized & 4
             != 0),
-        e2: khead_slot(e.e2, common & 8 != 0, writers & 8 != 0, may_activate & 8 != 0, v_valid & 8
+        e2: khead_slot(e.e2, common & 8 != 0, writers & 8 != 0, may_activate & 8 != 0, inits & 8 != 0, v_valid & 8
             != 0, v_active & 8 != 0, v_frozen & 8 != 0, v_conflicted & 8 != 0, v_initialized & 8
             != 0),
-        e3: khead_slot(e.e3, common & 16 != 0, writers & 16 != 0, may_activate & 16 != 0, v_valid
+        e3: khead_slot(e.e3, common & 16 != 0, writers & 16 != 0, may_activate & 16 != 0, inits & 16 != 0, v_valid
             & 16 != 0, v_active & 16 != 0, v_frozen & 16 != 0, v_conflicted & 16 != 0,
             v_initialized & 16 != 0),
-        e4: khead_slot(e.e4, common & 32 != 0, writers & 32 != 0, may_activate & 32 != 0, v_valid
+        e4: khead_slot(e.e4, common & 32 != 0, writers & 32 != 0, may_activate & 32 != 0, inits & 32 != 0, v_valid
             & 32 != 0, v_active & 32 != 0, v_frozen & 32 != 0, v_conflicted & 32 != 0,
             v_initialized & 32 != 0),
         unknown_exposed: e.unknown_exposed || v_unknown_exposed,
@@ -895,7 +895,7 @@ pub open spec fn khead_result(e: KState, h: KState) -> bool {
 /// `watched_slot_loop_latch`: whether the slot `x` at the latch kept what the head assumed of
 /// the snapshot's slot `e`.
 pub open spec fn klatch_slot(x: WatchedSlot, e: WatchedSlot, common: bool, writers: bool,
-    may_activate: bool) -> bool {
+    may_activate: bool, init_ok: bool) -> bool {
     let x_active = x.valid && !x.frozen && x.active;
     let x_same_reserved = x.valid && !x.frozen && !x.active && x.conflicted == e.conflicted
         && x.interior == e.interior;
@@ -905,19 +905,27 @@ pub open spec fn klatch_slot(x: WatchedSlot, e: WatchedSlot, common: bool, write
     let lost = writers && e.valid && !x.valid;
     let activated = !may_activate && e.valid && !e.frozen && !e.active && x.valid && (x.frozen
         || x.active);
-    e.chosen ==> !((common && !keep) || lost || activated)
+    let inited = !init_ok && e.protected && !e.initialized && x.initialized;
+    e.chosen ==> !((common && !keep) || lost || activated || inited)
 }
 
 /// `watched_loop_latch`. An iteration that loses a protected reference no slot can watch fails
 /// the latch (`lost`).
-pub open spec fn klatch(s: KState, e: KState, common: u8, writers: u8, may_activate: u8) -> bool {
+pub open spec fn klatch(s: KState, e: KState, common: u8, writers: u8, may_activate: u8,
+    inits: u8) -> bool {
     &&& e.lost || !s.lost
-    &&& klatch_slot(s.w, e.w, common & 1 != 0, writers & 1 != 0, may_activate & 1 != 0)
-    &&& klatch_slot(s.t, e.t, common & 2 != 0, writers & 2 != 0, may_activate & 2 != 0)
-    &&& klatch_slot(s.e1, e.e1, common & 4 != 0, writers & 4 != 0, may_activate & 4 != 0)
-    &&& klatch_slot(s.e2, e.e2, common & 8 != 0, writers & 8 != 0, may_activate & 8 != 0)
-    &&& klatch_slot(s.e3, e.e3, common & 16 != 0, writers & 16 != 0, may_activate & 16 != 0)
-    &&& klatch_slot(s.e4, e.e4, common & 32 != 0, writers & 32 != 0, may_activate & 32 != 0)
+    &&& klatch_slot(s.w, e.w, common & 1 != 0, writers & 1 != 0, may_activate & 1 != 0,
+        inits & 1 != 0)
+    &&& klatch_slot(s.t, e.t, common & 2 != 0, writers & 2 != 0, may_activate & 2 != 0,
+        inits & 2 != 0)
+    &&& klatch_slot(s.e1, e.e1, common & 4 != 0, writers & 4 != 0, may_activate & 4 != 0,
+        inits & 4 != 0)
+    &&& klatch_slot(s.e2, e.e2, common & 8 != 0, writers & 8 != 0, may_activate & 8 != 0,
+        inits & 8 != 0)
+    &&& klatch_slot(s.e3, e.e3, common & 16 != 0, writers & 16 != 0, may_activate & 16 != 0,
+        inits & 16 != 0)
+    &&& klatch_slot(s.e4, e.e4, common & 32 != 0, writers & 32 != 0, may_activate & 32 != 0,
+        inits & 32 != 0)
 }
 
 /// `watched_loop_root_below`.

@@ -75,7 +75,7 @@ pub open spec fn crepm(ph: bool, chk: spec_fn(nat) -> u8, evs: Seq<TEv>, rho: sp
 /// The step pass's head at head `h` of loop execution `i`, from the snapshot `de`: from the
 /// instance's choices there (`chead_i`), or, once the check has set `lost`, the snapshot itself.
 pub open spec fn chead_p(tr: Seq<XDrv>, lx: Seq<Seq<nat>>, i: nat, h: int, de: XDrv,
-    r: (u8, u8, u8)) -> XDrv {
+    r: (u8, u8, u8, u8)) -> XDrv {
     let hh = chead_i(de, tr[lx[i as int][h] as int], de.tags.len() as nat, r);
     if de.s.lost {
         XDrv { s: kue(de).s, ..hh }
@@ -89,7 +89,7 @@ pub open spec fn chead_p(tr: Seq<XDrv>, lx: Seq<Seq<nat>>, i: nat, h: int, de: X
 /// reports (some verdict is not `OK`, or a latch check fails). Without: it reaches its context's
 /// end with every verdict `OK` and passes the latch check there.
 pub open spec fn cfrom_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
     i: nat, p: nat, d: XDrv, rep: bool, ph: bool) -> bool
     decreases lx.len() - i, 1nat,
@@ -98,7 +98,7 @@ pub open spec fn cfrom_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Se
     if i >= lx.len() {
         let r = rts(c.id as nat, c.snap);
         let ok = c.id < 0 || klatch_u(cstm(ph, chk, evs, rho, p, e, d).s, c.snap.s, c.snap.tags,
-            us(c.id as nat), r.0, r.1, r.2);
+            us(c.id as nat), r.0, r.1, r.2, r.3);
         if rep {
             crepm(ph, chk, evs, rho, p, e, d) || !ok
         } else {
@@ -124,7 +124,7 @@ pub open spec fn cfrom_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Se
 /// `h >= 1` (from the snapshot with `unknown_exposed` chosen), and the path from the head.
 /// Without `rep`, the path leaves the execution at its last head.
 pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
     i: nat, de: XDrv, rep: bool) -> bool
     decreases lx.len() - i, 0nat,
@@ -167,7 +167,7 @@ pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq
 
 /// Plans that agree on the executions a path can visit give the same path.
 pub proof fn lemma_cfrom_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
     rep: bool, ph: bool)
@@ -195,7 +195,7 @@ pub proof fn lemma_cfrom_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 
 /// `lemma_cfrom_i_plan` at the entry of a loop execution of the path's context.
 pub proof fn lemma_cent_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, de: XDrv, rep: bool)
     requires
@@ -787,7 +787,7 @@ pub proof fn lemma_clost_rep(chk: spec_fn(nat) -> u8, evs: Seq<TEv>, rho: spec_f
 /// A run from a state that has set `lost` to a latch, against a snapshot that has not, reports
 /// or fails the latch check.
 pub proof fn lemma_clost_latch(chk: spec_fn(nat) -> u8, evs: Seq<TEv>, rho: spec_fn(nat) -> bool,
-    tr: Seq<XDrv>, p: nat, e: nat, d: XDrv, snap: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8))
+    tr: Seq<XDrv>, p: nat, e: nat, d: XDrv, snap: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8))
     requires
         d.s.lost,
         ckhc(d),
@@ -795,7 +795,7 @@ pub proof fn lemma_clost_latch(chk: spec_fn(nat) -> u8, evs: Seq<TEv>, rho: spec
         !snap.s.lost,
     ensures
         crep_i(chk, evs, rho, p, e, d) || !klatch_u(cst_i(chk, evs, rho, p, e, d).s, snap.s,
-            snap.tags, usi, r.0, r.1, r.2),
+            snap.tags, usi, r.0, r.1, r.2, r.3),
 {
     hide(cnext_i);
     hide(ckhc);
@@ -876,7 +876,7 @@ pub proof fn lemma_kue_ckhc(d: XDrv)
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     c: CCtx6, i: nat, p: nat, d: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
@@ -935,7 +935,7 @@ pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_clost_loop(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     c: CCtx6, i: nat, p: nat, d: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
@@ -1010,7 +1010,7 @@ pub proof fn lemma_clost_loop(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(300)]
 pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     c: CCtx6, i: nat, de: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires

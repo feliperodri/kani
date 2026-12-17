@@ -412,13 +412,13 @@ pub proof fn lemma_clatch_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
     us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat, rho: spec_fn(nat) -> bool,
     chk: spec_fn(nat) -> u8, p: nat, e: nat, d: XDrv, snap: XDrv, usi: Seq<(nat, bool)>,
-    r: (u8, u8, u8))
+    r: (u8, u8, u8, u8))
     requires
         cset_i(ch, evs, tr, codes, m, d0, lx, lp, us),
         cagree_i(ch, chk, evs, tr, b0, m),
         b0 <= p <= e <= m,
         crl(tree_run(evs.take(p as int))->Ok_0, tr[p as int], d),
-        !klatch_u(tr[e as int].s, snap.s, snap.tags, usi, r.0, r.1, r.2),
+        !klatch_u(tr[e as int].s, snap.s, snap.tags, usi, r.0, r.1, r.2, r.3),
         !snap.s.lost,
         forall|j: int| 0 <= j < 6 && #[trigger] kslot(snap.s, j).chosen ==> kslot(d.s, j).chosen,
         snap.tags.len() <= d.tags.len(),
@@ -426,7 +426,7 @@ pub proof fn lemma_clatch_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
         forall|q: int| 0 <= q < usi.len() ==> (#[trigger] usi[q]).0 < snap.tags.len(),
     ensures
         crep_i(chk, evs, rho, p, e, d) || !klatch_u(cst_i(chk, evs, rho, p, e, d).s, snap.s,
-            snap.tags, usi, r.0, r.1, r.2),
+            snap.tags, usi, r.0, r.1, r.2, r.3),
 {
     hide(crl);
     hide(crel_i);
@@ -514,7 +514,7 @@ pub proof fn lemma_cwild_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
     us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat, rho: spec_fn(nat) -> bool,
     chk: spec_fn(nat) -> u8, p: nat, q: nat, e: nat, d: XDrv, snap: XDrv, usi: Seq<(nat, bool)>,
-    r: (u8, u8, u8))
+    r: (u8, u8, u8, u8))
     requires
         cset_i(ch, evs, tr, codes, m, d0, lx, lp, us),
         cagree_i(ch, chk, evs, tr, b0, m),
@@ -525,7 +525,7 @@ pub proof fn lemma_cwild_rel(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
         !snap.s.lost,
     ensures
         crep_i(chk, evs, rho, p, e, d) || !klatch_u(cst_i(chk, evs, rho, p, e, d).s, snap.s,
-            snap.tags, usi, r.0, r.1, r.2),
+            snap.tags, usi, r.0, r.1, r.2, r.3),
 {
     hide(crl);
     hide(crel_i);
@@ -1254,15 +1254,15 @@ pub proof fn lemma_crevive_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv
 /// come back, and the skipped iterations hold no retag through a pointer created from an integer
 /// or a tag of a wildcard tree.
 pub open spec fn cgood_i(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, de: XDrv, b: nat,
-    r: (u8, u8, u8), usi: Seq<(nat, bool)>, hh: int) -> bool {
-    &&& klatch_u(tr[ls[hh] as int].s, de.s, de.tags, usi, r.0, r.1, r.2)
+    r: (u8, u8, u8, u8), usi: Seq<(nat, bool)>, hh: int) -> bool {
+    &&& klatch_u(tr[ls[hh] as int].s, de.s, de.tags, usi, r.0, r.1, r.2, r.3)
     &&& cnorevive(tr, de, b, ls[hh])
     &&& cnowild(evs, tr, b, ls[hh])
 }
 
 /// The first head among `h..=ht` where the head's conditions fail, if any.
 pub proof fn lemma_cbad_i(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, de: XDrv, b: nat,
-    r: (u8, u8, u8), usi: Seq<(nat, bool)>, ht: int, h: int) -> (f: Option<int>)
+    r: (u8, u8, u8, u8), usi: Seq<(nat, bool)>, ht: int, h: int) -> (f: Option<int>)
     requires
         1 <= h <= ht + 1,
         ht < ls.len(),
@@ -1289,12 +1289,12 @@ pub proof fn lemma_cbad_i(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, de: XDrv, 
 #[verifier::spinoff_prover]
 #[verifier::rlimit(60)]
 pub proof fn lemma_cgood_i_entry(a: AbsState, tr: Seq<XDrv>, b: nat, de: XDrv,
-    usi: Seq<(nat, bool)>, r: (u8, u8, u8))
+    usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8))
     requires
         crel_i(a, tr[b as int], kue(de)),
         forall|q: int| 0 <= q < usi.len() ==> (#[trigger] usi[q]).0 < de.tags.len(),
     ensures
-        klatch_u(tr[b as int].s, de.s, de.tags, usi, r.0, r.1, r.2),
+        klatch_u(tr[b as int].s, de.s, de.tags, usi, r.0, r.1, r.2, r.3),
         cnorevive(tr, de, b, b),
 {
     hide(crel_i);
@@ -1313,9 +1313,9 @@ pub proof fn lemma_cgood_i_entry(a: AbsState, tr: Seq<XDrv>, b: nat, de: XDrv,
         }
     }
     lemma_clatch_i(a, dc, ke, de.s, de.tags, usi, r);
-    lemma_klatch_refl(de.s, r.0, r.1, r.2);
+    lemma_klatch_refl(de.s, r.0, r.1, r.2, r.3);
     lemma_kusable_refl(de.s, de.tags, usi);
-    assert(klatch(ke.s, de.s, r.0, r.1, r.2));
+    assert(klatch(ke.s, de.s, r.0, r.1, r.2, r.3));
     assert forall|i: int| 0 <= i < usi.len() implies #[trigger] kusable(ke.s, de.s, de.tags[
         usi[i].0 as int], usi[i].1) == kusable(de.s, de.s, de.tags[usi[i].0 as int], usi[i].1) by {
     }
@@ -1323,7 +1323,7 @@ pub proof fn lemma_cgood_i_entry(a: AbsState, tr: Seq<XDrv>, b: nat, de: XDrv,
         usi[i].0 as int], usi[i].1) == WATCHED_OK by {
         assert(kusable(de.s, de.s, de.tags[usi[i].0 as int], usi[i].1) == WATCHED_OK);
     }
-    assert(klatch_u(ke.s, de.s, de.tags, usi, r.0, r.1, r.2)) by {
+    assert(klatch_u(ke.s, de.s, de.tags, usi, r.0, r.1, r.2, r.3)) by {
         reveal(klatch_u);
     }
     assert forall|j: int|
@@ -1343,7 +1343,7 @@ pub proof fn lemma_cgood_i_entry(a: AbsState, tr: Seq<XDrv>, b: nat, de: XDrv,
 #[verifier::rlimit(120)]
 pub proof fn lemma_chead_rel_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    us: spec_fn(nat) -> Seq<(nat, bool)>, i: nat, de: XDrv, r: (u8, u8, u8), h: int)
+    us: spec_fn(nat) -> Seq<(nat, bool)>, i: nat, de: XDrv, r: (u8, u8, u8, u8), h: int)
     requires
         cset_i(ch, evs, tr, codes, m, d0, lx, lp, us),
         i < lx.len(),
@@ -1409,14 +1409,14 @@ pub proof fn lemma_chead_rel_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XD
     if h == 0 {
         lemma_cgood_i_entry(ab, tr, b, de, usi, r);
     }
-    assert(klatch_u(tr[l as int].s, de.s, de.tags, usi, r.0, r.1, r.2) && cnorevive(tr, de, b, l)
+    assert(klatch_u(tr[l as int].s, de.s, de.tags, usi, r.0, r.1, r.2, r.3) && cnorevive(tr, de, b, l)
         && cnowild(evs, tr, b, l));
     assert(cnowild(e1, tr, b, l)) by {
         assert forall|q: int| b <= q < l implies !#[trigger] cwild_ev(tr[q], e1[q]) by {
             assert(e1[q] == evs[q]);
         }
     }
-    assert(klatch(tr[l as int].s, de.s, r.0, r.1, r.2)) by {
+    assert(klatch(tr[l as int].s, de.s, r.0, r.1, r.2, r.3)) by {
         reveal(klatch_u);
     }
     assert(chead_pre_i(ch, e1, tr, codes, b, l, de, r)) by {
@@ -1537,7 +1537,7 @@ pub open spec fn csnap_ok(snap: XDrv, d: XDrv, usi: Seq<(nat, bool)>) -> bool {
 /// for a base pass (kind 3), or a retag through a pointer created from an integer or a tag of a
 /// wildcard tree (kind 4).
 pub open spec fn cgoal_i(evs: Seq<TEv>, tr: Seq<XDrv>, m: nat, lx: Seq<Seq<nat>>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, c: CCtx6,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, c: CCtx6,
     p: nat, d: XDrv, g: CGoal) -> bool {
     let e = cendk(evs, lx, c);
     let a = tree_run(evs.take(p as int))->Ok_0;
@@ -1548,7 +1548,7 @@ pub open spec fn cgoal_i(evs: Seq<TEv>, tr: Seq<XDrv>, m: nat, lx: Seq<Seq<nat>>
     &&& g.kind <= 4u8
     &&& (g.kind == 0u8 ==> g.pos == m)
     &&& (g.kind == 1u8 ==> c.id >= 0 && !klatch_u(tr[g.pos as int].s, c.snap.s, c.snap.tags, us(
-        c.id as nat), r.0, r.1, r.2))
+        c.id as nat), r.0, r.1, r.2, r.3))
     &&& (g.kind == 2u8 ==> g.pos < m && g.t < d.tags.len() && d.tags[g.t as int]
         == WATCHED_UNKNOWN_TAG && xany(tr[p as int], g.t) && g.t < a.count && !a.nodes[g.t].cell
         && !tree_run(evs.take(g.pos as int))->Ok_0.nodes[g.t].initialized && tree_run(evs.take(
@@ -1561,7 +1561,7 @@ pub open spec fn cgoal_i(evs: Seq<TEv>, tr: Seq<XDrv>, m: nat, lx: Seq<Seq<nat>>
 /// entry `b0`, is related to the instance or has set `lost`, and can reach its goal.
 pub open spec fn cinv_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
     m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, p: nat, d: XDrv, g: CGoal) -> bool {
     let e = cendk(evs, lx, c);
     let a = tree_run(evs.take(p as int))->Ok_0;
@@ -1653,7 +1653,7 @@ pub proof fn lemma_cgoal_lost(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
 #[verifier::rlimit(100)]
 pub proof fn lemma_cmain_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
     m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, p: nat, d: XDrv,
     g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
@@ -1692,7 +1692,7 @@ pub proof fn lemma_cmain_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
             assert(p <= q < e);
         } else if g.kind == 1u8 {
             assert(c.id >= 0 && !klatch_u(tr[g.pos as int].s, c.snap.s, c.snap.tags, us(
-                c.id as nat), r.0, r.1, r.2) && csnap_ok(c.snap, d, us(c.id as nat))) by {
+                c.id as nat), r.0, r.1, r.2, r.3) && csnap_ok(c.snap, d, us(c.id as nat))) by {
                 reveal(cinv_i);
             }
             assert(!c.snap.s.lost && (forall|j: int|
@@ -1758,7 +1758,7 @@ pub proof fn lemma_cmain_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
 #[verifier::rlimit(200)]
 pub proof fn lemma_cloop_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
     m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, p: nat, d: XDrv,
     g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
@@ -1973,7 +1973,7 @@ pub proof fn lemma_cloop_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
 #[verifier::rlimit(150)]
 pub proof fn lemma_cinv_head_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, de: XDrv, g: CGoal, h: int, g2: CGoal)
     requires
         i < lx.len(),
@@ -2111,7 +2111,7 @@ pub proof fn lemma_cinv_head_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XD
 #[verifier::rlimit(100)]
 pub proof fn lemma_cinv_base_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, de: XDrv, g: CGoal)
     requires
         i < lx.len(),
@@ -2195,7 +2195,7 @@ pub proof fn lemma_cinv_base_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XD
 #[verifier::rlimit(200)]
 pub proof fn lemma_crevive_goal_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, de: XDrv, g: CGoal, f: int) -> (rv: (nat, nat))
     requires
         i < lx.len(),
@@ -2364,7 +2364,7 @@ pub proof fn lemma_cwild_goal_i(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, b: n
 #[verifier::rlimit(150)]
 pub proof fn lemma_cgoal_carry_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, de: XDrv, g: CGoal, h: int)
     requires
         i < lx.len(),
@@ -2491,7 +2491,7 @@ pub proof fn lemma_cgoal_carry_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
 #[verifier::rlimit(300)]
 pub proof fn lemma_cent_rel_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
     codes: Seq<u8>, m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, b0: nat,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, c: CCtx6, i: nat, de: XDrv, g: CGoal)
     -> (plan: spec_fn(nat) -> int)
     requires
@@ -2577,7 +2577,7 @@ pub proof fn lemma_cent_rel_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
             assert(ls[h] < ls[f]);
             assert(cendk(evs, lx, c2) == ls[f]);
             assert(!cgood_i(evs, tr, ls, de, b, r, usi, f));
-            if !klatch_u(tr[ls[f] as int].s, de.s, de.tags, usi, r.0, r.1, r.2) {
+            if !klatch_u(tr[ls[f] as int].s, de.s, de.tags, usi, r.0, r.1, r.2, r.3) {
                 g2 = CGoal { kind: 1u8, pos: ls[f], t: 0 };
                 assert(cgoal_i(evs, tr, m, lx, rts, us, c2, l, hh, g2)) by {
                     reveal(cgoal_i);
@@ -2845,7 +2845,7 @@ pub proof fn lemma_cphase1_eq(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
 #[verifier::rlimit(150)]
 pub proof fn lemma_cphase1(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, codes: Seq<u8>,
     m: nat, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8) -> (plan: spec_fn(nat) -> int)
     requires
         cset_i(ch, evs, tr, codes, m, d0, lx, lp, us),
@@ -3046,7 +3046,7 @@ pub proof fn lemma_cchk_i(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>, 
 /// With the resets `rho`, some path of the check as CBMC runs it (a plan of heads, with the slot
 /// choices `chk`) reports.
 pub open spec fn ccatch_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     chk: spec_fn(nat) -> u8, d0: XDrv, rho: spec_fn(nat) -> bool) -> bool {
     exists|plan: spec_fn(nat) -> int|
         #[trigger] cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, ctopk(d0), 0, 0, d0, true,
@@ -3069,7 +3069,7 @@ pub open spec fn ccatch_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: S
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn theorem_kcontract_int(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>)
     requires
         xinit(d0),
@@ -3116,7 +3116,7 @@ pub proof fn theorem_kcontract_int(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
 /// Theorem 30 with the frame model in place of `a5_frames`, `cl2` and `cl4`: each loop execution's
 /// heads are in the code of one frame (`kf`), before the run's last event.
 pub proof fn theorem_kcontract_int_frames(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, fs: Seq<Frame>, kf: spec_fn(nat) -> int)
     requires
         xinit(d0),

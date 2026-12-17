@@ -66,7 +66,7 @@ pub open spec fn cfeas6d(bm: bool, chk: spec_fn(nat) -> u8, evs: Seq<TEv>,
 /// the `usable` clauses, fails); without, it runs to its context's end without a report and
 /// passes the latch check there, leaving every loop execution in it at its last head.
 pub open spec fn cfrom6d(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int,
     bplan: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv, bm: bool, rep: bool) -> bool
     decreases lx.len() - i,
@@ -75,7 +75,7 @@ pub open spec fn cfrom6d(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: S
     if i >= lx.len() {
         let r = rts(c.id as nat);
         let ok = c.id < 0 || klatch_u(cst6d(bm, chk, evs, rho, p, e, d).s, c.snap.s, c.snap.tags,
-            us(c.id as nat), r.0, r.1, r.2);
+            us(c.id as nat), r.0, r.1, r.2, r.3);
         if rep {
             crep6d(bm, chk, evs, rho, p, e, d) || (cfeas6d(bm, chk, evs, rho, p, e, d) && !ok)
         } else {
@@ -128,7 +128,7 @@ pub open spec fn cfrom6d(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: S
 
 /// A path reads `bplan` only at the loop executions it can visit.
 pub proof fn lemma_cfrom6d_bplan(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int,
     bplan: spec_fn(nat) -> int, bplan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
     bm: bool, rep: bool)
@@ -159,7 +159,7 @@ pub proof fn lemma_cfrom6d_bplan(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>
 /// `lemma_cfrom6d_bplan` at a loop execution of the path's context.
 #[verifier::spinoff_prover]
 pub proof fn lemma_cfrom6d_bplan_at(evs: Seq<TEv>, trh: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int,
     bplan: spec_fn(nat) -> int, bplan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
     bm: bool, rep: bool)
