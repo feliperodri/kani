@@ -10648,16 +10648,18 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// A function that the loop runs (`callees`, see `Instrumenter::callee_reach`) may also access
 /// global allocations directly, through their root tags, whether or not it is passed pointers: each
 /// one it names is then a root object, and the root tag is a root if it may reach mutable memory it
-/// does not name or load a pointer from memory. Each root is a write root if the loop may write
-/// through it: a write, a deallocation, or a call or a drop (whose callee may write through what it
-/// is passed, `Reach::writes_args`) through one of its descendants, or, for the root objects of
-/// globals, a callee that may write memory (`Reach::writes`), and for the root tag, a callee that
-/// may write through a pointer it did not get from what the loop passes (`Reach::writes_unknown`),
-/// or, for both, a write through a pointer a call returned. Reborrows and the other accesses only
-/// read. In a loop that runs code (`Reach::runs`), each pointer the loop stores in memory is a
-/// write use too: that code may load the pointer and write through it. The write roots also give
-/// the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
-/// `aliasing_loop_latch` checks the result where each iteration ends.
+/// does not name or load a pointer from memory. An access through the root tag of an allocation the
+/// loop does not name (a constant passed to a call, such as a string literal) makes the root tag a
+/// root too. Each root is a write root if the loop may write through it: a write, a deallocation,
+/// or a call or a drop (whose callee may write through what it is passed, `Reach::writes_args`)
+/// through one of its descendants, or, for the root objects of globals, a callee that may write
+/// memory (`Reach::writes`), and for the root tag, a callee that may write through a pointer it did
+/// not get from what the loop passes (`Reach::writes_unknown`), or, for both, a write through a
+/// pointer a call returned. Reborrows and the other accesses only read. In a loop that runs code
+/// (`Reach::runs`), each pointer the loop stores in memory is a write use too: that code may load
+/// the pointer and write through it. The write roots also give the tags that a write of the loop
+/// may be local to (see `aliasing_loop_root_tag`). `aliasing_loop_latch` checks the result where
+/// each iteration ends.
 ///
 /// A reference made only to be passed to a call has the tag of the pointer it is made through,
 /// with no reborrow of its own (`through`, by tag local, see `pass_through_reborrows`): its uses
@@ -10840,7 +10842,11 @@ fn loop_roots<'w>(
                         None => objects.push((object, is_write)),
                     }
                 }
-                _ => all = true,
+                // An access through the root tag of an allocation that the loop does not name: a
+                // constant that a call is passed (a static, a promoted constant, a string
+                // literal), or a place behind a pointer to a static. Accesses through the root tag
+                // and its descendants: the root tag is a root, a write root for a write.
+                _ => root_tag_use(&mut tags, is_write),
             },
             // The tag stored in a local's own memory, outside enum variants and at no index given
             // by a local, which the loop does not change directly (see above); and, with
@@ -10959,7 +10965,7 @@ fn loop_roots<'w>(
     let globals_write = callees.all || callees.writes || calls_write;
     let root_write = callees.all || callees.writes_unknown || calls_write;
     if callees.all || callees.loads {
-        tags.push((TagValue::Const(ROOT_TAG), root_write, false, None));
+        root_tag_use(&mut tags, root_write);
     }
     let globals: Vec<MirConst> =
         callees.globals.into_iter().map(|(_, constant)| constant).collect();
@@ -11020,6 +11026,19 @@ fn loop_roots<'w>(
     let mut carried: Vec<Local> = carried.iter().copied().collect();
     carried.sort();
     (Action::LoopRoots { all, tags, objects, globals, globals_write, carried }, forget)
+}
+
+/// A use of the root tag by a loop (`loop_roots`): the root tag is a root, written if any of its
+/// uses may write, and never exact.
+fn root_tag_use(tags: &mut Vec<(TagValue, bool, bool, Option<Vec<RootPart>>)>, is_write: bool) {
+    match tags.iter_mut().find(|(known, ..)| *known == TagValue::Const(ROOT_TAG)) {
+        Some((_, write, all_exact, parts)) => {
+            *write |= is_write;
+            *all_exact = false;
+            *parts = None;
+        }
+        None => tags.push((TagValue::Const(ROOT_TAG), is_write, false, None)),
+    }
 }
 
 /// What `loop_roots` needs to give a root the parts of its pointee its uses are at: the types of
