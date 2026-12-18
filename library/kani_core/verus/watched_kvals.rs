@@ -12,7 +12,10 @@
 //! iteration is checked against the write set. Those paths are the check's only if the havoc
 //! can give the step pass the program's values of the head it stands for. This file states that
 //! as a property of the run's values (`vhead_ok`), and the checks that make it hold
-//! (`vchecks`).
+//! (`vchecks`). It proves, for every loop execution of a run, that the havoc can give every
+//! head's values, or that one of CBMC's checks fails on a path that reaches it
+//! (`lemma_vnested`), and with theorem 30 that Kani reports every such run that breaks Tree
+//! Borrows (theorem 31, `theorem_kcontract_vals`).
 //!
 //! The model has the program's values only: a store of locations (memory, locals, statics) at
 //! each head of each loop execution (`at`), and the locations each iteration writes (`all`, of
@@ -45,7 +48,17 @@
 #![allow(unused_imports)]
 
 use vstd::prelude::*;
+use crate::tree::*;
+use crate::*;
+use crate::watched_wild::*;
+use crate::watched_kwild::*;
+use crate::watched_kint::*;
+use crate::watched_kintp::*;
+use crate::watched_kintr::*;
+use crate::watched_kinst::xreport;
 use crate::watched_kloopsr::lx_ok;
+use crate::watched_kcontractr::*;
+use crate::watched_kframes::{Frame, frames_ok, fheads};
 
 verus! {
 
@@ -830,6 +843,90 @@ pub proof fn lemma_vnested(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>)
             }
         }
     }
+}
+
+// =============================================================================================
+// End to end: theorem 30 with the checked iteration's values
+// =============================================================================================
+
+/// The places of theorem 30's loop executions are those the model takes.
+pub proof fn lemma_vlp_of_lx(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>)
+    requires
+        lx_ok(evs, lx, lp),
+    ensures
+        vlp_ok(lx, lp),
+{
+}
+
+/// Theorem 31: theorem 30 with the checked iteration's values. For a run that breaks Tree Borrows
+/// at its last event, with theorem 30's hypotheses on its loop executions `lx`, and for the
+/// program's values around them (`v`): some instance reports at `m` (theorem 19), and some path
+/// of the check as CBMC runs it reports, whatever pointers the paths reset after the first loop
+/// head (theorem 30's conclusion); and either the havoc can give that path the run's values at
+/// every head it uses, from starts it reaches with the run's values (`vexec_ok`), so it is a path
+/// of CBMC's program, or one of CBMC's checks of the loop contracts fails on a path of that
+/// program (`vfail_at`). Either way Kani reports.
+pub proof fn theorem_kcontract_vals(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
+    us: spec_fn(nat) -> Seq<(nat, bool)>, v: VRun)
+    requires
+        xinit(d0),
+        a5_frames(evs),
+        evs.len() > 0,
+        tree_ok(evs.drop_last()),
+        !tree_ok(evs),
+        lx_ok(evs, lx, lp),
+        forall|i: int| 0 <= i < lx.len() ==> #[trigger] cloop(evs, lx[i]),
+        forall|i: nat, q: int|
+            i < lx.len() && 0 <= q < us(i).len() ==> (#[trigger] us(i)[q]).0 < tree_run(evs.take(
+                lx[i as int][0] as int))->Ok_0.count,
+        vrun_ok(v, lx, lp),
+    ensures
+        exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
+            #[trigger] xreport(ch, evs, tr, codes, m, d0) && forall|rho: spec_fn(nat) -> bool|
+                crho0(lx, rho) ==> #[trigger] ccatch_i(evs, tr, lx, lp, rts, us, cchk_i(ch, evs,
+                    tr, cb0(lx, m), m), d0, rho),
+        (forall|j: nat| j < lx.len() ==> #[trigger] vexec_ok(v, lx, lp, j)) || exists|
+            j: nat,
+            f: nat,
+        | #[trigger] vfail_at(v, lx, lp, j, f),
+{
+    theorem_kcontract_int(evs, d0, lx, lp, rts, us);
+    lemma_vlp_of_lx(evs, lx, lp);
+    lemma_vnested(v, lx, lp);
+}
+
+/// Theorem 31 with the frame model (theorem 30's `theorem_kcontract_int_frames`).
+pub proof fn theorem_kcontract_vals_frames(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
+    us: spec_fn(nat) -> Seq<(nat, bool)>, fs: Seq<Frame>, kf: spec_fn(nat) -> int, v: VRun)
+    requires
+        xinit(d0),
+        frames_ok(evs, fs),
+        evs.len() > 0,
+        tree_ok(evs.drop_last()),
+        !tree_ok(evs),
+        lx_ok(evs, lx, lp),
+        forall|i: int|
+            0 <= i < lx.len() ==> #[trigger] fheads(fs, kf(i as nat), lx[i]) && lx[i][lx[i].len()
+                - 1] < evs.len(),
+        forall|i: nat, q: int|
+            i < lx.len() && 0 <= q < us(i).len() ==> (#[trigger] us(i)[q]).0 < tree_run(evs.take(
+                lx[i as int][0] as int))->Ok_0.count,
+        vrun_ok(v, lx, lp),
+    ensures
+        exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
+            #[trigger] xreport(ch, evs, tr, codes, m, d0) && forall|rho: spec_fn(nat) -> bool|
+                crho0(lx, rho) ==> #[trigger] ccatch_i(evs, tr, lx, lp, rts, us, cchk_i(ch, evs,
+                    tr, cb0(lx, m), m), d0, rho),
+        (forall|j: nat| j < lx.len() ==> #[trigger] vexec_ok(v, lx, lp, j)) || exists|
+            j: nat,
+            f: nat,
+        | #[trigger] vfail_at(v, lx, lp, j, f),
+{
+    theorem_kcontract_int_frames(evs, d0, lx, lp, rts, us, fs, kf);
+    lemma_vlp_of_lx(evs, lx, lp);
+    lemma_vnested(v, lx, lp);
 }
 
 } // verus!

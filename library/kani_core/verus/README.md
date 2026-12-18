@@ -406,7 +406,12 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   iteration it is in runs from the run's values), then the iteration's own checks. An execution
   whose iterations pass, with the executions inside them, writes only in its write set and its
   locals (`lemma_vtree_frame`), since CBMC includes an inner loop's write set in the enclosing
-  one's and an inner loop's locals are the enclosing loop's.
+  one's and an inner loop's locals are the enclosing loop's. `theorem_kcontract_vals` (theorem
+  31, and `theorem_kcontract_vals_frames` with the frame model): under theorem 30's hypotheses,
+  and for the program's values around the run's loop executions, theorem 30's conclusion holds,
+  and either the havoc can give its path the run's values at every head it uses, from starts it
+  reaches with the run's values, or one of CBMC's checks of the loop contracts fails on a path
+  of CBMC's program. Either way Kani reports.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -852,7 +857,7 @@ the theorems leave to the instrumentation and to tests:
   `conflicted` bits itself, since the callee's `monitor_return` clears only the returning
   frame's tags: that clearing is a trusted step. A5 (`a5_frames` in `watched_wild.rs`: after a
   protector end, every tag created later and still protected has its own end before the next
-  event that is not a protector end) follows from it; Part E's theorems 16 to 30 assume
+  event that is not a protector end) follows from it; Part E's theorems 16 to 31 assume
   `a5_frames`, and their `_frames` versions the frame model.
 - That Kani's check of a loop with a contract runs the paths of theorems 22 to 30. CBMC checks
   such a loop by running its first iteration from the state where the loop starts, and then the
@@ -871,10 +876,13 @@ the theorems leave to the instrumentation and to tests:
   reports or reaches its step pass. What remains
   assumed: that the havoc can give the checked iteration the run's values at the head it stands
   for (the invariant holds at every head of the run, and the write set holds what the loop
-  writes). `watched_kvals.rs` proves it from its model below, for every loop execution of the
-  run, nested ones and those in callees included: the havoc can give every head's values, from
-  a start a path reaches with the run's values, or a check of CBMC's encoding fails on a path
-  that reaches it (`lemma_vnested`).
+  writes). Theorem 31 (`watched_kvals.rs`) proves it from the model below, for every loop
+  execution of the run, nested ones and those in callees included: the havoc can give every
+  head's values, from a start a path reaches with the run's values, or a check of CBMC's
+  encoding fails on a path that reaches it (`lemma_vnested`), which is a report too. What it
+  leaves trusted is that a path through heads whose values the havoc can give, from starts it
+  reaches with the run's values, runs the run's events there: theorem 30's paths, with the
+  check's choices, and the path to a failing check of CBMC's are then paths of CBMC's program.
 - That the wrappers compute a loop's roots as `kroots` says (`watched_kroots.rs`, a
   transcription of `watched_aliasing_loop_roots` and the root functions in
   `aliasing_watched.rs`), that a root's tag local holds the check's code of its tag or the
