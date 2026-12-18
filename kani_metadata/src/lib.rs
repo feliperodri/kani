@@ -113,6 +113,18 @@ pub const FOOTPRINT_PLACEMENT_COVER_INDEX: &str = ", placement ";
 pub const FOOTPRINT_PROOF_EXTENT_COVER: &str = "aliasing footprints: a memory predicate asks \
      about memory past the window of the generated pointer harness's buffer";
 
+/// The descriptions of the cover at the start of the harness of every footprint proof
+/// (`proof_for_contract` of a function with `#[kani::footprint]`), and of the cover where the
+/// proof's end check runs at a top-level call of the function, outside specification mode:
+/// kani-driver fails a harness that has the first cover and no execution that satisfies the second
+/// (even if the harness expects a panic). Such a proof checks no footprint: the harness calls the
+/// function only inside a contract clause, which runs its original body, or on no path that
+/// returns from the call.
+pub const FOOTPRINT_PROOF_HARNESS_COVER: &str =
+    "aliasing footprints: the harness of a footprint proof starts";
+pub const FOOTPRINT_PROOF_CHECK_COVER: &str =
+    "aliasing footprints: the proof checks the footprint at a call of the function";
+
 /// The start of the description of the cover at the start of each footprint stub, followed by
 /// the symbol name of the instantiation it replaces in backquotes: if the gate is lifted
 /// (not in this version), kani-driver asks the proof record for each instantiation that the

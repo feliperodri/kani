@@ -83,9 +83,6 @@ macro_rules! kani_aliasing_footprint {
             havoc_chosen: u8,
             /// The snapshot of the proof was taken in the current top-level call.
             begun: bool,
-            /// The proof's end check ran at a top-level call of the target since the harness
-            /// started (`watched_fp_proof_ran`).
-            proof_ran: bool,
             /// The snapshot, at the start of the check closure.
             m1: watched_m::WatchedState,
             /// The snapshot with the footprint's accesses applied.
@@ -230,7 +227,6 @@ macro_rules! kani_aliasing_footprint {
             exposed_before_stub: false,
             havoc_chosen: 0,
             begun: false,
-            proof_ran: false,
             m1: watched_m::watched_new(),
             sim: watched_m::watched_new(),
             sim_ub: false,
@@ -425,7 +421,6 @@ macro_rules! kani_aliasing_footprint {
             f.stubbed = false;
             f.havoc_chosen = 0;
             f.begun = false;
-            f.proof_ran = false;
             f.sim_ub = false;
             f.sim_unknown = false;
             f.freed = false;
@@ -770,7 +765,6 @@ macro_rules! kani_aliasing_footprint {
             if (wfp_calls!(spec) != 0) | (f.depth != 1) {
                 return true;
             }
-            f.proof_ran = true;
             // The end check of the top-level call compares with the snapshot: without one, it
             // would hold vacuously.
             if !f.begun {
@@ -799,15 +793,16 @@ macro_rules! kani_aliasing_footprint {
             watched_m::watched_dom_slots(&f.sim, s, m)
         }
 
-        /// Whether the proof's end check ran since the harness started (`watched_fp_check` at a
-        /// top-level call of the target): at the end of a footprint proof's harness, an execution
-        /// that never ran it checked no footprint, for example where the harness calls the
-        /// function only inside a contract clause, which runs its original body in specification
-        /// mode.
-        #[kanitool::fn_marker = "WatchedFpProofRanModel"]
-        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_proof_ran")]
-        fn watched_fp_proof_ran() -> bool {
-            wfp!().proof_ran
+        /// Whether the proof's end check runs here, as `watched_fp_check` does: at a top-level
+        /// call of the target, outside specification mode. The condition of the cover that
+        /// kani-driver requires some execution of a footprint proof's harness to satisfy
+        /// (`kani_metadata::FOOTPRINT_PROOF_CHECK_COVER`): a harness whose only call is inside a
+        /// contract clause, which runs the original body in specification mode, checks no
+        /// footprint.
+        #[kanitool::fn_marker = "WatchedFpCheckRunsModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_check_runs")]
+        fn watched_fp_check_runs() -> bool {
+            (wfp_calls!(spec) == 0) & (wfp!().depth == 1)
         }
 
         /// The start of a footprint stub: wildcard accesses fail as undecided from here on (the

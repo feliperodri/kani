@@ -269,10 +269,6 @@ const MSG_FP_STUB_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this
     footprint stub replaces: the stub returned before its checks ended";
 const MSG_FP_PROOF_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this footprint: its \
     proof returned before its end check";
-/// The end of a footprint proof's harness, in an execution that never ran the proof's check.
-const MSG_FP_PROOF_NOT_RUN: &str = "Kani's aliasing checks cannot check this proof of a footprint: \
-    this execution of the harness ends without the proof's check of the function (the harness calls \
-    it only inside a contract clause, or not on this path), so it checks no footprint";
 const MSG_FP_INDIRECT: &str = "Kani's aliasing checks cannot check this call through a function \
     pointer or `dyn` in the proof of a footprint: the callee is the harness's choice, and other \
     callers may pass other functions";
@@ -2142,9 +2138,6 @@ enum Action {
     /// replaces, at `site`: the driver fails the harness if an execution reaches the call and none
     /// returns from it, since the stub's postcondition then makes every later check vacuous.
     FpCover { returned: bool, site: String },
-    /// The end of the harness of a footprint proof: fail as unsupported unless the proof's end
-    /// check ran in this execution (`watched_fp_proof_ran`).
-    FpProofRan,
     /// The start of the placement check of a call that a footprint stub replaces, for lifting the
     /// gate (which this version does not do), in the replaced function's body.
     FpArgsBegin,
@@ -2322,7 +2315,8 @@ struct Instrumenter<'a, 'tcx> {
     fp_end_ran: Option<Local>,
     /// The instantiation of this body, as the covers of footprint contracts name it.
     instance_id: String,
-    /// The body is the harness of a footprint proof (`Action::FpProofRan`).
+    /// The body is the harness of a footprint proof: it starts with the cover that kani-driver
+    /// pairs with the one of the proof's end check (`kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER`).
     proof_harness: bool,
     /// The name of the instrumented function, for the covers around footprint stubs.
     name: String,
@@ -3313,6 +3307,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 let lift_gate = bool_operand(self.pass.footprints_lift_gate, span);
                 body.insert_call(&init, &mut source, InsertPosition::Before, vec![lift_gate], ret);
+            }
+            // The harness of a footprint proof: kani-driver fails it if no execution reaches the
+            // proof's end check (`kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER`).
+            if self.proof_harness {
+                self.insert_cover(
+                    body,
+                    bool_operand(true, span),
+                    kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER,
+                    &mut source,
+                    InsertPosition::Before,
+                );
             }
             // A proof of a footprint run without `-Z aliasing-footprints` would verify any
             // footprint: it fails closed instead.
@@ -7065,12 +7070,6 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         msg: MSG_FP_PROOF_EARLY_RETURN,
                     });
                 }
-                // The end of a footprint proof's harness: an execution that never ran the proof's
-                // check of the function checked no footprint (its only call inside a contract
-                // clause runs the original body, in specification mode).
-                if self.proof_harness {
-                    before.push(Action::FpProofRan);
-                }
                 // The return of a footprint stub, after its postconditions: see `FpMark` 3.
                 if self.fp.stub.is_some() {
                     before.push(Action::FpCover {
@@ -8275,6 +8274,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             Some(ok),
                             MSG_FP_REFINEMENT,
                         );
+                        // Where the end check ran (a top-level call, outside specification
+                        // mode): the cover that some execution of the proof's harness must
+                        // satisfy, or the proof checked no footprint
+                        // (`kani_metadata::FOOTPRINT_PROOF_CHECK_COVER`).
+                        let model = self.model(KaniModel::WatchedFpCheckRuns, vec![]);
+                        let runs = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                        body.insert_call(&model, source, position, vec![], Place::from(runs));
+                        self.insert_cover(
+                            body,
+                            Operand::Copy(Place::from(runs)),
+                            kani_metadata::FOOTPRINT_PROOF_CHECK_COVER,
+                            source,
+                            position,
+                        );
                     }
                     3 => {
                         // The stub's start, which `AliasingPass::transform` inserts at the stub's
@@ -8778,18 +8791,6 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     );
                 }
                 body.insert_check(&self.pass.unknown_check_type, source, position, Some(ok), msg);
-            }
-            Action::FpProofRan => {
-                let model = self.model(KaniModel::WatchedFpProofRan, vec![]);
-                let ran = body.new_local(Ty::bool_ty(), span, Mutability::Not);
-                body.insert_call(&model, source, position, vec![], Place::from(ran));
-                body.insert_check(
-                    &self.pass.unknown_check_type,
-                    source,
-                    position,
-                    Some(ran),
-                    MSG_FP_PROOF_NOT_RUN,
-                );
             }
             Action::ForgetLocal { local } => {
                 let ptr = self.byte_address(body, Place::from(local), source, position);
