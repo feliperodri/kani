@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this call of the function whose footprint the harness proves: Kani's contract instrumentation does not check the function's contract at this call, so its proof would not run
+Verification failed for - check_claim_other_id
