@@ -365,10 +365,25 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   tree; both report (`lemma_first_init_i`, `lemma_cfinit_rep`). The check's choices are the
   instance's before the first loop entry, and after it the instance's when it fills `W` or `T`,
   else none (`cchk_i`). Conclusion (`ccatch_i`): under theorem 28's hypotheses, for any start,
-  any number of exposure slots, any pointers created from integers and any roots `rts(i, de)`,
-  some instance reports at `m` (theorem 19) and, whatever pointers the paths reset after the
-  first loop head (`crho0`: only heads reset pointers), some path of the check as CBMC runs it
-  reports. `theorem_kcontract_int_frames`: the same with the frame model.
+  any number of exposure slots, any pointers created from integers and any roots `rts(i, de,
+  rc)` of the state `de` where the path enters the execution and of the roots `rc` of the
+  execution around it (a loop inside another one in the same function keeps only the slots of
+  the enclosing loop's `inits`), some instance reports at `m` (theorem 19) and, whatever pointers
+  the paths reset after the first loop head (`crho0`: only heads reset pointers), some path of
+  the check as CBMC runs it reports. `theorem_kcontract_int_frames`: the same with the frame
+  model.
+- `watched_kroots.rs`: the roots as the wrappers compute them, and why the base pass and the
+  step pass of one loop execution use the same ones. `kroots` is the masks
+  `watched_aliasing_loop_roots` and the root functions of `aliasing_watched.rs` compute from
+  the roots' codes, whether each root reaches the tracked byte, and the slots' state, bounded by
+  the enclosing loop's `inits`. The check's steps keep the slots a state filled, with their
+  ancestors and trees, and the trees only grow (`kroot_keep`, `lemma_cnext_i_keep`,
+  `lemma_crun_i_keep`). So the masks the step pass computes in the state the base pass left
+  agree with those of the snapshot on the slots it filled (`lemma_kroots_keep`), which gives the
+  same head and latch check (`lemma_kroots_step_head`, from `lemma_khead_roots` and
+  `lemma_klatch_roots`), when every root's code names filled slots of an existing tree
+  (`kroots_ok`). It does whenever the code is the check's code of a tag the instance knows, as
+  `crel_i` relates them (`lemma_ccode_root_ok`), or the unknown tag.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -440,7 +455,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3096 verified, 0 errors`, and `3115 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3129 verified, 0 errors`, and `3148 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -456,9 +471,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3096 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3115 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3258
+verus library/kani_core/verus/watched_monitor.rs                                   # 3129 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3148 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3291
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -834,18 +849,20 @@ the theorems leave to the instrumentation and to tests:
   assumed: that the havoc can give the checked iteration the run's values at the head it stands
   for (the invariant holds at every head of the run, and the write set holds what the loop
   writes).
-- That the roots of a loop execution are a function of the state where the path enters it, as
-  theorems 28 and 30 take them (`rts(i, de)`). The head computes them from the codes of the
-  tags of the pointers the loop does not write (`watched_aliasing_loop_root_tag`), and from the
-  slots' tags and ancestors (`watched_holders`) and wildcard trees, which theorem 28's runs do
-  not have. The step pass computes them at its own head, after `STEP`. If the
-  havoc leaves the monitor's state as the base pass left it, the slots filled at the entry hold
-  the same tags with the same ancestors there, so the step pass's roots agree with the base
-  pass's at those slots, and the head and the latch read no other bit (`lemma_khead_roots`,
-  `lemma_klatch_roots`). The other theorems take the roots fixed for each execution (`r`,
-  `rts(i)`), the same on every path. With exposure slots (theorems 23, 26 and 29) this is
-  assumed: the roots a head computes could depend on the slot choices made before it, which
-  follow the path's plan, and the plan reads the roots.
+- That the wrappers compute a loop's roots as `kroots` says (`watched_kroots.rs`, a
+  transcription of `watched_aliasing_loop_roots` and the root functions in
+  `aliasing_watched.rs`), that a root's tag local holds the check's code of its tag or the
+  unknown tag, and that the havoc at `STEP` leaves Kani's own state (the monitor's statics, the
+  roots' tag locals) and the roots' pointers as the base pass left them. CBMC's write set holds
+  only targets that the loop's function names, and the monitor's statics appear only in the
+  `__VERIFIER_kani_*` functions, which CBMC neither instruments nor checks; the roots are pointers
+  the loop does not write (a write set that still holds one, through a struct whose field the
+  loop writes, is the checked iteration's question above). From these, theorem 30's roots
+  `rts(i, de, rc)` are the code's: the base pass computes them in the snapshot, and the step
+  pass's, in the state the base pass left, give the same head and latch check
+  (`lemma_kroots_step_head`). Theorems 23, 26 and 29 take the roots fixed for each execution
+  and theorem 28 a function of the snapshot alone, which a loop inside another one no longer
+  is; theorem 30 covers their runs.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,
