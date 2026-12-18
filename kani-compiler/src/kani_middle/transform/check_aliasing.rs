@@ -6006,7 +6006,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// A call through `dyn` passes Miri a raw pointer to the receiver instead (`init_fn_call`),
     /// which it does not retag. A call through a function pointer names no callee here, and its
     /// callee may declare other types than the pointer's (a transmuted function pointer), so
-    /// every argument is retagged at the caller's type. Where the callee declares the same type,
+    /// every argument for a parameter of the pointer's type is retagged at the caller's type (not
+    /// the varargs of a C-variadic function). Where the callee declares the same type,
     /// its entry retag then repeats this one, which changes no verdict: the two tags have the
     /// initial state and the protector of Miri's one tag, every access the callee makes is a
     /// child access of both, every other access a foreign access of both, and the second end of
@@ -6019,14 +6020,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         before: &mut Vec<Action>,
     ) -> Vec<(usize, Vec<PathElem>, Local)> {
         let Some(abi) = self.callee_declared_types(body, func) else { return vec![] };
-        let is_rust_call = func
-            .ty(body.locals())
-            .ok()
-            .and_then(|ty| ty.kind().fn_sig())
-            .is_some_and(|sig| sig.value.abi == Abi::RustCall);
+        let sig = func.ty(body.locals()).ok().and_then(|ty| ty.kind().fn_sig());
+        let is_rust_call = sig.as_ref().is_some_and(|sig| sig.value.abi == Abi::RustCall);
         // The arguments of a rust-call function after the first are one tuple, which the
-        // callee spreads: they have the types the trait's signature gives both sides.
-        let compared = if is_rust_call && abi.is_some() { 1 } else { args.len() };
+        // callee spreads: they have the types the trait's signature gives both sides. The varargs
+        // of a C-variadic function come after its fixed parameters, and Miri moves them into
+        // the callee's `VaList` without retags (`allocate_varargs`, under `RetagMode::None`):
+        // only the parameters that a function pointer's type declares are retagged, as a direct
+        // call stops at the callee's (below).
+        let compared = if is_rust_call && abi.is_some() {
+            1
+        } else if abi.is_none() {
+            sig.map_or(args.len(), |sig| sig.value.inputs().len().min(args.len()))
+        } else {
+            args.len()
+        };
         let span = body.blocks()[0].terminator.source_info.span;
         let mut retags = vec![];
         for (index, arg) in args.iter().enumerate().take(compared) {
