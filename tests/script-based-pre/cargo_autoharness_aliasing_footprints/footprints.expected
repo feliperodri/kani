@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check the footprint of `get_ref` in an automatic harness: prove it with a `#[kani::proof_for_contract]` harness
+Failed Checks: Kani's aliasing checks cannot check the footprint of `peek_ref` in an automatic harness: prove it with a `#[kani::proof_for_contract]` harness
+Failed Checks: Kani's aliasing checks cannot check the footprint of `never_ref` in an automatic harness: prove it with a `#[kani::proof_for_contract]` harness
+Complete - 2 successfully verified functions, 3 failures, 5 total.
