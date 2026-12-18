@@ -23,6 +23,15 @@ permissions:
 on:
   pull_request_target:
   merge_group:
+  # Bot PRs: `scripts/ci/start_pr_checks.sh` starts this workflow on the PR branch, since PRs
+  # opened with the default `GITHUB_TOKEN` don't trigger `pull_request_target`. Only users with
+  # write access can dispatch a workflow. The run uses the branch's copy of this file; bot
+  # branches are created from `main`, and the default token can't change workflow files.
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: The number of the pull request to label
+        required: true
 
 jobs:
   # Keep this job minimal since it requires extra permission
@@ -43,6 +52,8 @@ jobs:
       uses: actions/labeler@v7
       with:
         dot: true
+        # Empty except on `workflow_dispatch`; the labeler then uses the event's pull request.
+        pr-number: ${{ inputs.pr-number }}
 
   # Note: the label-gated benchmark workflows (bench-pr.yml) used to be
   # invoked from here, but they build and run the code proposed in the pull

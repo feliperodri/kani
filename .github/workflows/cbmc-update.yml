@@ -9,6 +9,8 @@ on:
   workflow_dispatch:     # Allow manual dispatching for a custom branch / tag.
 
 permissions:
+  # Start the required checks on the PRs it opens (`scripts/ci/start_pr_checks.sh`).
+  actions: write
   checks: write
   contents: write
   issues: write
@@ -68,6 +70,7 @@ jobs:
           fi
 
       - name: Create Pull Request
+        id: create_pr
         if: ${{ env.next_step == 'create_pr' }}
         uses: peter-evans/create-pull-request@v8
         with:
@@ -77,6 +80,16 @@ jobs:
           title: 'Automatic upgrade of CBMC from ${{ env.CBMC_VERSION }} to ${{ env.CBMC_LATEST }}'
           body: >
             Upgrade CBMC to its latest release.
+
+      # PRs opened with the default `GITHUB_TOKEN` don't trigger CI. Start the required checks on
+      # the PR branch. If this fails, close and reopen the PR.
+      - name: Start the required checks on the PR
+        if: ${{ steps.create_pr.outputs.pull-request-operation == 'created' || steps.create_pr.outputs.pull-request-operation == 'updated' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: ${{ steps.create_pr.outputs.pull-request-branch }}
+          PR_NUMBER: ${{ steps.create_pr.outputs.pull-request-number }}
+        run: ./scripts/ci/start_pr_checks.sh "$PR_BRANCH" "$PR_NUMBER"
 
       - name: Create Issue
         if: ${{ env.next_step == 'create_issue' }}

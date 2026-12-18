@@ -16,6 +16,9 @@ on:
       - 'main'
     tags:
       - kani-*
+  # Run on a tag pushed by automation (`gh workflow run release.yml --ref kani-X.Y.Z`): a tag pushed
+  # with the default `GITHUB_TOKEN` does not trigger the `push` event.
+  workflow_dispatch:
 
 env:
   RUST_BACKTRACE: 1
@@ -278,7 +281,7 @@ jobs:
           done
 
   kani_release:
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/kani-') }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/kani-') }}
     name: Release
     runs-on: ubuntu-24.04
     permissions:

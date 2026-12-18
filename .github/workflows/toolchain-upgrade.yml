@@ -11,6 +11,8 @@ on:
   workflow_dispatch:     # Allow manual dispatching for a custom branch / tag.
 
 permissions:
+  # Start the required checks on the PRs it opens (`scripts/ci/start_pr_checks.sh`).
+  actions: write
   checks: write
   contents: write
   issues: write
@@ -53,6 +55,16 @@ jobs:
           body: >
             Update Rust toolchain from ${{ env.current_channel }} to
             ${{ env.next_channel }} without any other source changes.
+
+      # PRs opened with the default `GITHUB_TOKEN` don't trigger CI. Start the required checks on
+      # the PR branch. If this fails, close and reopen the PR.
+      - name: Start the required checks on the PR
+        if: ${{ steps.create_pr.outputs.pull-request-operation == 'created' || steps.create_pr.outputs.pull-request-operation == 'updated' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: ${{ steps.create_pr.outputs.pull-request-branch }}
+          PR_NUMBER: ${{ steps.create_pr.outputs.pull-request-number }}
+        run: ./scripts/ci/start_pr_checks.sh "$PR_BRANCH" "$PR_NUMBER"
 
       - name: Add debugging hints
         if: ${{ steps.create_pr.outputs.pull-request-number }}

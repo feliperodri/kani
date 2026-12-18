@@ -6,6 +6,9 @@ permissions:
 on:
   pull_request:
   merge_group:
+  # Bot PRs: `scripts/ci/start_pr_checks.sh` starts this workflow on the PR branch, since PRs
+  # opened with the default `GITHUB_TOKEN` don't trigger `pull_request`.
+  workflow_dispatch:
   push:
     # Not just any push, as that includes tags.
     # We don't want to re-trigger this workflow when tagging an existing commit.
