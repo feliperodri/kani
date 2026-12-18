@@ -296,6 +296,8 @@ pub enum KaniModel {
     WatchedFpLoopSetMasks,
     #[strum(serialize = "WatchedFpLoopTagModel")]
     WatchedFpLoopTag,
+    #[strum(serialize = "WatchedFpProofRanModel")]
+    WatchedFpProofRan,
     #[strum(serialize = "WatchedFpSepModel")]
     WatchedFpSep,
     #[strum(serialize = "WatchedFpSepBeginModel")]
