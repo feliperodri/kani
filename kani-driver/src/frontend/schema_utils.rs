@@ -8,6 +8,7 @@ use crate::call_cbmc::{
     ExitStatus, FailedProperties, VerificationStatus, Warning, resolve_unwind_value, solver_flags,
 };
 use crate::cbmc_output_parser::{CheckStatus, Property};
+use crate::cbmc_property_renderer::{VACUITY_RULE, footprint_failures, vacuity_message};
 use crate::harness_runner::HarnessResult;
 use crate::sarif::relativize_path;
 use crate::session::KaniSession;
@@ -490,11 +491,38 @@ struct HarnessExport {
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_kind: Option<FailedProperties>,
     failed_properties: Vec<PropertyExport>,
+    /// The reasons for a `FAILURE` verdict that kani-driver derives from the properties as a
+    /// whole, which no failed property records: a vacuous automatic harness, and the failures
+    /// that the footprint covers of the aliasing checks show. Absent if there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failure_reasons: Vec<FailureReason>,
     unsupported_constructs: Vec<PropertyExport>,
     warnings: Vec<Warning>,
     warnings_truncated: usize,
     checks: ChecksExport,
     covers: CoversExport,
+}
+
+/// A reason for a harness's failure that no failed property records (`failure_reasons`).
+#[derive(Serialize)]
+struct FailureReason {
+    /// The identifier of the rule, the same as in SARIF.
+    rule: &'static str,
+    /// The explanation that the text output prints; its wording is not part of the schema.
+    message: String,
+}
+
+impl FailureReason {
+    fn from_properties(properties: &[Property]) -> Vec<Self> {
+        let vacuous = properties
+            .iter()
+            .filter_map(vacuity_message)
+            .map(|message| FailureReason { rule: VACUITY_RULE, message });
+        let footprints = footprint_failures(properties)
+            .into_iter()
+            .map(|failure| FailureReason { rule: failure.rule, message: failure.message });
+        vacuous.chain(footprints).collect()
+    }
 }
 
 #[derive(Serialize)]
@@ -770,6 +798,7 @@ impl HarnessExport {
             n_failed,
             failure_kind,
             failed_properties,
+            failure_reasons,
             unsupported_constructs,
             checks,
             covers,
@@ -804,6 +833,7 @@ impl HarnessExport {
                     Some(n_failed),
                     Some(result.failed_properties),
                     failed_properties,
+                    FailureReason::from_properties(properties),
                     unsupported_constructs,
                     checks,
                     covers,
@@ -814,6 +844,7 @@ impl HarnessExport {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 ChecksExport::empty_not_completed(),
@@ -841,6 +872,7 @@ impl HarnessExport {
             n_failed,
             failure_kind,
             failed_properties,
+            failure_reasons,
             unsupported_constructs,
             warnings,
             warnings_truncated,
@@ -1950,6 +1982,7 @@ mod tests {
             n_failed: None,
             failure_kind: None,
             failed_properties: Vec::new(),
+            failure_reasons: Vec::new(),
             unsupported_constructs: Vec::new(),
             warnings: Vec::new(),
             warnings_truncated: 0,

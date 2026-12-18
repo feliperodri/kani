@@ -22,8 +22,8 @@ use crate::cbmc_output_parser::{
     CheckStatus, ParserItem, Property, VerificationOutput, extract_results, process_cbmc_output,
 };
 use crate::cbmc_property_renderer::{
-    format_coverage, format_result, is_vacuous_harness_cover, kani_cbmc_output_filter,
-    unchecked_footprint_proof, vacuous_footprint_stubs,
+    footprint_failures, format_coverage, format_result, is_vacuous_harness_cover,
+    kani_cbmc_output_filter,
 };
 use crate::coverage::cov_results::{CoverageCheck, CoverageResults};
 use crate::coverage::cov_results::{CoverageRegion, CoverageTerm};
@@ -581,14 +581,10 @@ impl VerificationResult {
                 failed_properties = FailedProperties::Other;
             }
             // A footprint stub whose postcondition cuts every execution at a call makes the
-            // checks after that call vacuous (`format_result` prints the explanation).
-            if !vacuous_footprint_stubs(&results).is_empty() {
-                status = VerificationStatus::Failure;
-                failed_properties = FailedProperties::Other;
-            }
-            // The harness of a footprint proof in which no execution runs the proof's check of
-            // the function checks no footprint (`format_result` prints the explanation).
-            if unchecked_footprint_proof(&results) {
+            // checks after that call vacuous, and the harness of a footprint proof in which no
+            // execution runs the proof's check of the function checks no footprint
+            // (`format_result` prints the explanations).
+            if !footprint_failures(&results).is_empty() {
                 status = VerificationStatus::Failure;
                 failed_properties = FailedProperties::Other;
             }

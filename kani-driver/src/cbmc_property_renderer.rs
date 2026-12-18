@@ -413,16 +413,8 @@ pub fn format_result(
         let vacuity_line = format!("{message}\n");
         result_str.push_str(&vacuity_line);
     }
-    for site in vacuous_footprint_stubs(properties) {
-        result_str.push_str(&format!(
-            "Failed Checks: Kani's aliasing checks cannot check the code after the call {site} \
-             that a footprint stub replaces: an execution reaches the call and none returns from \
-             it, so the stub's postcondition holds for none of the values it produces, and every \
-             check after the call would hold vacuously\n"
-        ));
-    }
-    if unchecked_footprint_proof(properties) {
-        result_str.push_str(&format!("Failed Checks: {MSG_FP_PROOF_NOT_RUN}\n"));
+    for failure in footprint_failures(properties) {
+        result_str.push_str(&format!("Failed Checks: {}\n", failure.message));
     }
 
     let verification_result = if status == VerificationStatus::Success {
@@ -481,8 +473,7 @@ fn gated_message(properties: &[Property]) -> Option<String> {
     });
     (!failed.is_empty()
         && !undecided
-        && vacuous_footprint_stubs(properties).is_empty()
-        && !unchecked_footprint_proof(properties)
+        && footprint_failures(properties).is_empty()
         && failed.iter().all(|prop| prop.property_class() == FOOTPRINT_GATE_CLASS))
     .then(|| {
         "** GATED: the only failed checks are footprint gate checks: the harness relies on \
@@ -491,10 +482,50 @@ fn gated_message(properties: &[Property]) -> Option<String> {
     })
 }
 
+/// A failure of a harness that kani-driver derives from its footprint covers
+/// (`footprint_failures`), and that no failed property records.
+pub struct FootprintFailure {
+    /// The identifier of the rule, for SARIF and the JSON export.
+    pub rule: &'static str,
+    /// What the rule checks, for SARIF.
+    pub summary: &'static str,
+    /// The explanation, which the text output prints after "Failed Checks: ".
+    pub message: String,
+}
+
+/// The failures that the footprint covers of `properties` show: a footprint stub's call that an
+/// execution reaches and none returns from (`vacuous_footprint_stubs`), and a footprint proof in
+/// which no execution runs the proof's check (`unchecked_footprint_proof`). Each fails the
+/// harness, even one that expects a panic, and none is GATED.
+pub fn footprint_failures(properties: &[Property]) -> Vec<FootprintFailure> {
+    let mut failures: Vec<FootprintFailure> = vacuous_footprint_stubs(properties)
+        .into_iter()
+        .map(|site| FootprintFailure {
+            rule: "kani.aliasing.footprint_stub_vacuous",
+            summary: "An execution reaches the call that a footprint stub replaces, and none \
+                      returns from it",
+            message: format!(
+                "Kani's aliasing checks cannot check the code after the call {site} that a \
+                 footprint stub replaces: an execution reaches the call and none returns from it, \
+                 so the stub's postcondition holds for none of the values it produces, and every \
+                 check after the call would hold vacuously"
+            ),
+        })
+        .collect();
+    if unchecked_footprint_proof(properties) {
+        failures.push(FootprintFailure {
+            rule: "kani.aliasing.footprint_proof_unchecked",
+            summary: "No execution of a footprint proof's harness runs the proof's check",
+            message: MSG_FP_PROOF_NOT_RUN.to_string(),
+        });
+    }
+    failures
+}
+
 /// The call sites of footprint stubs (`kani_metadata::FOOTPRINT_CALL_COVER_PREFIX`) that an
 /// execution reaches and none returns from: there, the stub's postcondition holds for none of the
 /// values it produces, so the checks after the call would hold vacuously. Such a harness fails.
-pub fn vacuous_footprint_stubs(properties: &[Property]) -> Vec<String> {
+fn vacuous_footprint_stubs(properties: &[Property]) -> Vec<String> {
     let satisfied = |prefix: &str| -> std::collections::BTreeSet<String> {
         properties
             .iter()
@@ -518,7 +549,7 @@ const MSG_FP_PROOF_NOT_RUN: &str = "Kani's aliasing checks cannot check this pro
 /// check (`kani_metadata::FOOTPRINT_PROOF_CHECK_COVER` satisfied): the harness calls the function
 /// only inside a contract clause, which runs its original body, or on no path that returns from
 /// the call, so the proof checks no footprint. Such a harness fails, even if it expects a panic.
-pub fn unchecked_footprint_proof(properties: &[Property]) -> bool {
+fn unchecked_footprint_proof(properties: &[Property]) -> bool {
     let covers = |description: &'static str| {
         properties.iter().filter(move |prop| {
             prop.is_footprint_cover_property() && prop.description == description
@@ -659,6 +690,9 @@ pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
 }
 
 /// The line reporting a vacuous harness, if `prop` is a cover that makes it vacuous.
+/// The identifier of the rule of `vacuity_message`, for SARIF and the JSON export.
+pub const VACUITY_RULE: &str = "kani.autoharness.vacuous";
+
 pub fn vacuity_message(prop: &Property) -> Option<String> {
     let function = prop.description.strip_prefix(VACUITY_COVER_DESC)?;
     is_vacuous_harness_cover(prop)

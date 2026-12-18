@@ -3,7 +3,7 @@
 
 use crate::call_cbmc::ExitStatus;
 use crate::cbmc_output_parser::{CheckStatus, Property, SourceLocation, TraceItem};
-use crate::cbmc_property_renderer::vacuity_message;
+use crate::cbmc_property_renderer::{VACUITY_RULE, footprint_failures, vacuity_message};
 use crate::harness_runner::HarnessResult;
 use crate::session::KaniSession;
 use anyhow::{Context, Result};
@@ -183,13 +183,28 @@ impl SarifLog {
                         });
                     }
                     for text in properties.iter().filter_map(vacuity_message) {
-                        let rule_id = "kani.autoharness.vacuous";
+                        let rule_id = VACUITY_RULE;
                         let desc = "No generated input reaches the function under test";
                         rules.entry(rule_id.to_string()).or_insert_with(|| ReportingDescriptor {
                             id: rule_id.to_string(),
                             short_description: Message { text: desc.to_string() },
                         });
                         sarif_results.push(harness_level_result(harness, rule_id, &text));
+                    }
+                    // The failures that the footprint covers show, which no failed property
+                    // records.
+                    for failure in footprint_failures(properties) {
+                        rules.entry(failure.rule.to_string()).or_insert_with(|| {
+                            ReportingDescriptor {
+                                id: failure.rule.to_string(),
+                                short_description: Message { text: failure.summary.to_string() },
+                            }
+                        });
+                        sarif_results.push(harness_level_result(
+                            harness,
+                            failure.rule,
+                            &failure.message,
+                        ));
                     }
                 }
                 Err(exit_status) => {
