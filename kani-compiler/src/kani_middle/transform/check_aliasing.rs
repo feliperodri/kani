@@ -72,7 +72,7 @@ use crate::kani_middle::{
 };
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
-use rustc_public::abi::{FieldsShape, Scalar, TagEncoding, VariantsShape};
+use rustc_public::abi::{FieldsShape, FnAbi, Scalar, TagEncoding, VariantsShape};
 use rustc_public::mir::alloc::{AllocId, GlobalAlloc};
 use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
@@ -5918,6 +5918,78 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         tags
     }
 
+    /// What the caller knows of the types its callee declares, for the retags Miri performs at the
+    /// caller's types (`caller_type_retags`, `caller_return_retags`): `Some(Some(abi))` for a
+    /// direct call of a function with a body, whose parameter and return types `abi` gives;
+    /// `Some(None)` for a call through a function pointer, whose callee may declare other types
+    /// than the pointer's (a transmuted function pointer); `None` where neither applies: a call
+    /// through `dyn`, whose receiver Miri passes as a raw pointer and whose other types are the
+    /// trait method's on both sides, an intrinsic, a foreign function or one of Kani's.
+    fn callee_declared_types(&self, body: &MutableBody, func: &Operand) -> Option<Option<FnAbi>> {
+        if is_fn_ptr(func.ty(body.locals()).unwrap()) {
+            return Some(None);
+        }
+        let instance = direct_callee(body, func)?;
+        if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() {
+            return None;
+        }
+        Some(Some(instance.fn_abi().ok()?))
+    }
+
+    /// The retags at the caller's type of the references and `Box`es in a call's destination,
+    /// where the callee may declare another return type: Miri copies the returned value into the
+    /// caller's place once the callee's frame is popped (`return_from_current_stack_frame`,
+    /// `copy_op_allow_transmute`), validating it at the callee's return type, which the callee's
+    /// own return retags model (`return_retags`), then at the caller's type when the two differ,
+    /// retagging it again under the default mode, with no protector. Only for a call through a
+    /// function pointer (a `fn() -> *mut u8` transmuted to `fn() -> &'static mut u8` returns a raw
+    /// pointer that the caller then holds as a reference) and for a direct call whose callee
+    /// declares another return type (`callee_declared_types`). Where a function pointer's callee
+    /// declares the same type, this retag repeats the callee's: the callee's new tag is held by
+    /// nothing but the returned value, which then holds the child instead, a child without
+    /// protector of a tag nothing else reaches, which allows and forbids the same accesses.
+    /// `tags` are the destination's tags after the call: the tag local of each of its pointers
+    /// (by path), which each retag replaces with its new tag. A pointer the tracked paths leave
+    /// out, or one without a tag local, fails as unsupported where Miri retags it, as for the
+    /// return retags.
+    fn caller_return_retags(
+        &self,
+        body: &mut MutableBody,
+        func: &Operand,
+        destination: &Place,
+        tags: &[(Vec<PathElem>, Local)],
+        after: &mut Vec<Action>,
+    ) {
+        let dest_ty = destination.ty(body.locals()).unwrap();
+        let Some(abi) = self.callee_declared_types(body, func) else { return };
+        if abi.is_some_and(|abi| abi.ret.ty == dest_ty)
+            || !self.is_sized(dest_ty)
+            || !self.may_hold_retag(dest_ty, MAX_RETAG_SEARCH_DEPTH)
+        {
+            return;
+        }
+        let (paths, mut untracked) = self.copy_retag_paths(destination, dest_ty);
+        for path in paths {
+            let Some(kind) = self.retag_kind(dest_ty, &path) else { continue };
+            let tag_local =
+                tags.iter().find(|(tag_path, _)| *tag_path == path).map(|(_, local)| *local);
+            match (tag_local, self.path_place_from(destination, dest_ty, &path)) {
+                (Some(tag_local), Some((ptr, guard))) => after.extend(self.retag(
+                    body,
+                    &ptr,
+                    kind,
+                    TagValue::Local(tag_local),
+                    tag_local,
+                    false,
+                    guard,
+                )),
+                (None, Some((_, guard))) => untracked.push(guard),
+                (_, None) => untracked.push(vec![]),
+            }
+        }
+        untracked_copy_retags(untracked, MSG_UNTRACKED_RETURN_RETAG, after);
+    }
+
     /// The retags at the caller's type of the arguments that the callee declares at another type.
     /// Miri passes each argument by a typed copy into the callee's parameter, which it validates
     /// at both types when they differ, retagging the references and `Box`es in it at each, with
@@ -5946,17 +6018,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         args: &[Operand],
         before: &mut Vec<Action>,
     ) -> Vec<(usize, Vec<PathElem>, Local)> {
-        // The callee's parameter types, unless the call goes through a function pointer.
-        let abi = if is_fn_ptr(func.ty(body.locals()).unwrap()) {
-            None
-        } else {
-            let Some(instance) = direct_callee(body, func) else { return vec![] };
-            if instance.is_foreign_item() || KaniFunction::try_from(instance).is_ok() {
-                return vec![];
-            }
-            let Ok(abi) = instance.fn_abi() else { return vec![] };
-            Some(abi)
-        };
+        let Some(abi) = self.callee_declared_types(body, func) else { return vec![] };
         let is_rust_call = func
             .ty(body.locals())
             .ok()
@@ -7304,6 +7366,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         )
                     });
                     let dest_ty = destination.ty(body.locals()).unwrap();
+                    let dest_paths = self.flat_paths(dest_ty);
                     let targets: Vec<(usize, Local)> = path_key(destination)
                         .map(|(local, prefix)| {
                             self.flat_paths(dest_ty)
@@ -7317,6 +7380,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let dest_targets = targets.clone();
                     // In the proof of a footprint, no tag of the caller is above a new allocation
                     // (`watched_fp_alloc`: the havoc of the caller's state filled no slot there).
                     if is_allocator && self.fp.proof_unit {
@@ -7407,6 +7471,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         }
                     }
                     self.write(body, destination, &mut after);
+                    // The destination's tags after the call, for its retags at the caller's type:
+                    // the tag locals that took the returned tags, in memory or not.
+                    let dest_tags: Vec<(Vec<PathElem>, Local)> = if dest_in_memory {
+                        ret_tags
+                            .iter()
+                            .filter_map(|(path, tag)| match tag {
+                                TagValue::Local(local) => Some((path.clone(), *local)),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        dest_targets
+                            .iter()
+                            .map(|(index, local)| (dest_paths[*index].clone(), *local))
+                            .collect()
+                    };
+                    self.caller_return_retags(body, func, destination, &dest_tags, &mut after);
                     if dest_in_memory {
                         self.store_tags(destination, dest_ty, ret_tags, &mut after);
                     }
