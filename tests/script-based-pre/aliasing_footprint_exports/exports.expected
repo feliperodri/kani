@@ -1,0 +1,5 @@
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
+sarif: a result for each footprint failure
+json: clause_only fails with the reason kani.aliasing.footprint_proof_unchecked
+json: after_call fails with the reason kani.aliasing.footprint_stub_vacuous
+json: check_get verifies, with no failure reasons
