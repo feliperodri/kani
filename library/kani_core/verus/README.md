@@ -365,10 +365,53 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   tree; both report (`lemma_first_init_i`, `lemma_cfinit_rep`). The check's choices are the
   instance's before the first loop entry, and after it the instance's when it fills `W` or `T`,
   else none (`cchk_i`). Conclusion (`ccatch_i`): under theorem 28's hypotheses, for any start,
-  any number of exposure slots, any pointers created from integers and any roots `rts(i, de)`,
-  some instance reports at `m` (theorem 19) and, whatever pointers the paths reset after the
-  first loop head (`crho0`: only heads reset pointers), some path of the check as CBMC runs it
-  reports. `theorem_kcontract_int_frames`: the same with the frame model.
+  any number of exposure slots, any pointers created from integers and any roots `rts(i, de,
+  rc)` of the state `de` where the path enters the execution and of the roots `rc` of the
+  execution around it (a loop inside another one in the same function keeps only the slots of
+  the enclosing loop's `inits`), some instance reports at `m` (theorem 19) and, whatever pointers
+  the paths reset after the first loop head (`crho0`: only heads reset pointers), some path of
+  the check as CBMC runs it reports. `theorem_kcontract_int_frames`: the same with the frame
+  model.
+- `watched_kroots.rs`: the roots as the wrappers compute them, and why the base pass and the
+  step pass of one loop execution use the same ones. `kroots` is the masks
+  `watched_aliasing_loop_roots` and the root functions of `aliasing_watched.rs` compute from
+  the roots' codes, whether each root reaches the tracked byte, and the slots' state, bounded by
+  the enclosing loop's `inits`. The check's steps keep the slots a state filled, with their
+  ancestors and trees, and the trees only grow (`kroot_keep`, `lemma_cnext_i_keep`,
+  `lemma_crun_i_keep`). So the masks the step pass computes in the state the base pass left
+  agree with those of the snapshot on the slots it filled (`lemma_kroots_keep`), which gives the
+  same head and latch check (`lemma_kroots_step_head`, from `lemma_khead_roots` and
+  `lemma_klatch_roots`), when every root's code names filled slots of an existing tree
+  (`kroots_ok`). It does whenever the code is the check's code of a tag the instance knows, as
+  `crel_i` relates them (`lemma_ccode_root_ok`), or the unknown tag.
+- `watched_kvals.rs`: the checked iteration's values, on the program's state alone. `VRun`
+  gives, for each loop execution of `lx`, the program's values at each head (`at`), the
+  locations each iteration writes (`all`, and `own` outside the executions inside it), and the
+  loop's write set, locals and invariant as CBMC's encoding sees them; `vrun_ok` states that an
+  iteration changes only what it writes. `vchecks` are the checks CBMC's encoding makes of an
+  iteration: its own writes are in the write set or the loop's locals, the write set of an
+  execution inside it is included in its own with its locals, the invariant holds where the
+  execution starts (`STEP`) and where the iteration ends. `vhead_ok` states that the havoc at
+  `STEP` can give the step pass the run's values at a head: they agree with the base pass's end
+  outside the write set and the locals, and the invariant holds there. One loop
+  (`lemma_vone_loop`): for an execution with none inside it, the havoc can give every head's
+  values, or the first iteration whose checks do not all pass fails one on a pass the havoc can
+  give (`vfail_reach`: the base pass for the first iteration, else the step pass from a head
+  whose values the havoc can give). Nested loops and loops in callees (`lemma_vnested`): for all
+  the run's loop executions, either each passes CBMC's checks, a path reaches its start with the
+  run's values, and the havoc can give every one of its heads' values (`vexec_ok`), or one of
+  CBMC's checks fails on a path that reaches it (`vfail_at`). The search follows the run
+  (`lemma_vtree_from`, `lemma_vtop_from`): the executions of an iteration in their order, each
+  from a start the path reaches (`vctx`: the executions before it in its place pass, and the
+  iteration it is in runs from the run's values), then the iteration's own checks. An execution
+  whose iterations pass, with the executions inside them, writes only in its write set and its
+  locals (`lemma_vtree_frame`), since CBMC includes an inner loop's write set in the enclosing
+  one's and an inner loop's locals are the enclosing loop's. `theorem_kcontract_vals` (theorem
+  31, and `theorem_kcontract_vals_frames` with the frame model): under theorem 30's hypotheses,
+  and for the program's values around the run's loop executions, theorem 30's conclusion holds,
+  and either the havoc can give its path the run's values at every head it uses, from starts it
+  reaches with the run's values, or one of CBMC's checks of the loop contracts fails on a path
+  of CBMC's program. Either way Kani reports.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -440,7 +483,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3096 verified, 0 errors`, and `3115 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3151 verified, 0 errors`, and `3170 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -456,9 +499,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3096 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3115 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3258
+verus library/kani_core/verus/watched_monitor.rs                                   # 3151 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3170 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3313
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -814,7 +857,7 @@ the theorems leave to the instrumentation and to tests:
   `conflicted` bits itself, since the callee's `monitor_return` clears only the returning
   frame's tags: that clearing is a trusted step. A5 (`a5_frames` in `watched_wild.rs`: after a
   protector end, every tag created later and still protected has its own end before the next
-  event that is not a protector end) follows from it; Part E's theorems 16 to 30 assume
+  event that is not a protector end) follows from it; Part E's theorems 16 to 31 assume
   `a5_frames`, and their `_frames` versions the frame model.
 - That Kani's check of a loop with a contract runs the paths of theorems 22 to 30. CBMC checks
   such a loop by running its first iteration from the state where the loop starts, and then the
@@ -833,19 +876,49 @@ the theorems leave to the instrumentation and to tests:
   reports or reaches its step pass. What remains
   assumed: that the havoc can give the checked iteration the run's values at the head it stands
   for (the invariant holds at every head of the run, and the write set holds what the loop
-  writes).
-- That the roots of a loop execution are a function of the state where the path enters it, as
-  theorems 28 and 30 take them (`rts(i, de)`). The head computes them from the codes of the
-  tags of the pointers the loop does not write (`watched_aliasing_loop_root_tag`), and from the
-  slots' tags and ancestors (`watched_holders`) and wildcard trees, which theorem 28's runs do
-  not have. The step pass computes them at its own head, after `STEP`. If the
-  havoc leaves the monitor's state as the base pass left it, the slots filled at the entry hold
-  the same tags with the same ancestors there, so the step pass's roots agree with the base
-  pass's at those slots, and the head and the latch read no other bit (`lemma_khead_roots`,
-  `lemma_klatch_roots`). The other theorems take the roots fixed for each execution (`r`,
-  `rts(i)`), the same on every path. With exposure slots (theorems 23, 26 and 29) this is
-  assumed: the roots a head computes could depend on the slot choices made before it, which
-  follow the path's plan, and the plan reads the roots.
+  writes). Theorem 31 (`watched_kvals.rs`) proves it from the model below, for every loop
+  execution of the run, nested ones and those in callees included: the havoc can give every
+  head's values, from a start a path reaches with the run's values, or a check of CBMC's
+  encoding fails on a path that reaches it (`lemma_vnested`), which is a report too. What it
+  leaves trusted is that a path through heads whose values the havoc can give, from starts it
+  reaches with the run's values, runs the run's events there: theorem 30's paths, with the
+  check's choices, and the path to a failing check of CBMC's are then paths of CBMC's program.
+- That the wrappers compute a loop's roots as `kroots` says (`watched_kroots.rs`, a
+  transcription of `watched_aliasing_loop_roots` and the root functions in
+  `aliasing_watched.rs`), that a root's tag local holds the check's code of its tag or the
+  unknown tag, and that the havoc at `STEP` leaves Kani's own state (the monitor's statics, the
+  roots' tag locals) and the roots' pointers as the base pass left them. CBMC's write set holds
+  only targets that the loop's function names, and the monitor's statics appear only in the
+  `__VERIFIER_kani_*` functions, which CBMC neither instruments nor checks; the roots are pointers
+  the loop does not write (a write set that still holds one, through a struct whose field the
+  loop writes, is the checked iteration's question above). From these, theorem 30's roots
+  `rts(i, de, rc)` are the code's: the base pass computes them in the snapshot, and the step
+  pass's, in the state the base pass left, give the same head and latch check
+  (`lemma_kroots_step_head`). Theorems 23, 26 and 29 take the roots fixed for each execution
+  and theorem 28 a function of the snapshot alone, which a loop inside another one no longer
+  is; theorem 30 covers their runs.
+- That `watched_kvals.rs`'s model is CBMC's and the program's. CBMC's encoding of a loop
+  contract makes the checks `vchecks` states and havocs only the write set, which its locals
+  join as the loop declares them. The invariant is a predicate on the program's values at the
+  head, and on those where the execution started for what `on_entry` names; evaluating it
+  changes no program value. From the same values outside the loop's locals, an iteration
+  does what the run's did (Kani's code generation keeps the program's semantics, and the
+  instrumentation never changes the program's values). A loop's locals are dead at its heads:
+  they are the variables the loop declares, each written before it is read; a value the loop
+  carries across iterations is in a variable set before the loop, which codegen declares at
+  the function's entry and the write set holds
+  (`tests/expected/loop-contract/loop_carried_local_havocked.rs`). Loops do not allocate: the
+  write set CBMC makes for a loop never allows allocation, so a loop with a contract that
+  allocates never verifies (`tests/expected/loop-contract/loop_contract_allocation_fails.rs`).
+  Kani's state is outside the havoc (the previous item). A head is a visit of the loop's head,
+  as for `lx`: a loop that exits by a `break` does so in code after its last head, which `lx`
+  counts after the execution with the loops it runs, and where CBMC checks no invariant; CBMC
+  checks those loops' write sets and writes against the exiting loop's write set, which is
+  included in the enclosing one's or fails that inclusion's check. A loop in a function called
+  inside an iteration is inside that iteration: CBMC passes the loop's write set to the call
+  (`tests/expected/loop-contract/loop_modifies_callee_loop_inclusion.rs`). A failed assertion
+  does not stop a path of CBMC's program; Kani's own checks assume what they assert, so a path
+  the model takes stops early only after one of them reports.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,

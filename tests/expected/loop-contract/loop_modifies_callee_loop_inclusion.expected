@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "Check assigns clause inclusion for loop bump.0"\
+in function bump
+
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

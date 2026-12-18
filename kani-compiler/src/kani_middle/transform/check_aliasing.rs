@@ -65,7 +65,7 @@ use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction,
 };
 use crate::kani_middle::transform::check_uninit::{is_harness, raw_ptr_arg};
-use crate::kani_middle::transform::rustc_intrinsics::is_panic_function;
+use crate::kani_middle::transform::rustc_intrinsics::{fmt_derive_helper_model, is_panic_function};
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
@@ -484,6 +484,11 @@ pub struct AliasingPass {
     /// functions a loop calls reads the bodies rustc built, so the heads of loops with contracts
     /// forget every stored tag.
     pub replaces_bodies: bool,
+    /// Whether every function with a contract runs its original body in this unit
+    /// (`contracts_run_original`), which `ReadOnlyCheck` uses to read their bodies.
+    pub contracts_original: bool,
+    /// The results of `ReadOnlyCheck` for the functions it read, by function.
+    pub read_only_cache: HashMap<Instance, bool>,
 }
 
 /// Whether `unit` replaces function bodies: stubs, or a harness that replaces functions by their
@@ -496,6 +501,20 @@ pub fn unit_replaces_bodies(unit: &CodegenUnit) -> bool {
                 .def
                 .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()])
                 .is_empty()
+        })
+}
+
+/// Whether every function with a contract runs its original body in `unit`: contracts are not
+/// asserted (`--no-assert-contracts`), and no harness of the unit checks a contract
+/// (`proof_for_contract`, or an automatic harness) or replaces a function by one (`stub_verified`).
+/// The contract pass then sets every contract's mode to `ORIGINAL` (`FunctionWithContractPass`).
+pub fn contracts_run_original(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> bool {
+    queries.args().no_assert_contracts
+        && !matches!(queries.args().reachability_analysis, ReachabilityType::AllFns)
+        && unit.harnesses.iter().all(|harness| {
+            let attrs = KaniAttributes::for_instance(tcx, *harness);
+            attrs.interpret_for_contract_attribute().is_none()
+                && attrs.interpret_stub_verified_attribute().is_empty()
         })
 }
 
@@ -910,9 +929,24 @@ impl TransformPass for AliasingPass {
             if fp.enabled { self.prepare_footprint_body(tcx, body, instance, &fp) } else { body };
         let dead_after_call = dead_after_call_temps(&body);
         let dead_at_storage_dead = dead_at_storage_dead(&body);
+        // Only with the watched-tag monitor (the tag-table monitor keeps its entry tags), not where
+        // the unit replaces bodies (the check reads the callees' bodies rustc built), not with
+        // footprint contracts (whose proofs and stubs describe a function's entry retags and
+        // protectors), and only for a function whose callers pass exactly its parameters' types:
+        // not a shim, nor a closure body, which `FnMut::call_mut` and `FnOnce::call_once` of an
+        // `Fn` closure reach with `&mut F` where it takes `&F`.
+        let read_only_entry = self.watched
+            && !self.replaces_bodies
+            && !fp.enabled
+            && matches!(instance.kind, InstanceKind::Item)
+            && arg_layout(tcx, instance) == ArgLayout::Locals
+            && !may_hold_pointer(tcx, body.locals()[0].ty)
+            && ReadOnlyCheck::new(tcx, &mut self.read_only_cache, self.contracts_original)
+                .body_reads_only(&body, 0);
         let mut body = MutableBody::from(body);
         let stub_start = fp.stub.is_some() && holds_stub_start(&body);
         let mut instrumenter = Instrumenter::new(tcx, &body, instance, self);
+        instrumenter.read_only_entry = read_only_entry;
         instrumenter.dead_after_call = dead_after_call;
         instrumenter.dead_at_storage_dead = dead_at_storage_dead;
         instrumenter.spec_locals = loop_invariant_locals(tcx, body.blocks(), body.locals());
@@ -2281,6 +2315,17 @@ struct Instrumenter<'a, 'tcx> {
     dead_after_call: HashSet<Local>,
     /// References whose tag can be dropped when their storage ends (`dead_at_storage_dead`).
     dead_at_storage_dead: HashSet<Local>,
+    /// References created only to be passed to a call whose callee retags them with a protector
+    /// where it starts, with nothing between that could change their permission: they get the
+    /// tag of the pointer they are created through (`pass_through_reborrows`). Each with the place
+    /// it is created through, which the roots of a loop see as a reborrow's (`loop_roots`).
+    pass_through: HashMap<Local, Place>,
+    /// Whether no execution of the function writes or frees memory (`ReadOnlyCheck`) and its
+    /// result holds no pointer: its entry retags then only read the arguments' referents, as the
+    /// parameters' types give them (not the `UnsafeCell` bytes of a shared reference), with no new
+    /// tag and no protector (see `run`). Only for functions that are not shims or closure bodies,
+    /// whose callers pass exactly the parameters' types, with the watched-tag monitor.
+    read_only_entry: bool,
     /// The locals of loop invariants (`loop_invariant_locals`), which are not instrumented.
     spec_locals: HashSet<Local>,
     /// The bindings of loop modifies clauses (`loop_modifies_bindings`), whose values are not
@@ -2387,6 +2432,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             ret_fresh: vec![],
             dead_after_call: HashSet::new(),
             dead_at_storage_dead: HashSet::new(),
+            pass_through: HashMap::new(),
+            read_only_entry: false,
             spec_locals: HashSet::new(),
             modifies_bindings: HashSet::new(),
             modifies_temps: HashSet::new(),
@@ -2575,7 +2622,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             entry_retags.clear();
             entry_unsupported.clear();
         }
-        self.protector_tags = entry_retags.iter().map(|(.., protector)| *protector).collect();
+        // A function that only reads and returns no pointer gets no entry tags and no protectors
+        // (`read_only_entry`): see where the entry retags are inserted.
+        self.protector_tags = if self.read_only_entry {
+            vec![]
+        } else {
+            entry_retags.iter().map(|(.., protector)| *protector).collect()
+        };
         // The copy of the returned value into the caller's place retags it (`return_retags`).
         let may_create_tags = !entry_retags.is_empty()
             || self.may_hold_retag(body.locals()[0].ty, MAX_RETAG_SEARCH_DEPTH)
@@ -2637,6 +2690,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 && !self.address_taken.contains(local)
                 && !shared_tag.contains(local)
         });
+        let parents;
+        (self.pass_through, parents) = self.pass_through_reborrows(body);
+        // They hold the tag of the reference they are created through, which therefore is not
+        // dropped where that reference dies either (as for `shared_tag`).
+        for local in self.pass_through.keys().chain(&parents) {
+            self.dead_after_call.remove(local);
+            self.dead_at_storage_dead.remove(local);
+            self.owned_temps.remove(local);
+        }
 
         // Collect the instrumentation of the original instructions, then insert it from the last
         // instruction to the first so that earlier positions stay valid.
@@ -2971,6 +3033,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         self.drop_reached.clear();
         // The pointers that have each tag local's tag, for the roots (`loop_roots`).
         let root_ptrs = self.root_pointers(body);
+        // The places the references passed through to calls are created through, by the tag
+        // locals of the references, for the roots (`loop_roots`).
+        let through: HashMap<Local, Place> = self
+            .pass_through
+            .iter()
+            .filter_map(|(local, place)| {
+                Some((self.dest_tag(&Place::from(*local))?, place.clone()))
+            })
+            .collect();
         // The pointers each loop saves where it starts, for the objects its head forgets.
         let mut loop_saves: HashMap<Local, Vec<(Local, Place)>> = HashMap::new();
         // The binding of each loop's `#[kani::loop_modifies]` clause, if it has one.
@@ -3020,6 +3091,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 &carried_tags,
                 loads_kept,
                 &root_ptrs,
+                &through,
                 &mutated,
             );
             // What the head forgets of the tags stored in memory. CBMC havocs what the loop may
@@ -3240,7 +3312,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             work.push((source, actions, vec![]));
         }
         if self.pass.watched {
-            self.may_exposed = Some(self.exposed_tag_locals(body, &work, &entry_retags));
+            // Without entry tags, the arguments' tag locals keep the caller's tags, which may be
+            // `EXPOSED_TAG`.
+            let retags: &[_] = if self.read_only_entry { &[] } else { &entry_retags };
+            self.may_exposed = Some(self.exposed_tag_locals(body, &work, retags));
         }
         // Recursion: a recursive function whose footprint keeps pointers or frees memory fails
         // closed in its proof and at the stubs of its inner calls there (the induction covers
@@ -3520,6 +3595,42 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // returns (strongly for references).
         // The retag reads the caller's tag, which may be `EXPOSED_TAG` (`entry_parents`).
         for (place, guard, kind, tag_local, protector) in entry_retags {
+            // A function whose executions only read memory and create references, and whose result
+            // holds no pointer (`read_only_entry`): the retag keeps only its read, through the
+            // caller's tag, and the function's accesses go through that tag. While it runs, every
+            // event is a read (a retag reads too), and Tree Borrows reads are idempotent and
+            // commute: a child read changes no permission, a foreign read makes Active Frozen
+            // (undefined behavior if the Active tag is protected) and a protected Reserved
+            // conflicted, and leaves the others as they are. The entry tag's protector would add
+            // undefined behavior only at a foreign write to the protected bytes, their
+            // deallocation, a write through the tag once conflicted, or a foreign read once the tag
+            // is Active: never written, the tag is never Active, and nothing here writes or frees.
+            // Its end reads through the tag, which repeats the entry read with only reads between.
+            // Through the caller's tag, each access is the same access as through the entry tag for
+            // every tag outside the entry tag's subtree, and the entry tag, fresh and never written,
+            // would forbid none of them. Nothing derived from the entry tag outlives the call: the
+            // result holds no pointer and the function stores none. The read stays, so an
+            // invalidated argument is still undefined behavior.
+            if self.read_only_entry {
+                let mut referent = place.clone();
+                referent.projection.push(ProjectionElem::Deref);
+                let actions = self.reborrow(
+                    body,
+                    &referent,
+                    TagValue::Local(tag_local),
+                    None,
+                    kind.is_shared,
+                    false,
+                    !kind.is_box,
+                    guard,
+                );
+                self.entry_parents.insert(tag_local);
+                for action in actions {
+                    self.insert(body, action, &mut source, InsertPosition::Before);
+                }
+                self.entry_parents.clear();
+                continue;
+            }
             let actions =
                 self.retag(body, &place, kind, TagValue::Local(tag_local), tag_local, true, guard);
             self.entry_parents.insert(tag_local);
@@ -4734,6 +4845,179 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // `Return` mentions the returned value without mutating it.
         let ret = ret_fresh_writes && uses.reads[0] == returns && unshared(0);
         (temps, ret)
+    }
+
+    /// The references of `dead_after_call` that need no tag of their own: each is created by a
+    /// reborrow, with a new tag, in the block whose call then consumes it, where the callee, which
+    /// the checks instrument, retags it with a protector when it starts (Miri's function-entry
+    /// retag). Such a reborrow and that retag give the reference two tags, the reborrow's, held by
+    /// nothing but the reference until the call consumes it, and its child, the callee's: both
+    /// read the referent through their parent, and the child starts with the permission of a fresh
+    /// reference of the same type, with a protector. Without the reborrow's tag, the callee's retag
+    /// reads the same bytes through the reborrow's parent and gives the child to it. That allows
+    /// and forbids the same accesses:
+    /// - between the reborrow and the callee's retag only reads happen (the statements after the
+    ///   reborrow are moves, copies and constants between locals outside memory, with no retag,
+    ///   or have no effect; nothing is passed in place; the call reads its `copy` arguments and
+    ///   the callee's retags only read), which leave a fresh reference's permission as it was and
+    ///   are each the same read either way, so the retag's read through the reborrow's tag is the
+    ///   read through its parent (it cannot fail where that one does not, the reborrow's tag being
+    ///   fresh). The statements between also leave the exposed tags as they were: a read through
+    ///   a pointer made from an integer passes if a tag exposed when it runs allows it, so after
+    ///   an exposing cast between them (`&raw const x as usize` as another argument) the callee's
+    ///   read could pass where the reborrow's fails. Any other statement ends the window;
+    /// - after it, nothing accesses memory through the reborrow's tag itself, so every access is
+    ///   local to both tags or foreign to both, and the reborrow's tag, which started with the
+    ///   child's permission and has no protector, forbids nothing the child allows.
+    ///
+    /// The read the reborrow does is the retag's, which then comes right after it with only reads
+    /// between: the reborrow keeps no read either.
+    ///
+    /// If the callee only reads (`read_only_entry`), its entry retag is only its read: neither tag
+    /// is created, and the argument of `read_only_entry` covers both, fresh and never written.
+    ///
+    /// Only for direct calls of a function with a body that the checks instrument (not a Kani
+    /// function, an intrinsic, a foreign function, a shim, a function that cannot return, or a
+    /// `Formatter` helper that `RustcIntrinsicsPass` sends to a Kani model after this pass,
+    /// `fmt_derive_helper_model`, so that the body the checks instrument does not run) whose
+    /// argument slot for the reference is one the callee reads its tag from (`arg_slots`, below
+    /// `MAX_ARG_TAGS`): its entry retag is certain. And only if the reference's type is exactly the
+    /// type of the callee's parameter: the entry retag then reads the same bytes and gives the
+    /// same permission as the reborrow. A call can pass another type: `FnMut::call_mut` of an `Fn`
+    /// closure resolves to the closure's body, which takes `&F` where the caller passes `&mut F`,
+    /// so that the entry retag reads no `UnsafeCell` byte and is Frozen where the reborrow is
+    /// Reserved, and the reborrow's own checks would be lost. A call whose `move` arguments or destination
+    /// are not locals outside memory may pass places in place, whose protection writes them
+    /// before the callee starts (`in_place_protections`), so it is left out.
+    ///
+    /// Only for the watched-tag monitor, which drops no tag: the tag-table monitor drops the
+    /// callee's entry tag with the reborrow's after the call (`aliasing_drop_tag` drops every tag
+    /// from the given one up), so without the reborrow's tag it would keep every call's entry tag
+    /// and run out of tags. And not with footprint contracts: their machinery has no entry retags
+    /// (`FpContext::transparent`), and their proofs and stubs describe the retags a call makes.
+    ///
+    /// Returns the references, each with the place it is created through, and the locals of
+    /// those places.
+    fn pass_through_reborrows(
+        &self,
+        body: &MutableBody,
+    ) -> (HashMap<Local, Place>, HashSet<Local>) {
+        if !self.pass.watched || self.fp.enabled {
+            return (HashMap::new(), HashSet::new());
+        }
+        let dropped: HashSet<Local> = body
+            .blocks()
+            .iter()
+            .filter_map(|block| match &block.terminator.kind {
+                TerminatorKind::Drop { place, .. } => Some(place.local),
+                _ => None,
+            })
+            .collect();
+        let outside_memory = |local: Local| {
+            !self.address_taken.contains(&local)
+                && !self.in_memory.contains(&local)
+                && !dropped.contains(&local)
+        };
+        let plain = |place: &Place| place.projection.is_empty() && outside_memory(place.local);
+        let mut pass_through = HashMap::new();
+        let mut parents = HashSet::new();
+        for block in body.blocks() {
+            let TerminatorKind::Call { func, args, destination, .. } = &block.terminator.kind
+            else {
+                continue;
+            };
+            let Some(instance) = direct_callee(body, func) else { continue };
+            if !matches!(instance.kind, InstanceKind::Item)
+                || instance.is_foreign_item()
+                || !instance.has_body()
+                || !is_instrumented(instance)
+                || is_panic_only(instance)
+                || fmt_derive_helper_model(&self.tcx, instance.def.def_id()).is_some()
+                || !plain(destination)
+                || args.iter().any(|arg| matches!(arg, Operand::Move(place) if !plain(place)))
+            {
+                continue;
+            }
+            let layout = arg_layout(self.tcx, instance);
+            // The types of the callee's parameters, as its body declares them: the first one is
+            // also the environment of a closure body, whose callers pass the other arguments as a
+            // tuple.
+            let mut params: Option<Vec<Ty>> = None;
+            let mut slot = 0;
+            let mut candidates = vec![];
+            for (index, arg) in args.iter().enumerate() {
+                let ty = arg.ty(body.locals()).unwrap();
+                if let Operand::Move(place) = arg
+                    && place.projection.is_empty()
+                    && self.dead_after_call.contains(&place.local)
+                    && (layout == ArgLayout::Locals || index == 0)
+                    && slot < MAX_ARG_TAGS
+                    && self.retag_kind(ty, &[]).is_some()
+                    && params
+                        .get_or_insert_with(|| {
+                            instance.body().map_or(vec![], |callee| {
+                                callee.arg_locals().iter().map(|decl| decl.ty).collect()
+                            })
+                        })
+                        .get(index)
+                        == Some(&ty)
+                {
+                    candidates.push(place.local);
+                }
+                slot += self.flat_paths(ty).len();
+            }
+            for local in candidates {
+                let Some((position, parent)) =
+                    block.statements.iter().enumerate().find_map(|(position, stmt)| {
+                        match &stmt.kind {
+                            StatementKind::Assign(lhs, Rvalue::Ref(_, kind, place))
+                                if lhs.local == local
+                                    && lhs.projection.is_empty()
+                                    && self.ref_creates_tag(body, kind, place) =>
+                            {
+                                Some((position, place.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
+                else {
+                    continue;
+                };
+                // Between the reborrow and the call: moves, copies and constants between locals
+                // outside memory, with no retag, and statements with no effect. None accesses
+                // memory, creates a tag or exposes one; anything else, a cast or a reference
+                // in particular, ends the window.
+                let only_moves =
+                    block.statements[position + 1..].iter().all(|stmt| match &stmt.kind {
+                        StatementKind::Assign(
+                            lhs,
+                            Rvalue::Use(operand, rustc_public::mir::WithRetag::No),
+                        ) => {
+                            plain(lhs)
+                                && match operand {
+                                    Operand::Copy(place) | Operand::Move(place) => plain(place),
+                                    Operand::Constant(_) => true,
+                                    Operand::RuntimeChecks(_) => false,
+                                }
+                        }
+                        StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
+                            outside_memory(*local)
+                        }
+                        StatementKind::PlaceMention(place) => plain(place),
+                        StatementKind::Nop
+                        | StatementKind::FakeRead(..)
+                        | StatementKind::AscribeUserType { .. }
+                        | StatementKind::Coverage(_)
+                        | StatementKind::ConstEvalCounter => true,
+                        _ => false,
+                    });
+                if only_moves {
+                    parents.insert(parent.local);
+                    pass_through.insert(local, parent);
+                }
+            }
+        }
+        (pass_through, parents)
     }
 
     /// The retag of the pointer at `ptr` of kind `kind` and tag `parent`, without the new tag,
@@ -6172,6 +6456,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         let ty = place.ty(body.locals()).unwrap();
                         if self.ref_copies_parent_tag(borrow_kind, ty) {
                             // No new tag. `run` keeps the parent's tag alive for this copy.
+                            new_tag = Some(parent);
+                        } else if lhs.projection.is_empty()
+                            && self.pass_through.contains_key(&lhs.local)
+                        {
+                            // The callee's entry retag reads the same bytes through the same
+                            // parent and creates the reference's tag (`pass_through_reborrows`).
                             new_tag = Some(parent);
                         } else {
                             actions.extend(self.reborrow(
@@ -10248,6 +10538,12 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// give the tags that a write of the loop may be local to (see `aliasing_loop_root_tag`).
 /// `aliasing_loop_latch` checks the result where each iteration ends.
 ///
+/// A reference made only to be passed to a call has the tag of the pointer it is made through,
+/// with no reborrow of its own (`through`, by tag local, see `pass_through_reborrows`): its uses
+/// are those of a reborrow of the place it is made through. A reference to a local (such as the
+/// closure that the body of a loop becomes when its invariant uses `prev` or `on_entry`, which
+/// each iteration calls) then names the local's object, not the root tag of every allocation.
+///
 /// The tag of a pointer that the loop carries (`carried`, with footprints) is also a root
 /// with the value the head gives it: a use in an iteration may see that value, or one the
 /// iteration defined (the other pointers the loop assigns have the unknown tag at the head). With
@@ -10280,6 +10576,7 @@ fn loop_roots<'w>(
     carried: &HashSet<Local>,
     loads_kept: Option<&HashSet<Local>>,
     root_ptrs: &HashMap<Local, Place>,
+    through: &HashMap<Local, Place>,
     mutated: &HashSet<Local>,
 ) -> (Action, Action) {
     enum Def {
@@ -10336,8 +10633,14 @@ fn loop_roots<'w>(
                     let is_write = callees.all || callees.writes;
                     uses.extend(tags.iter().map(|tag| (tag.clone(), None, is_write, false)));
                 }
+                // A reference passed through to a call has the tag of the pointer it is created
+                // through (`through`, see `pass_through_reborrows`): its uses are those of a
+                // reborrow of that place. Without the place, the root tag of a local the
+                // reference points into would be a root that names no object.
                 Action::SetTag { tag_local, value } => {
-                    defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), None));
+                    defs.entry(*tag_local)
+                        .or_default()
+                        .push(Def::Tag(value.clone(), through.get(tag_local).cloned()));
                 }
                 Action::SetTags { assignments } => {
                     for (tag_local, value) in assignments {
@@ -11556,6 +11859,419 @@ impl<'a, 'tcx> PanicOnlyCheck<'a, 'tcx> {
             InstanceKind::LlvmIntrinsic | InstanceKind::Virtual { .. } => false,
         }
     }
+}
+
+/// Bounds on the call tree `ReadOnlyCheck` reads for one function: past them, the function counts
+/// as one that may write.
+const READ_ONLY_MAX_DEPTH: usize = 12;
+const READ_ONLY_MAX_BODIES: usize = 128;
+
+/// The intrinsics that compute a value, or only read memory, which a read-only function may call
+/// (`ReadOnlyCheck`). None writes or frees memory, exposes a pointer or runs other code.
+const READ_ONLY_INTRINSICS: &[&str] = &[
+    "add_with_overflow",
+    "align_of_val",
+    "arith_offset",
+    "assert_inhabited",
+    "assert_mem_uninitialized_valid",
+    "assert_zero_valid",
+    "assume",
+    "bitreverse",
+    "bswap",
+    "caller_location",
+    "cold_path",
+    "ctlz",
+    "ctlz_nonzero",
+    "ctpop",
+    "cttz",
+    "cttz_nonzero",
+    "discriminant_value",
+    "disjoint_bitor",
+    "exact_div",
+    "likely",
+    "min_align_of_val",
+    "mul_with_overflow",
+    "offset",
+    "ptr_guaranteed_cmp",
+    "ptr_metadata",
+    "read_via_copy",
+    "rotate_left",
+    "rotate_right",
+    "saturating_add",
+    "saturating_sub",
+    "size_of_val",
+    "sub_with_overflow",
+    "three_way_compare",
+    "transmute",
+    "transmute_unchecked",
+    "ub_checks",
+    "unchecked_add",
+    "unchecked_div",
+    "unchecked_mul",
+    "unchecked_rem",
+    "unchecked_shl",
+    "unchecked_shr",
+    "unchecked_sub",
+    "unlikely",
+    "wrapping_add",
+    "wrapping_mul",
+    "wrapping_sub",
+];
+
+/// The check behind `Instrumenter::read_only_entry`: whether no execution of a function, nor of
+/// anything it calls, writes or frees memory, exposes a pointer, or runs code the check cannot
+/// see. Reads of memory and the creation of references (which read) are allowed.
+///
+/// It accepts a body if, in every block reachable from its entry (the unwinding blocks, which
+/// Kani does not run, aside; a branch on a local that holds one known value wherever it is read,
+/// `constant_locals`, follows only that value's target):
+/// - every assignment writes a local whose address the body never takes, not through a pointer
+///   (no pointer can reach such a local), and its value is not a cast that exposes a pointer or
+///   makes one from an exposed address;
+/// - every other statement is a storage marker of such a local, an assumption or a no-op: not a
+///   write of a discriminant or `copy_nonoverlapping`;
+/// - every terminator is a jump, a branch, an assertion, a return, `Unreachable`, or a direct call
+///   that passes nothing in place (its `move` arguments are distinct such locals, and its
+///   destination is such a local too) of a panic (`is_panic_sink`, a failed assertion), of one of
+///   `READ_ONLY_INTRINSICS`, of the function that gives a contract's mode (`ORIGINAL` when
+///   `contracts_original`), or of a function with a body that the checks instrument and that the
+///   check accepts in turn (not a `Formatter` helper that `RustcIntrinsicsPass` sends to a Kani
+///   model, `fmt_derive_helper_model`).
+///
+/// Anything else rejects the body: drops (destructors), calls through pointers or `dyn`, foreign
+/// functions, shims, Kani's functions, other intrinsics (atomics, copies, volatile accesses),
+/// inline assembly, recursion. Writes through `Cell` or `UnsafeCell` are writes through pointers
+/// or calls of rejected intrinsics, so they reject it too.
+///
+/// It reads the MIR the compiler built (`Instance::body`) for the callees, so the pass does not use
+/// it in units that replace bodies (stubs, verified contracts).
+struct ReadOnlyCheck<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    cache: &'a mut HashMap<Instance, bool>,
+    /// Whether every contract runs its original body (`contracts_run_original`).
+    contracts_original: bool,
+    /// The functions being checked: a recursive call rejects the function.
+    active: HashSet<Instance>,
+    /// How many more bodies this check may read.
+    budget: usize,
+}
+
+impl<'a, 'tcx> ReadOnlyCheck<'a, 'tcx> {
+    fn new(
+        tcx: TyCtxt<'tcx>,
+        cache: &'a mut HashMap<Instance, bool>,
+        contracts_original: bool,
+    ) -> Self {
+        ReadOnlyCheck {
+            tcx,
+            cache,
+            contracts_original,
+            active: HashSet::new(),
+            budget: READ_ONLY_MAX_BODIES,
+        }
+    }
+
+    /// Whether no execution of `instance`, the body rustc built, writes or frees memory.
+    fn instance_reads_only(&mut self, instance: Instance, depth: usize) -> bool {
+        if let Some(known) = self.cache.get(&instance) {
+            return *known;
+        }
+        if depth > READ_ONLY_MAX_DEPTH || self.budget == 0 || !self.active.insert(instance) {
+            return false;
+        }
+        self.budget -= 1;
+        let accepted = instance.body().is_some_and(|body| self.body_reads_only(&body, depth));
+        self.active.remove(&instance);
+        debug!(function = ?instance.name(), accepted, "read-only check");
+        self.cache.insert(instance, accepted);
+        accepted
+    }
+
+    /// Whether no execution of `body` writes or frees memory. See the type.
+    fn body_reads_only(&mut self, body: &Body, depth: usize) -> bool {
+        let memory: HashSet<Local> = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|stmt| match &stmt.kind {
+                StatementKind::Assign(
+                    _,
+                    Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place),
+                ) if !has_deref(place) => Some(place.local),
+                _ => None,
+            })
+            .collect();
+        let outside = |place: &Place| !has_deref(place) && !memory.contains(&place.local);
+        let values = self.constant_locals(body, &memory);
+        let mut seen = HashSet::from([0usize]);
+        let mut todo = vec![0usize];
+        while let Some(bb) = todo.pop() {
+            let block = &body.blocks[bb];
+            for stmt in &block.statements {
+                let accepted = match &stmt.kind {
+                    StatementKind::Assign(lhs, rvalue) => {
+                        outside(lhs)
+                            && !matches!(
+                                rvalue,
+                                Rvalue::Cast(
+                                    CastKind::PointerExposeAddress
+                                        | CastKind::PointerWithExposedProvenance,
+                                    ..
+                                )
+                            )
+                    }
+                    StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
+                        !memory.contains(local)
+                    }
+                    StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
+                    | StatementKind::FakeRead(..)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType { .. }
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop => true,
+                    _ => false,
+                };
+                if !accepted {
+                    trace!(bb, kind = ?stmt.kind, "read-only check: statement rejected");
+                    return false;
+                }
+            }
+            let successors = match &block.terminator.kind {
+                TerminatorKind::Goto { target } => vec![*target],
+                TerminatorKind::SwitchInt { discr, targets } => {
+                    let known = match discr {
+                        Operand::Copy(place) | Operand::Move(place)
+                            if place.projection.is_empty() =>
+                        {
+                            values.get(&place.local).copied()
+                        }
+                        Operand::Constant(constant) => const_bits(constant),
+                        _ => None,
+                    };
+                    match known {
+                        Some(value) => vec![
+                            targets
+                                .branches()
+                                .find(|(branch, _)| *branch == value)
+                                .map_or(targets.otherwise(), |(_, target)| target),
+                        ],
+                        None => targets.all_targets(),
+                    }
+                }
+                TerminatorKind::Assert { target, .. } => vec![*target],
+                TerminatorKind::Return | TerminatorKind::Unreachable => vec![],
+                TerminatorKind::Call { func, args, destination, target, .. } => {
+                    if !self.call_reads_only(body, func, args, destination, &memory, depth) {
+                        trace!(bb, ?func, "read-only check: call rejected");
+                        return false;
+                    }
+                    target.iter().copied().collect()
+                }
+                kind => {
+                    trace!(bb, ?kind, "read-only check: terminator rejected");
+                    return false;
+                }
+            };
+            for succ in successors {
+                if seen.insert(succ) {
+                    todo.push(succ);
+                }
+            }
+        }
+        true
+    }
+
+    /// The locals of `body` that hold one known value wherever the body reads them: a constant, or
+    /// the result of the function that gives a contract's mode when every contract runs its
+    /// original body (`ORIGINAL`, 0, the value `FunctionWithContractPass` sets). A local counts
+    /// only if it is neither an argument, whose value on entry is the caller's, nor the return
+    /// place, if its address is never taken (`memory`), and if every write to it assigns that same
+    /// value to the whole local. Any other write rules it out: an assignment of another value or to
+    /// a projection of it, a call's destination (but the mode's), an output of inline assembly or a
+    /// `SetDiscriminant`. A local that does not count makes the check follow every branch on it.
+    fn constant_locals(&self, body: &Body, memory: &HashSet<Local>) -> HashMap<Local, u128> {
+        // The value every write gives each local written so far, `None` if some write gives
+        // another or an unknown one.
+        let mut values: HashMap<Local, Option<u128>> = HashMap::new();
+        let mut write = |local: Local, value: Option<u128>| {
+            let known = values.entry(local).or_insert(value);
+            if *known != value {
+                *known = None;
+            }
+        };
+        for block in &body.blocks {
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign(lhs, rvalue) => {
+                        let value = match rvalue {
+                            Rvalue::Use(Operand::Constant(constant), _)
+                                if lhs.projection.is_empty() =>
+                            {
+                                const_bits(constant)
+                            }
+                            _ => None,
+                        };
+                        write(lhs.local, value);
+                    }
+                    StatementKind::SetDiscriminant { place, .. } => write(place.local, None),
+                    _ => {}
+                }
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Call { func, destination, .. } => {
+                    let mode = self.contracts_original
+                        && destination.projection.is_empty()
+                        && func
+                            .ty(body.locals())
+                            .ok()
+                            .and_then(|ty| ty.kind().rigid().cloned())
+                            .is_some_and(|ty| {
+                                matches!(ty, RigidTy::FnDef(def, _) if is_contract_mode_fn(self.tcx, def))
+                            });
+                    write(destination.local, mode.then_some(0));
+                }
+                TerminatorKind::InlineAsm { operands, .. } => {
+                    for operand in operands {
+                        if let Some(place) = &operand.out_place {
+                            write(place.local, None);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let args = body.arg_locals().len();
+        values
+            .into_iter()
+            .filter(|(local, _)| *local > args && !memory.contains(local))
+            .filter_map(|(local, value)| Some((local, value?)))
+            .collect()
+    }
+
+    /// Whether the call of `func` writes or frees no memory, and passes nothing in place.
+    fn call_reads_only(
+        &mut self,
+        body: &Body,
+        func: &Operand,
+        args: &[Operand],
+        destination: &Place,
+        memory: &HashSet<Local>,
+        depth: usize,
+    ) -> bool {
+        let plain = |place: &Place| place.projection.is_empty() && !memory.contains(&place.local);
+        if has_deref(destination) || memory.contains(&destination.local) {
+            return false;
+        }
+        let mut moved = HashSet::new();
+        for arg in args {
+            if let Operand::Move(place) = arg
+                && (!plain(place) || place.local == destination.local || !moved.insert(place.local))
+            {
+                return false;
+            }
+        }
+        let Some(RigidTy::FnDef(def, fn_args)) =
+            func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+        else {
+            // A call through a function pointer.
+            return false;
+        };
+        if is_panic_sink(self.tcx, def) {
+            return true;
+        }
+        if is_contract_mode_fn(self.tcx, def) {
+            return self.contracts_original;
+        }
+        // `RustcIntrinsicsPass` later sends the call to a Kani model, not to the body read here.
+        if fmt_derive_helper_model(&self.tcx, def.def_id()).is_some() {
+            return false;
+        }
+        let Ok(callee) = Instance::resolve(def, &fn_args) else { return false };
+        match callee.kind {
+            InstanceKind::Intrinsic => callee
+                .intrinsic_name()
+                .is_some_and(|name| READ_ONLY_INTRINSICS.contains(&name.as_str())),
+            InstanceKind::Item => {
+                !callee.is_foreign_item()
+                    && callee.has_body()
+                    && KaniFunction::try_from(callee).is_err()
+                    && is_instrumented(callee)
+                    && self.instance_reads_only(callee, depth + 1)
+            }
+            InstanceKind::Shim | InstanceKind::LlvmIntrinsic | InstanceKind::Virtual { .. } => {
+                false
+            }
+        }
+    }
+}
+
+/// Whether `def` is the function by which a contract's code picks its mode
+/// (`kani_contract_mode`, which `FunctionWithContractPass` replaces with the mode).
+fn is_contract_mode_fn(tcx: TyCtxt, def: FnDef) -> bool {
+    KaniAttributes::for_def_id(tcx, def.def_id())
+        .fn_marker()
+        .is_some_and(|marker| marker.as_str() == "kani_contract_mode")
+}
+
+/// The bits of an integer or boolean constant, if it is one.
+fn const_bits(constant: &ConstOperand) -> Option<u128> {
+    match constant.const_.kind() {
+        ConstantKind::Allocated(alloc) => alloc.read_uint().ok(),
+        _ => None,
+    }
+}
+
+/// How deep `may_hold_pointer` looks into a type before it answers yes.
+const MAX_POINTER_SEARCH_DEPTH: usize = 64;
+
+/// Whether a value of type `ty` may hold a pointer at any depth: a reference, a raw pointer, a
+/// `Box`, a trait object or a value whose parts the walk cannot see (a coroutine, a foreign or
+/// generic type), in the fields of any variant, the elements of arrays, slices and tuples, or
+/// the captures of closures. Function pointers hold no data pointer.
+fn may_hold_pointer(tcx: TyCtxt, ty: Ty) -> bool {
+    fn walk<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        ty: rustc_middle::ty::Ty<'tcx>,
+        seen: &mut HashSet<rustc_middle::ty::Ty<'tcx>>,
+        depth: usize,
+    ) -> bool {
+        use rustc_middle::ty::TyKind as K;
+        if depth > MAX_POINTER_SEARCH_DEPTH {
+            return true;
+        }
+        // A type met again inside itself: its first visit walks the rest of it.
+        if !seen.insert(ty) {
+            return false;
+        }
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            tcx.normalize_erasing_regions(typing_env, ty)
+        };
+        match ty.kind() {
+            K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) | K::Str | K::Never => false,
+            K::FnDef(..) | K::FnPtr(..) => false,
+            K::Array(elem, _) | K::Slice(elem) | K::Pat(elem, _) => {
+                walk(tcx, normalize(Unnormalized::new(*elem)), seen, depth + 1)
+            }
+            K::Tuple(elems) => elems
+                .iter()
+                .any(|elem| walk(tcx, normalize(Unnormalized::new(elem)), seen, depth + 1)),
+            K::Adt(def, args) => {
+                def.is_box()
+                    || def
+                        .all_fields()
+                        .any(|field| walk(tcx, normalize(field.ty(tcx, *args)), seen, depth + 1))
+            }
+            K::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .any(|upvar| walk(tcx, normalize(Unnormalized::new(upvar)), seen, depth + 1)),
+            _ => true,
+        }
+    }
+    walk(tcx, rustc_internal::internal(tcx, ty), &mut HashSet::new(), 0)
 }
 
 /// Whether a call of `def` is a panic, which Kani compiles to a failed assertion that ends the

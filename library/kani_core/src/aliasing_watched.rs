@@ -1085,10 +1085,13 @@ macro_rules! kani_aliasing_watched {
             super::assume(ok);
             // The exposure slots are the snapshot's from here on (see `WATCHED_PAST_LOOP_HEAD`).
             watched_mark_past_loop_head();
-            // `WATCHED_OPT_POISON`: CBMC havocs the flag with the loop's write set; at the head it
-            // is what it was where the loop started. An iteration with a "cannot check" result
-            // ends at its latch (or leaves the loop) poisoned; without `poison` its execution
-            // would have stopped there, so no iteration reaching the head again had one.
+            // `WATCHED_OPT_POISON`: at the head the flag is what it was where the loop started.
+            // CBMC's havoc leaves the checks' state as the iteration before left it (their
+            // statics are written only in functions CBMC does not instrument, and a loop's write
+            // set holds only what the loop's function names), so the step pass would start
+            // poisoned by its base pass. An iteration with a "cannot check" result ends at its
+            // latch (or leaves the loop) poisoned; without `poison` its execution would have
+            // stopped there, so no iteration reaching the head again had one.
             unsafe { *(&raw mut WATCHED_POISON) = e.poison };
             // `WATCHED_V1_LOST` too; an iteration that sets it fails its latch.
             #[cfg(kani_watched_all)]

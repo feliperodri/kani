@@ -99,7 +99,12 @@ fn core_assert_failure_message(tcx: TyCtxt, def_id: rustc_public::DefId) -> Opti
 
 /// The Kani model of `def_id` if it is one of the `core::fmt::Formatter` helpers that
 /// `derive(Debug)` calls and that look up names with `memchr` (see the models in `kani_core`).
-fn fmt_derive_helper_model(tcx: &TyCtxt, def_id: rustc_public::DefId) -> Option<KaniModel> {
+/// The aliasing checks, which run before this pass, read it too: the model they do not instrument
+/// runs instead of the body they do.
+pub(crate) fn fmt_derive_helper_model(
+    tcx: &TyCtxt,
+    def_id: rustc_public::DefId,
+) -> Option<KaniModel> {
     let def_id = rustc_internal::internal(*tcx, def_id);
     let impl_id = tcx.impl_of_assoc(def_id)?;
     let self_ty = tcx.type_of(impl_id).instantiate_identity().skip_normalization();

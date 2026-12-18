@@ -195,6 +195,16 @@ pub mod watched_kintp;
 #[path = "watched_kintr.rs"]
 pub mod watched_kintr;
 
+/// The roots of a loop with a contract as the wrappers compute them: every head of one loop
+/// execution uses the same roots on the slots its snapshot filled.
+#[path = "watched_kroots.rs"]
+pub mod watched_kroots;
+
+/// The loop's values: the program's state at the heads of a run's loop executions, and the
+/// havoc of CBMC's encoding of a loop contract (the checked iteration).
+#[path = "watched_kvals.rs"]
+pub mod watched_kvals;
+
 /// Part A for the mask code (`kani_aliasing_watched_monitor_m!`, Kani's default) and for the
 /// boolean `k`-slot code (`kani_aliasing_watched_monitor_k!`), with the `verus_spec` attributes
 /// in those files.

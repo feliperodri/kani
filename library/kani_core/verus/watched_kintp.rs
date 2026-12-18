@@ -9,7 +9,10 @@
 //! `unknown_exposed`, the base pass's too (`cbase_i_ok`). And once the check has set `lost`, a
 //! step pass's head is the snapshot itself (`chead_p`): from then on every access, deallocation,
 //! protector end and retag that reads reports, and every latch check of an iteration entered
-//! before fails.
+//! before fails. The roots of a loop execution are those of the state where the path enters it
+//! and of the roots of the execution around it (`rts(i, de, rc)`, with `rc` the roots of the
+//! context's execution, `croots_top` at the top): an inner loop's head keeps only the slots of its
+//! enclosing loop's `inits`.
 
 #![allow(unused_imports)]
 
@@ -84,19 +87,27 @@ pub open spec fn chead_p(tr: Seq<XDrv>, lx: Seq<Seq<nat>>, i: nat, h: int, de: X
     }
 }
 
-/// The path of the check from `d` at `p` in context `c`, before loop execution `i`, with the
-/// heads `plan` picks, as CBMC runs the check, past the first head when `ph`. With `rep`: it
-/// reports (some verdict is not `OK`, or a latch check fails). Without: it reaches its context's
-/// end with every verdict `OK` and passes the latch check there.
+/// The roots the top context passes to the loop executions it runs: no latch reads them (the top
+/// context has none), and an execution at the top has no enclosing loop whose `inits` bound its
+/// own.
+pub open spec fn croots_top() -> (u8, u8, u8, u8) {
+    (0u8, 0u8, 0u8, 63u8)
+}
+
+/// The path of the check from `d` at `p` in context `c`, whose execution's roots are `rc`, before
+/// loop execution `i`, with the heads `plan` picks, as CBMC runs the check, past the first head
+/// when `ph`. With `rep`: it reports (some verdict is not `OK`, or a latch check fails). Without:
+/// it reaches its context's end with every verdict `OK` and passes the latch check there.
 pub open spec fn cfrom_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
-    rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
+    rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat,
+    bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
+        rc: (u8, u8, u8, u8),
     i: nat, p: nat, d: XDrv, rep: bool, ph: bool) -> bool
     decreases lx.len() - i, 1nat,
 {
     let e = cendk(evs, lx, c);
     if i >= lx.len() {
-        let r = rts(c.id as nat, c.snap);
+        let r = rc;
         let ok = c.id < 0 || klatch_u(cstm(ph, chk, evs, rho, p, e, d).s, c.snap.s, c.snap.tags,
             us(c.id as nat), r.0, r.1, r.2, r.3);
         if rep {
@@ -105,27 +116,29 @@ pub open spec fn cfrom_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Se
             !crepm(ph, chk, evs, rho, p, e, d) && ok
         }
     } else if !cink(lp, i as int, c) {
-        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, (i + 1) as nat, p, d, rep, ph)
+        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, (i + 1) as nat, p, d, rep, ph)
     } else {
         let b = lx[i as int][0];
         let de = cstm(ph, chk, evs, rho, p, b, d);
         if rep {
-            crepm(ph, chk, evs, rho, p, b, d) || cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c,
-                i, de, true)
+            crepm(ph, chk, evs, rho, p, b, d) || cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan,
+                c, rc, i, de, true)
         } else {
             !crepm(ph, chk, evs, rho, p, b, d) && cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan,
-                c, i, de, false)
+                c, rc, i, de, false)
         }
     }
 }
 
-/// The path from the entry of loop execution `i` in context `c`, with the snapshot `de`: the
-/// head `plan` picks, its check and the `usable` clauses, the base pass first for a head
-/// `h >= 1` (from the snapshot with `unknown_exposed` chosen), and the path from the head.
-/// Without `rep`, the path leaves the execution at its last head.
+/// The path from the entry of loop execution `i` in context `c` (whose execution's roots are `rc`),
+/// with the snapshot `de` and the roots `rts(i, de, rc)`: the head `plan` picks, its check and the
+/// `usable` clauses, the base pass first for a head `h >= 1` (from the snapshot with
+/// `unknown_exposed` chosen), and the path from the head. Without `rep`, the path leaves the
+/// execution at its last head.
 pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
-    rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
+    rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat,
+    bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
+        rc: (u8, u8, u8, u8),
     i: nat, de: XDrv, rep: bool) -> bool
     decreases lx.len() - i, 0nat,
 {
@@ -134,7 +147,7 @@ pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq
     } else {
         let ls = lx[i as int];
         let b = ls[0];
-        let r = rts(i, de);
+        let r = rts(i, de, rc);
         let h = plan(i);
         let hh = chead_p(tr, lx, i, h, de, r);
         let head = 0 <= h < ls.len() && khead_result(de.s, hh.s) && kusable_ok(hh.s, de.s,
@@ -144,13 +157,18 @@ pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq
         } else {
             c
         };
+        let rc2 = if h + 1 < ls.len() {
+            rts(i, de, rc)
+        } else {
+            rc
+        };
         let cb = CCtx6 { id: i as int, it: 0, snap: de };
-        let cont = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c2, (i + 1) as nat, ls[h], hh,
-            rep, true);
-        let brep = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, cb, (i + 1) as nat, b, kue(
-            de), true, true);
-        let bpass = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, cb, (i + 1) as nat, b, kue(
-            de), false, true);
+        let cont = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c2, rc2, (i + 1) as nat,
+            ls[h], hh, rep, true);
+        let brep = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, cb, rts(i, de, rc),
+            (i + 1) as nat, b, kue(de), true, true);
+        let bpass = cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, cb, rts(i, de, rc),
+            (i + 1) as nat, b, kue(de), false, true);
         &&& head
         &&& rep || h + 1 == ls.len()
         &&& if h >= 1 {
@@ -167,15 +185,16 @@ pub open spec fn cent_i(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq
 
 /// Plans that agree on the executions a path can visit give the same path.
 pub proof fn lemma_cfrom_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
-    plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
+    plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, rc: (u8, u8, u8, u8), i: nat,
+        p: nat, d: XDrv,
     rep: bool, ph: bool)
     requires
         forall|x: nat| #[trigger] cvx(lp, x, c, i) ==> plan(x) == plan2(x),
     ensures
-        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, rep, ph) == cfrom_i(evs, tr,
-            lx, lp, rts, us, rho, chk, plan2, c, i, p, d, rep, ph),
+        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, rep, ph) == cfrom_i(evs,
+        tr, lx, lp, rts, us, rho, chk, plan2, c, rc, i, p, d, rep, ph),
     decreases lx.len() - i, 1nat,
 {
     if i < lx.len() {
@@ -184,32 +203,33 @@ pub proof fn lemma_cfrom_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
                 x) by {
                 lemma_cvx_mono(lp, x, c, (i + 1) as nat, i);
             }
-            lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, (i + 1) as nat,
-                p, d, rep, ph);
+            lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, rc,
+                (i + 1) as nat, p, d, rep, ph);
         } else {
             let de = cstm(ph, chk, evs, rho, p, lx[i as int][0], d);
-            lemma_cent_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, i, de, rep);
+            lemma_cent_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, rc, i, de, rep);
         }
     }
 }
 
 /// `lemma_cfrom_i_plan` at the entry of a loop execution of the path's context.
 pub proof fn lemma_cent_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
-    plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, de: XDrv, rep: bool)
+    plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, rc: (u8, u8, u8, u8), i: nat,
+        de: XDrv, rep: bool)
     requires
         forall|x: nat| #[trigger] cvx(lp, x, c, i) ==> plan(x) == plan2(x),
         i < lx.len(),
         cink(lp, i as int, c),
     ensures
-        cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, de, rep) == cent_i(evs, tr, lx, lp,
-            rts, us, rho, chk, plan2, c, i, de, rep),
+        cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, de, rep) == cent_i(evs, tr, lx,
+        lp, rts, us, rho, chk, plan2, c, rc, i, de, rep),
     decreases lx.len() - i, 0nat,
 {
     let ls = lx[i as int];
     let b = ls[0];
-    let r = rts(i, de);
+    let r = rts(i, de, rc);
     assert(cvx(lp, i, c, i));
     let h = plan(i);
     assert(plan2(i) == h);
@@ -218,24 +238,25 @@ pub proof fn lemma_cent_i_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
     assert forall|x: nat| #[trigger] cvx(lp, x, cb, (i + 1) as nat) implies plan(x) == plan2(x) by {
         lemma_cvx_nested(lp, x, i, 0, de, c, i);
     }
-    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, cb, (i + 1) as nat, b, kue(
-        de), true, true);
-    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, cb, (i + 1) as nat, b, kue(
-        de), false, true);
+    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, cb, rts(i, de, rc),
+        (i + 1) as nat, b, kue(de), true, true);
+    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, cb, rts(i, de, rc),
+        (i + 1) as nat, b, kue(de), false, true);
     if h + 1 < ls.len() {
         let c2 = CCtx6 { id: i as int, it: h, snap: de };
+        let rc2 = rts(i, de, rc);
         assert forall|x: nat| #[trigger] cvx(lp, x, c2, (i + 1) as nat) implies plan(x) == plan2(x)
             by {
             lemma_cvx_nested(lp, x, i, h, de, c, i);
         }
-        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c2, (i + 1) as nat,
+        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c2, rc2, (i + 1) as nat,
             ls[h], hh, rep, true);
     } else {
         assert forall|x: nat| #[trigger] cvx(lp, x, c, (i + 1) as nat) implies plan(x) == plan2(x)
             by {
             lemma_cvx_mono(lp, x, c, (i + 1) as nat, i);
         }
-        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, (i + 1) as nat,
+        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, plan2, c, rc, (i + 1) as nat,
             ls[h], hh, rep, true);
     }
 }
@@ -876,14 +897,16 @@ pub proof fn lemma_kue_ckhc(d: XDrv)
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
-    c: CCtx6, i: nat, p: nat, d: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
+    c: CCtx6, rc: (u8, u8, u8, u8), i: nat, p: nat, d: XDrv,
+        g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
         clinv(evs, tr, lx, lp, c, i, p, d, g),
     ensures
-        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, true, true) || (g.kind == 3u8
-            && cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, false, true)),
+        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, true,
+        true) || (g.kind == 3u8
+            && cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, false, true)),
     decreases lx.len() - i, 2nat,
 {
     hide(clinv);
@@ -913,7 +936,7 @@ pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
             assert(c.id >= 0 && !c.snap.s.lost) by {
                 reveal(clinv);
             }
-            let r = rts(c.id as nat, c.snap);
+            let r = rc;
             lemma_clost_latch(chk, evs, rho, tr, p, e, d, c.snap, us(c.id as nat), r);
         } else {
             assert(c.id >= 0) by {
@@ -925,9 +948,9 @@ pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
         assert(clinv(evs, tr, lx, lp, c, (i + 1) as nat, p, d, g)) by {
             reveal(clinv);
         }
-        lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, c, (i + 1) as nat, p, d, g)
+        lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, c, rc, (i + 1) as nat, p, d, g)
     } else {
-        lemma_clost_loop(evs, tr, lx, lp, rts, us, rho, chk, c, i, p, d, g)
+        lemma_clost_loop(evs, tr, lx, lp, rts, us, rho, chk, c, rc, i, p, d, g)
     }
 }
 
@@ -935,16 +958,18 @@ pub proof fn lemma_clost_main(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_clost_loop(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
-    c: CCtx6, i: nat, p: nat, d: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
+    c: CCtx6, rc: (u8, u8, u8, u8), i: nat, p: nat, d: XDrv,
+        g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
         clinv(evs, tr, lx, lp, c, i, p, d, g),
         i < lx.len(),
         cink(lp, i as int, c),
     ensures
-        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, true, true) || (g.kind == 3u8
-            && cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, false, true)),
+        cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, true,
+        true) || (g.kind == 3u8
+            && cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, false, true)),
     decreases lx.len() - i, 1nat,
 {
     hide(cst_i);
@@ -995,13 +1020,16 @@ pub proof fn lemma_clost_loop(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
         }
     }
     assert(clinv(evs, tr, lx, lp, c, i, b, de, g));
-    let plan = lemma_clost_ent(evs, tr, lx, lp, rts, us, rho, chk, c, i, de, g);
+    let plan = lemma_clost_ent(evs, tr, lx, lp, rts, us, rho, chk, c, rc, i, de, g);
     assert(cstm(true, chk, evs, rho, p, b, d) == de);
     assert(crepm(true, chk, evs, rho, p, b, d) == crep_i(chk, evs, rho, p, b, d));
-    assert(cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, true, true) == (crep_i(chk,
-        evs, rho, p, b, d) || cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, de, true)));
-    assert(cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, p, d, false, true) == (!crep_i(
-        chk, evs, rho, p, b, d) && cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, de,
+    assert(cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, true,
+        true) == (crep_i(chk,
+        evs, rho, p, b, d) || cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, de,
+            true)));
+    assert(cfrom_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, p, d, false,
+        true) == (!crep_i(
+        chk, evs, rho, p, b, d) && cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, de,
         false)));
     plan
 }
@@ -1010,16 +1038,16 @@ pub proof fn lemma_clost_loop(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(300)]
 pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv, (u8, u8, u8, u8)) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
-    c: CCtx6, i: nat, de: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
+    c: CCtx6, rc: (u8, u8, u8, u8), i: nat, de: XDrv, g: CGoal) -> (plan: spec_fn(nat) -> int)
     requires
         i < lx.len(),
         cink(lp, i as int, c),
         clinv(evs, tr, lx, lp, c, i, lx[i as int][0], de, g),
     ensures
-        cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, de, true) || (g.kind == 3u8
-            && cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, i, de, false)),
+        cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, de, true) || (g.kind == 3u8
+            && cent_i(evs, tr, lx, lp, rts, us, rho, chk, plan, c, rc, i, de, false)),
     decreases lx.len() - i, 0nat,
 {
     hide(cst_i);
@@ -1061,7 +1089,7 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
             assert(ls[0] < ls[h]);
         }
     }
-    let r = rts(i, de);
+    let r = rts(i, de, rc);
     let hh = chead_p(tr, lx, i, h, de, r);
     lemma_cbase_i(de, us(i), r);
     assert(khead_result(de.s, kue(de).s) && kusable_ok(kue(de).s, de.s, de.tags, us(i))) by {
@@ -1082,6 +1110,11 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
         CCtx6 { id: i as int, it: h, snap: de }
     } else {
         c
+    };
+    let rc2 = if h + 1 < n {
+        rts(i, de, rc)
+    } else {
+        rc
     };
     let cb = CCtx6 { id: i as int, it: 0, snap: de };
     // The path from the head.
@@ -1109,8 +1142,8 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
             assert(clens(evs, tr, ls[h], g.pos));
         }
     }
-    let sub = lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, c2, (i + 1) as nat, ls[h], hh,
-        g);
+    let sub = lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, c2, rc2, (i + 1) as nat, ls[h],
+        hh, g);
     // The base pass, for a later head.
     let gb = CGoal { kind: 3u8, pos: ls[1], t: 0 };
     let pb: spec_fn(nat) -> int = if h >= 1 {
@@ -1124,7 +1157,8 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
                 assert(lp[i2].0 == i as int && lp[i2].1 == 0);
             }
         }
-        lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, cb, (i + 1) as nat, b, kue(de), gb)
+        lemma_clost_main(evs, tr, lx, lp, rts, us, rho, chk, cb, rts(i, de, rc), (i + 1) as nat, b,
+            kue(de), gb)
     } else {
         |x: nat| 0int
     };
@@ -1140,10 +1174,10 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
         assert forall|x: nat| #[trigger] cvx(lp, x, cb, (i + 1) as nat) implies plan(x) == pb(x) by {
             lemma_cvx_ge(lp, x, cb, (i + 1) as nat);
         }
-        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, pb, cb, (i + 1) as nat, b, kue(
-            de), true, true);
-        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, pb, cb, (i + 1) as nat, b, kue(
-            de), false, true);
+        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, pb, cb, rts(i, de, rc),
+            (i + 1) as nat, b, kue(de), true, true);
+        lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, pb, cb, rts(i, de, rc),
+            (i + 1) as nat, b, kue(de), false, true);
     }
     assert forall|x: nat| #[trigger] cvx(lp, x, c2, (i + 1) as nat) implies plan(x) == sub(x) by {
         lemma_cvx_ge(lp, x, c2, (i + 1) as nat);
@@ -1158,10 +1192,10 @@ pub proof fn lemma_clost_ent(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
             }
         }
     }
-    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, sub, c2, (i + 1) as nat, ls[h], hh,
-        true, true);
-    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, sub, c2, (i + 1) as nat, ls[h], hh,
-        false, true);
+    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, sub, c2, rc2, (i + 1) as nat,
+        ls[h], hh, true, true);
+    lemma_cfrom_i_plan(evs, tr, lx, lp, rts, us, rho, chk, plan, sub, c2, rc2, (i + 1) as nat,
+        ls[h], hh, false, true);
     assert(plan(i) == h);
     assert(cbase_i_ok(de, us(i), r));
     reveal(cent_i);
