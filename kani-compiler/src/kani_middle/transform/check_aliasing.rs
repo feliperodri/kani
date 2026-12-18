@@ -282,6 +282,11 @@ const MSG_FP_RECURSION_INNER: &str = "Kani's aliasing checks cannot check this i
     function whose footprint the harness proves: Kani runs the function's body there instead of \
     its contract (a call of another instance of a generic function), and the proof checks the \
     body only at the top-level call";
+/// The harness's own call of the proof's target with a mode other than the check's: the check
+/// closure, which runs the proof, would not run (only reachable through Kani's internal state).
+const MSG_FP_TOP_MODE: &str = "Kani's aliasing checks cannot check this call of the function whose \
+    footprint the harness proves: Kani's contract instrumentation does not check the function's \
+    contract at this call, so its proof would not run";
 /// The stub of a re-entry where fewer than two calls of the proof's target are running.
 const MSG_FP_RECURSION_DEPTH: &str = "Kani's aliasing checks cannot check this stub of a recursive \
     function: it runs outside an inner call of the function whose footprint the harness proves";
@@ -338,6 +343,10 @@ const FP_EXCLUDE_LOOP: u16 = 256;
 /// The mode `REPLACE` of `kani::internal::contract_check_mode` (`kani::internal::REPLACE`): a
 /// re-entry of the function under contract verification that its replacement runs.
 const CONTRACT_MODE_REPLACE: u128 = 3;
+/// The mode `SIMPLE_CHECK` of `kani::internal::contract_check_mode`
+/// (`kani::internal::SIMPLE_CHECK`): the call that starts the check of the function under contract
+/// verification.
+const CONTRACT_MODE_CHECK: u128 = 2;
 /// The mark that ends a stub on the exclusion list, with the reasons in its low bits
 /// (`kani_macros`' `MARK_GATE_EXCLUDED`).
 const FP_MARK_GATE_EXCLUDED: u8 = 0x80;
@@ -2221,8 +2230,9 @@ enum Action {
     /// execution, unless every flag in `flags` is set.
     FpReturnCheck { flags: Vec<Local>, msg: &'static str },
     /// Recursion: the mode `mode` of a call of the proof's target was just picked
-    /// (`kani::internal::contract_check_mode`). An inner call (status 2) must be a re-entry that
-    /// the target's stub replaces (`REPLACE`): any other one fails closed.
+    /// (`kani::internal::contract_check_mode`). The top-level call (status 1) must start the check
+    /// (`SIMPLE_CHECK`), whose closure runs the proof, and an inner call (status 2) must be a
+    /// re-entry that the target's stub replaces (`REPLACE`): any other mode fails closed.
     FpReentry { mode: Place },
 }
 
@@ -8650,6 +8660,31 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             Action::FpReentry { mode } => {
                 let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                let one = body.new_uint_operand(1, UintTy::U8, span);
+                let not_top =
+                    body.insert_binary_op(BinOp::Ne, status.clone(), one, source, position);
+                let check = body.new_uint_operand(CONTRACT_MODE_CHECK, UintTy::U8, span);
+                let checked = body.insert_binary_op(
+                    BinOp::Eq,
+                    Operand::Copy(mode.clone()),
+                    check,
+                    source,
+                    position,
+                );
+                let top_ok = body.insert_binary_op(
+                    BinOp::BitOr,
+                    Operand::Copy(Place::from(not_top)),
+                    Operand::Copy(Place::from(checked)),
+                    source,
+                    position,
+                );
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(top_ok),
+                    MSG_FP_TOP_MODE,
+                );
                 let two = body.new_uint_operand(2, UintTy::U8, span);
                 let not_inner = body.insert_binary_op(BinOp::Ne, status, two, source, position);
                 let replace = body.new_uint_operand(CONTRACT_MODE_REPLACE, UintTy::U8, span);
