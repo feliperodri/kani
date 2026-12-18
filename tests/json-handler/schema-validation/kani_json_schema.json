@@ -65,7 +65,8 @@
   "harnesses": [
     {
       "_optional": [
-        "failure_kind"
+        "failure_kind",
+        "failure_reasons"
       ],
       "_nullable": [
         "contract"
@@ -119,6 +120,12 @@
       "failure_kind": "enum:ERROR|NONE|OTHER|PANICS_ONLY",
       "failed_properties": [
         "ref:property"
+      ],
+      "failure_reasons": [
+        {
+          "rule": "string",
+          "message": "string"
+        }
       ],
       "unsupported_constructs": [
         "ref:property"
