@@ -1,2 +1,2 @@
-Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: this execution of the harness ends without the proof's check of the function
+Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no execution of the harness runs the proof's check of the function
 Verification failed for - proofs::check_in_clause

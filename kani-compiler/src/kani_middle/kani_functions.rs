@@ -222,6 +222,8 @@ pub enum KaniModel {
     WatchedFpBegin,
     #[strum(serialize = "WatchedFpCheckModel")]
     WatchedFpCheck,
+    #[strum(serialize = "WatchedFpCheckRunsModel")]
+    WatchedFpCheckRuns,
     #[strum(serialize = "WatchedFpDepthModel")]
     WatchedFpDepth,
     #[strum(serialize = "WatchedFpEnterModel")]
@@ -296,8 +298,6 @@ pub enum KaniModel {
     WatchedFpLoopSetMasks,
     #[strum(serialize = "WatchedFpLoopTagModel")]
     WatchedFpLoopTag,
-    #[strum(serialize = "WatchedFpProofRanModel")]
-    WatchedFpProofRan,
     #[strum(serialize = "WatchedFpSepModel")]
     WatchedFpSep,
     #[strum(serialize = "WatchedFpSepBeginModel")]

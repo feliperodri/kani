@@ -421,6 +421,9 @@ pub fn format_result(
              check after the call would hold vacuously\n"
         ));
     }
+    if unchecked_footprint_proof(properties) {
+        result_str.push_str(&format!("Failed Checks: {MSG_FP_PROOF_NOT_RUN}\n"));
+    }
 
     let verification_result = if status == VerificationStatus::Success {
         style("SUCCESSFUL").green()
@@ -479,6 +482,7 @@ fn gated_message(properties: &[Property]) -> Option<String> {
     (!failed.is_empty()
         && !undecided
         && vacuous_footprint_stubs(properties).is_empty()
+        && !unchecked_footprint_proof(properties)
         && failed.iter().all(|prop| prop.property_class() == FOOTPRINT_GATE_CLASS))
     .then(|| {
         "** GATED: the only failed checks are footprint gate checks: the harness relies on \
@@ -502,6 +506,27 @@ pub fn vacuous_footprint_stubs(properties: &[Property]) -> Vec<String> {
     };
     let returned = satisfied(FOOTPRINT_RETURN_COVER_DESC);
     satisfied(FOOTPRINT_CALL_COVER_DESC).difference(&returned).cloned().collect()
+}
+
+/// The explanation of `unchecked_footprint_proof`.
+const MSG_FP_PROOF_NOT_RUN: &str = "Kani's aliasing checks cannot check this proof of a footprint: \
+    no execution of the harness runs the proof's check of the function (the harness calls it only \
+    inside a contract clause, for example, or no call returns), so it checks no footprint";
+
+/// Whether `properties` are those of the harness of a footprint proof
+/// (`kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER`) in which no execution runs the proof's end
+/// check (`kani_metadata::FOOTPRINT_PROOF_CHECK_COVER` satisfied): the harness calls the function
+/// only inside a contract clause, which runs its original body, or on no path that returns from
+/// the call, so the proof checks no footprint. Such a harness fails, even if it expects a panic.
+pub fn unchecked_footprint_proof(properties: &[Property]) -> bool {
+    let covers = |description: &'static str| {
+        properties
+            .iter()
+            .filter(move |prop| prop.is_footprint_cover_property() && prop.description == description)
+    };
+    covers(kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER).next().is_some()
+        && !covers(kani_metadata::FOOTPRINT_PROOF_CHECK_COVER)
+            .any(|prop| prop.status == CheckStatus::Satisfied)
 }
 
 /// Separate checks into coverage and non-coverage based on property class and
