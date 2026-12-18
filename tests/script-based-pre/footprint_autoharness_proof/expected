@@ -1,3 +1,3 @@
-Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: the function's check closure runs at a call other than the harness's call of the function
+Failed Checks: Kani's aliasing checks cannot check the footprint of `f` in an automatic harness: prove it with a `#[kani::proof_for_contract]` harness
 | wrong_footprint | f                 | #[kani::proof_for_contract] | Failure             |
 Complete - 0 successfully verified functions, 1 failures, 1 total.
