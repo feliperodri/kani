@@ -3,7 +3,7 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
 //! `stub_pre_assume_map` with the footprint above the precondition: the attributes expand
-//! top-down, and the stub still starts before the precondition.
+//! top-down, and the stub still starts before the precondition. The proof fails closed.
 
 #[kani::footprint(rd(p))]
 #[kani::requires({ kani::assume(false); true })]

@@ -5,6 +5,8 @@
 //! A precondition that assumes `false`, in the stub of a generic function's instance reached
 //! through a function pointer. The body writes through a pointer derived from a shared reference
 //! (undefined behavior in Miri). The stub's gate fails where it starts, before the precondition.
+//! The proof fails closed: the precondition cuts every execution of the check, which then checks
+//! no footprint.
 
 #[kani::requires({ kani::assume(false); true })]
 #[kani::footprint(rd(p))]
