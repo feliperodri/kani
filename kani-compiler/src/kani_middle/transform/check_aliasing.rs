@@ -3057,6 +3057,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Some((self.dest_tag(&Place::from(*local))?, place.clone()))
             })
             .collect();
+        // The locals that raw borrows of a local's own memory assign, by their tag locals, with the
+        // place borrowed, for the roots (`loop_roots`).
+        let raw_places = self.raw_borrow_places(body);
         // The locals that index with a constant, for the parts of the roots (`RootParts`).
         let constant_indices = self.constant_index_locals(&blocks, body.arg_count());
         // The pointers each loop saves where it starts, for the objects its head forgets.
@@ -3114,6 +3117,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 loads_kept,
                 &root_ptrs,
                 &through,
+                &raw_places,
                 &mutated,
                 &RootParts { locals: &self.locals, indices: &constant_indices },
             );
@@ -9860,6 +9864,52 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             .collect()
     }
 
+    /// The places that raw borrows of a local's own memory (`&raw mut z`, `&raw const z.f`)
+    /// borrow, by the tag locals of the locals outside memory that they assign: such a pointer has
+    /// the root tag of the local's allocation, which alone names no object (see `loop_roots`).
+    /// Only for a local that every assignment gives a raw borrow of the same place: the place is
+    /// then that of every pointer the local holds.
+    fn raw_borrow_places(&self, body: &MutableBody) -> HashMap<Local, Place> {
+        // For each local, the place of its raw borrows, or `None` if some assignment of it is
+        // another one (a call's destination, any other rvalue, a raw borrow of another place).
+        let mut places: HashMap<Local, Option<Place>> = HashMap::new();
+        for block in body.blocks() {
+            for stmt in &block.statements {
+                if let StatementKind::Assign(lhs, rvalue) = &stmt.kind {
+                    let borrowed = match rvalue {
+                        Rvalue::AddressOf(_, place)
+                            if lhs.projection.is_empty()
+                                && !place
+                                    .projection
+                                    .iter()
+                                    .any(|e| matches!(e, ProjectionElem::Deref)) =>
+                        {
+                            Some(place.clone())
+                        }
+                        _ => None,
+                    };
+                    let entry = places.entry(lhs.local).or_insert_with(|| borrowed.clone());
+                    if *entry != borrowed {
+                        *entry = None;
+                    }
+                }
+            }
+            if let TerminatorKind::Call { destination, .. } = &block.terminator.kind {
+                places.insert(destination.local, None);
+            }
+        }
+        // An argument holds the caller's value before any assignment, the return place the
+        // callee's.
+        places
+            .into_iter()
+            .filter(|(local, _)| *local > body.arg_count())
+            .filter_map(|(local, place)| {
+                let lhs = Place::from(local);
+                if self.is_memory(&lhs) { None } else { Some((self.dest_tag(&lhs)?, place?)) }
+            })
+            .collect()
+    }
+
     /// With footprints (for `loop_forget`): the ghost locals that hold the targets of each loop
     /// modifies clause (`binding_capture`, `loop_targets`), for the bindings that the loop contract
     /// pass matched with their loops (`AliasingPass::loop_bindings`). A binding whose targets the
@@ -10706,6 +10756,7 @@ fn loop_roots<'w>(
     loads_kept: Option<&HashSet<Local>>,
     root_ptrs: &HashMap<Local, Place>,
     through: &HashMap<Local, Place>,
+    raw_places: &HashMap<Local, Place>,
     mutated: &HashSet<Local>,
     parts: &RootParts,
 ) -> (Action, Action) {
@@ -10768,11 +10819,15 @@ fn loop_roots<'w>(
                 // A reference passed through to a call has the tag of the pointer it is created
                 // through (`through`, see `pass_through_reborrows`): its uses are those of a
                 // reborrow of that place. Without the place, the root tag of a local the
-                // reference points into would be a root that names no object.
+                // reference points into would be a root that names no object. So does a raw
+                // borrow of a local's own memory (`&raw mut z`), which has the root tag of its
+                // allocation (`raw_places`): without the place, a write through the pointer would
+                // make the root tag a write root that every tag may see.
                 Action::SetTag { tag_local, value } => {
+                    let place = through.get(tag_local).or_else(|| raw_places.get(tag_local));
                     defs.entry(*tag_local)
                         .or_default()
-                        .push(Def::Tag(value.clone(), through.get(tag_local).cloned()));
+                        .push(Def::Tag(value.clone(), place.cloned()));
                 }
                 Action::SetTags { assignments } => {
                     for (tag_local, value) in assignments {
