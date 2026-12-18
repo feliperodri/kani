@@ -423,6 +423,90 @@ mod tests {
         assert_eq!(r["locations"][0]["physicalLocation"]["region"]["startLine"], 12);
     }
 
+    fn footprint_cover(description: &str, status: CheckStatus) -> Property {
+        Property {
+            description: description.to_string(),
+            property_id: crate::cbmc_output_parser::PropertyId {
+                fn_name: Some("harness".to_string()),
+                class: kani_metadata::FOOTPRINT_COVER_CLASS.to_string(),
+                id: 1,
+            },
+            source_location: SourceLocation {
+                file: Some("src/lib.rs".to_string()),
+                line: Some("14".to_string()),
+                column: None,
+                function: Some("harness".to_string()),
+            },
+            status,
+            reach: None,
+            trace: None,
+        }
+    }
+
+    fn footprint_result(properties: Vec<Property>) -> VerificationResult {
+        VerificationResult {
+            status: VerificationStatus::Failure,
+            failed_properties: FailedProperties::Other,
+            results: Ok(properties),
+            runtime: Duration::from_secs(1),
+            generated_concrete_test: false,
+            ignored_quantifiers: 0,
+            coverage_results: None,
+            warnings: Vec::new(),
+            warnings_truncated: 0,
+        }
+    }
+
+    /// The failures that the footprint covers show have no failed property: each gets a result at
+    /// the harness, with a rule of its own. A proof whose check runs and a stub whose call returns
+    /// get none.
+    #[test]
+    fn sarif_includes_footprint_failures() {
+        use kani_metadata::{
+            FOOTPRINT_CALL_COVER_PREFIX, FOOTPRINT_PROOF_CHECK_COVER,
+            FOOTPRINT_PROOF_HARNESS_COVER, FOOTPRINT_RETURN_COVER_PREFIX,
+        };
+        let harness = harness("my_harness");
+        let call = format!("{FOOTPRINT_CALL_COVER_PREFIX}of `f` in `my_harness`");
+        let returned = format!("{FOOTPRINT_RETURN_COVER_PREFIX}of `f` in `my_harness`");
+        let failing = vec![
+            footprint_cover(FOOTPRINT_PROOF_HARNESS_COVER, CheckStatus::Satisfied),
+            footprint_cover(FOOTPRINT_PROOF_CHECK_COVER, CheckStatus::Unsatisfiable),
+            footprint_cover(&call, CheckStatus::Satisfied),
+            footprint_cover(&returned, CheckStatus::Unsatisfiable),
+        ];
+        let harness_result = HarnessResult { harness: &harness, result: footprint_result(failing) };
+        let v = serde_json::to_value(SarifLog::from_harness_results(&[harness_result])).unwrap();
+        let results = v["runs"][0]["results"].as_array().unwrap();
+        let rules: Vec<&str> = results.iter().map(|r| r["ruleId"].as_str().unwrap()).collect();
+        assert_eq!(
+            rules,
+            ["kani.aliasing.footprint_stub_vacuous", "kani.aliasing.footprint_proof_unchecked"]
+        );
+        for r in results {
+            assert_eq!(r["level"], "error");
+            assert_eq!(r["properties"]["harness"], "my_harness");
+            assert_eq!(r["locations"][0]["physicalLocation"]["region"]["startLine"], 10);
+            let text = r["message"]["text"].as_str().unwrap();
+            assert!(text.starts_with("[my_harness] Kani's aliasing checks cannot check"), "{text}");
+        }
+        assert!(results[0]["message"]["text"].as_str().unwrap().contains("of `f` in `my_harness`"));
+        let descriptors = v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+        for rule in rules {
+            assert!(descriptors.iter().any(|d| d["id"] == rule), "no descriptor for {rule}");
+        }
+
+        let passing = vec![
+            footprint_cover(FOOTPRINT_PROOF_HARNESS_COVER, CheckStatus::Satisfied),
+            footprint_cover(FOOTPRINT_PROOF_CHECK_COVER, CheckStatus::Satisfied),
+            footprint_cover(&call, CheckStatus::Satisfied),
+            footprint_cover(&returned, CheckStatus::Satisfied),
+        ];
+        let harness_result = HarnessResult { harness: &harness, result: footprint_result(passing) };
+        let v = serde_json::to_value(SarifLog::from_harness_results(&[harness_result])).unwrap();
+        assert!(v["runs"][0]["results"].as_array().unwrap().is_empty());
+    }
+
     #[test]
     fn sarif_includes_timeouts() {
         let harness = harness("my_harness");

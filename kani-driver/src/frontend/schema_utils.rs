@@ -944,6 +944,59 @@ mod tests {
         }
     }
 
+    fn footprint_cover(description: &str, status: CheckStatus) -> Property {
+        Property {
+            description: description.to_string(),
+            ..property(kani_metadata::FOOTPRINT_COVER_CLASS, 1, status)
+        }
+    }
+
+    /// The failures that the footprint covers show have no failed property: `failure_reasons`
+    /// gives the rule and the explanation of each, as SARIF does. Without them, the field is
+    /// absent.
+    #[test]
+    fn footprint_failures_are_failure_reasons() {
+        use kani_metadata::{
+            FOOTPRINT_CALL_COVER_PREFIX, FOOTPRINT_PROOF_CHECK_COVER,
+            FOOTPRINT_PROOF_HARNESS_COVER, FOOTPRINT_RETURN_COVER_PREFIX,
+        };
+        let h = harness("my_harness");
+        let call = format!("{FOOTPRINT_CALL_COVER_PREFIX}of `f` in `my_harness`");
+        let returned = format!("{FOOTPRINT_RETURN_COVER_PREFIX}of `f` in `my_harness`");
+        let mut result = success_result(vec![
+            footprint_cover(FOOTPRINT_PROOF_HARNESS_COVER, CheckStatus::Satisfied),
+            footprint_cover(FOOTPRINT_PROOF_CHECK_COVER, CheckStatus::Unsatisfiable),
+            footprint_cover(&call, CheckStatus::Satisfied),
+            footprint_cover(&returned, CheckStatus::Unsatisfiable),
+        ]);
+        result.status = VerificationStatus::Failure;
+        result.failed_properties = FailedProperties::Other;
+        let hr = HarnessResult { harness: &h, result };
+        let hj = serde_json::to_value(HarnessExport::from_harness_result(&hr, None, None)).unwrap();
+        assert_eq!(hj["outcome"]["verdict"], "FAILURE");
+        assert_eq!(hj["n_failed"], 0);
+        let reasons = hj["failure_reasons"].as_array().unwrap();
+        let rules: Vec<&str> = reasons.iter().map(|r| r["rule"].as_str().unwrap()).collect();
+        assert_eq!(
+            rules,
+            ["kani.aliasing.footprint_stub_vacuous", "kani.aliasing.footprint_proof_unchecked"]
+        );
+        for reason in reasons {
+            let message = reason["message"].as_str().unwrap();
+            assert!(message.starts_with("Kani's aliasing checks cannot check"), "{message}");
+        }
+
+        let hr = HarnessResult {
+            harness: &h,
+            result: success_result(vec![
+                footprint_cover(FOOTPRINT_PROOF_HARNESS_COVER, CheckStatus::Satisfied),
+                footprint_cover(FOOTPRINT_PROOF_CHECK_COVER, CheckStatus::Satisfied),
+            ]),
+        };
+        let hj = serde_json::to_value(HarnessExport::from_harness_result(&hr, None, None)).unwrap();
+        assert!(hj.get("failure_reasons").is_none(), "failure_reasons should be absent: {hj}");
+    }
+
     fn success_result(properties: Vec<Property>) -> VerificationResult {
         VerificationResult {
             status: VerificationStatus::Success,
