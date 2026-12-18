@@ -520,9 +520,9 @@ const MSG_FP_PROOF_NOT_RUN: &str = "Kani's aliasing checks cannot check this pro
 /// the call, so the proof checks no footprint. Such a harness fails, even if it expects a panic.
 pub fn unchecked_footprint_proof(properties: &[Property]) -> bool {
     let covers = |description: &'static str| {
-        properties
-            .iter()
-            .filter(move |prop| prop.is_footprint_cover_property() && prop.description == description)
+        properties.iter().filter(move |prop| {
+            prop.is_footprint_cover_property() && prop.description == description
+        })
     };
     covers(kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER).next().is_some()
         && !covers(kani_metadata::FOOTPRINT_PROOF_CHECK_COVER)
