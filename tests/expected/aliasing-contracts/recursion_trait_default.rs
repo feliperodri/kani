@@ -7,10 +7,16 @@
 //! inside the proof.
 
 trait Walk: Sized {
-    fn walk(&mut self, n: u8) { step(self, n) }
+    fn walk(&mut self, n: u8) {
+        step(self, n)
+    }
     fn bump(&mut self);
 }
-impl Walk for u8 { fn bump(&mut self) { *self = self.wrapping_add(1); } }
+impl Walk for u8 {
+    fn bump(&mut self) {
+        *self = self.wrapping_add(1);
+    }
+}
 
 #[kani::footprint(if n > 0 { rd(t), wr(t) })]
 #[kani::requires(n <= 2)]
@@ -25,5 +31,8 @@ fn step<T: Walk>(t: &mut T, n: u8) {
 mod proofs {
     use super::*;
     #[kani::proof_for_contract(step)]
-    fn check_step() { let mut x: u8 = kani::any(); step::<u8>(&mut x, kani::any()); }
+    fn check_step() {
+        let mut x: u8 = kani::any();
+        step::<u8>(&mut x, kani::any());
+    }
 }

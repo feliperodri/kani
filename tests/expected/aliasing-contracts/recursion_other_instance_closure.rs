@@ -8,7 +8,9 @@
 
 #[kani::footprint(rd(r))]
 #[kani::modifies(r)]
-fn with<F: FnOnce(&mut u8)>(r: &mut u8, k: F) { k(r) }
+fn with<F: FnOnce(&mut u8)>(r: &mut u8, k: F) {
+    k(r)
+}
 
 mod proofs {
     use super::*;
