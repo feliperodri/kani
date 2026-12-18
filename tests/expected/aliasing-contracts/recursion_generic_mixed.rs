@@ -3,7 +3,10 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
 //! A generic target whose instance `f::<A>` is recursive (through `A::next`) and `f::<B>` is not.
-//! The footprint `rd(p)` is false (the body writes `*p`): both proofs fail on the footprint check.
+//! The footprint `rd(p)` is false (the body writes `*p`): neither proof verifies. Which checks fail
+//! depends on the order in which Kani's contract instrumentation sees the two instances: the two
+//! share their replacement's closure, which the instance that is not recursive marks unused, so a
+//! re-entry of `f::<A>` may reach its emptied body (`unreachable code`).
 
 trait Tr {
     unsafe fn next(p: *mut u8, n: u8) -> u8;
