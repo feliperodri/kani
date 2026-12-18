@@ -1198,10 +1198,12 @@ impl AliasingPass {
             owner_recursive: false,
         };
         fp.machinery = fp.transparent && !is_modifies_wrapper(tcx, instance);
-        // Recursion: the machinery of the function the unit proves, if it may call itself.
+        // Recursion: the contract closures of the function the unit proves, if it may call
+        // itself. Only closures: their parent arguments are the function's, while the helpers that
+        // the contract macros define in its body have generic arguments of their own.
         let target = footprints.target.map(|target| rustc_internal::internal(tcx, target.def_id()));
         if fp.transparent
-            && let Some(owner) = contract_machinery_owner(tcx, instance)
+            && let Some(owner) = contract_closure(tcx, instance, true)
             && Some(owner) == target
         {
             fp.owner_recursive = fp_owner_instance(tcx, owner, instance)
@@ -12312,12 +12314,19 @@ fn fp_owner_instance_id(
 }
 
 /// The instantiation of the function `owner` whose contract's machinery `instance` is, if it
-/// resolves.
+/// resolves: `instance` is one of `owner`'s closures, whose parent arguments are `owner`'s, or
+/// `owner` itself. Any other function (a helper that the contract macros define in `owner`'s body,
+/// with generic arguments of its own) has none.
 fn fp_owner_instance(
     tcx: TyCtxt,
     owner: rustc_span::def_id::DefId,
     instance: Instance,
 ) -> Option<Instance> {
+    if let TyKind::RigidTy(RigidTy::FnDef(def, _)) = instance.ty().kind()
+        && rustc_internal::internal(tcx, def.def_id()) != owner
+    {
+        return None;
+    }
     let args = owner_args(tcx, instance)?;
     rustc_middle::ty::Instance::try_resolve(
         tcx,
