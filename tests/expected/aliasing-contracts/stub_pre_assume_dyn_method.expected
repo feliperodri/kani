@@ -1,4 +1,7 @@
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no execution of the harness runs the proof's check of the function
 Verification failed for - dyn_swapped
 Verification failed for - dyn_canonical
-Complete - 2 successfully verified harnesses, 2 failures, 4 total.
+Verification failed for - check_s
+Verification failed for - check_s_fp_first
+Complete - 0 successfully verified harnesses, 4 failures, 4 total.

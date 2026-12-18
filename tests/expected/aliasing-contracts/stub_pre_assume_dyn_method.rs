@@ -6,7 +6,8 @@
 //! the vtable holds the method itself, so the call has no covers at its site. `S` has the
 //! precondition above the footprint, `SFpFirst` below it; the attributes expand top-down, and both
 //! stubs start before their preconditions, where their gates fail. Both bodies write through a
-//! pointer derived from a shared reference (undefined behavior in Miri).
+//! pointer derived from a shared reference (undefined behavior in Miri). The proofs fail closed:
+//! the precondition cuts every execution of the check, which then checks no footprint.
 
 trait Tr {
     unsafe fn m(&self, p: *mut u8);

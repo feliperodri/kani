@@ -4,7 +4,7 @@
 
 //! `stub_pre_assume_fnptr` with the footprint above the precondition: the attributes expand
 //! top-down, and the stub still starts before the precondition, so its gate fails there, through a
-//! direct call and through a function pointer.
+//! direct call and through a function pointer. The proof `check_f` fails closed.
 
 #[kani::footprint(rd(p))]
 #[kani::requires({ kani::assume(false); true })]
