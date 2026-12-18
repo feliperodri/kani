@@ -627,15 +627,18 @@ with its deallocations as writes (`dacc`). Stubs inside a proof have no `frees` 
 **The call sites.** Three scripts check, on Kani's source, where the verified functions are
 called; script-based tests run them:
 - `check_after_call_sites.py <library/kani_core/src>` (`aliasing_after_call_sites`): the calls of
-  `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter`, the keeps' borrow, and that
-  the hooks' idle shortcut (`fp_idle`, which skips the hooks without footprints) holds only while
-  the footprint state has its initial value;
+  `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter`, the keeps' borrow, and the
+  structure of the hooks' idle shortcut (`fp_idle`, which skips the hooks without footprints):
+  the flag holds only while the footprint state has its initial value, each hook returns its
+  listed answer while it holds, every field those answers depend on has its listed initial value,
+  and the wrappers call the hooks only behind the flag (its rule 7);
 - `check_keep_sites.py <library/kani_core/src>` (`aliasing_keep_sites`): the glue's calls of the
   keep's functions;
 - `check_event_sites.py <kani root>` (`aliasing_event_sites`): from `check_aliasing.rs`'s
   lowering of actions to the library, every access, retag and deallocation action reaches a
-  reviewed wrapper with its hooks (the entry-retag rule's `fp_unknown_entry_retag` among them), no
-  other action or model call does, `WATCHED_MODELS` leaves no tag-table event in place, a stub's
+  reviewed wrapper with its hooks (the entry-retag rule's `fp_unknown_entry_retag` among them),
+  which the wrapper runs unless the footprint state is idle (`fp_idle`, rule 7 of
+  `check_after_call_sites.py`), no other action or model call does, `WATCHED_MODELS` leaves no tag-table event in place, a stub's
   checks and keeps run alone (a stub that starts inside them, outside specification mode, fails
   closed), and a stub returns only after its gate and its keeps, a proof only after its end check
   (`--limits` prints what it cannot check).
@@ -809,6 +812,11 @@ the theorems leave to the instrumentation and to tests:
 - The wrappers in `aliasing.rs` (pointer to object/offset, coverage of the tracked byte,
   `UnsafeCell` byte masks, passing tags across calls) and the compiler instrumentation in
   `kani-compiler/src/kani_middle/transform/check_aliasing.rs`.
+- The hooks' idle shortcut (`fp_idle` in `aliasing_footprint.rs`): that the flag holds only while
+  the footprint state has its initial value, and that each hook's early return is what its body
+  computes from that state. Rule 7 of `check_after_call_sites.py` checks the structure this rests
+  on (the accessors, the fields the hooks read and their initial values, the wrappers' test); the
+  answers themselves are checked by reading, not proved.
 - The tracked byte: `monitor_initialize`'s theorem does not state which byte it tracks (its body
   proves that it records the object and offset it is given, `initial_tracking`, but callers
   cannot use that), and nothing proves that the wrappers pass the right object and offset.
