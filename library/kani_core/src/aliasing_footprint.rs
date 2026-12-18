@@ -197,6 +197,10 @@ macro_rules! kani_aliasing_footprint {
             alias_fail: bool,
             /// In an evaluation that checks them: a predicate that no instance decides.
             alias_undecided: bool,
+            /// No code has reached this state through `wfp!()` (`fp_idle`), so it still holds its
+            /// initial value: no footprint proof, stub, loop or predicate has run, and no exposure
+            /// into the tracked allocation was recorded.
+            idle: bool,
             /// One of the checks' own evaluations of a loop invariant runs: from
             /// `watched_fp_inv_begin` to `watched_fp_inv_entry` or `watched_fp_inv_latch`, and
             /// from `watched_fp_inv_head` to `watched_fp_inv_assume`. An invariant whose evaluation
@@ -277,12 +281,16 @@ macro_rules! kani_aliasing_footprint {
             alias_fail: false,
             alias_undecided: false,
             alias_busy: false,
+            idle: true,
         };
 
+        // Every access to the state but the in-place reads of `fp_idle` and `fp_expose_stop` goes
+        // through `wfp!()`, which ends the idle state first (`fp_end_idle`).
         macro_rules! wfp {
-            () => {
+            () => {{
+                fp_end_idle();
                 unsafe { &mut *(&raw mut WATCHED_FP) }
-            };
+            }};
         }
         macro_rules! wfp_m {
             () => {
@@ -594,12 +602,20 @@ macro_rules! kani_aliasing_footprint {
         /// whether it fails as undecided (`FP_UNKNOWN_POST`, post mode). Every function that
         /// applies such an event to the monitor's state calls it first (`watched_fp_after_call_event`).
         fn fp_after_call_event() -> bool {
+            // Idle: depth 0 touches nothing, and there is no post mode.
+            if fp_idle() {
+                return false;
+            }
             let f = wfp!();
             watched_m::watched_fp_after_call_event(&mut f.after_call, f.depth)
         }
 
         /// A loop with a contract touches the tracked byte inside the top-level call.
         fn fp_after_call_touch() {
+            // Idle: depth 0 touches nothing.
+            if fp_idle() {
+                return;
+            }
             let f = wfp!();
             watched_m::watched_fp_after_call_touch(&mut f.after_call, f.depth);
         }
@@ -607,12 +623,20 @@ macro_rules! kani_aliasing_footprint {
         /// Whether the end of the protector of `tag` fails as undecided (post mode, a tag of the
         /// tracked allocation).
         fn fp_after_call_end(tag: u8) -> bool {
+            // Idle: no post mode.
+            if fp_idle() {
+                return false;
+            }
             watched_m::watched_fp_after_call_end(&wfp!().after_call, tag)
         }
 
         /// Whether a new reference into the tracked object (`in_object`) gets an unknown tag
         /// (post mode).
         fn fp_after_call_borrow(in_object: bool) -> bool {
+            // Idle: no post mode.
+            if fp_idle() {
+                return false;
+            }
             watched_m::watched_fp_after_call_borrow(&wfp!().after_call, in_object)
         }
 
@@ -1628,6 +1652,10 @@ macro_rules! kani_aliasing_footprint {
         /// the access through `tag` at the tracked byte is a wildcard access that fails as
         /// undecided in the proof of a footprint or after a stub (footprints describe no exposure).
         fn fp_wild_undecided(tag: u8, may_wild: bool) -> bool {
+            // Idle: depth 0, no stub and no havocked loop.
+            if fp_idle() {
+                return false;
+            }
             let f = wfp!();
             ((f.depth != 0) | f.stubbed | f.loop_havocked)
                 && watched_m::watched_fp_wild(wfp_m!(), tag, may_wild)
@@ -1636,6 +1664,10 @@ macro_rules! kani_aliasing_footprint {
         /// In assume mode, assume that the access result `code` is not undefined behavior; in the
         /// harness's own execution (`fp_real_choice`), check it.
         fn fp_assume_result(code: u8) {
+            // Idle: no assume mode.
+            if fp_idle() {
+                return;
+            }
             if wfp!().assume {
                 if wfp!().pre_unknown {
                     super::unsupported(MSG_FP_PRE_UNKNOWN);
@@ -1667,6 +1699,10 @@ macro_rules! kani_aliasing_footprint {
         /// `theorem_unknown_ref_counterexample`; with this rule, `theorem_unknown_ref_ruled`).
         /// A retag that reads the byte is undecided already, through its read.
         fn fp_unknown_entry_retag(parent: u8, in_object: bool, is_protected: bool) {
+            // Idle: no assume mode.
+            if fp_idle() {
+                return;
+            }
             if wfp!().assume & is_protected & in_object & (parent > 0xE0) {
                 super::unsupported(MSG_FP_UNKNOWN_ENTRY);
             }
@@ -1676,6 +1712,10 @@ macro_rules! kani_aliasing_footprint {
         /// proof's target, of memory that existed when the target was called, unless a `frees` item
         /// of the footprint covers the tracked byte (the stub frees no other memory).
         fn fp_free_undecided() -> bool {
+            // Idle: depth 0.
+            if fp_idle() {
+                return false;
+            }
             let f = wfp!();
             (f.depth != 0) & !watched_m::watched_fp_after_call_allocated(&f.after_call) & !f.freed
         }
@@ -1683,10 +1723,15 @@ macro_rules! kani_aliasing_footprint {
         /// An exposure of a pointer into the tracked allocation (`tracked`) inside a call of the
         /// proof's target fails as undecided: footprints do not describe exposure.
         fn fp_expose_check(tracked: bool) {
-            if tracked & !wfp!().stubbed {
+            // Only an exposure into the tracked allocation reaches the state (and ends its idle
+            // state): it is recorded for later stubs.
+            if !tracked {
+                return;
+            }
+            if !wfp!().stubbed {
                 wfp!().exposed_before_stub = true;
             }
-            if (wfp!().depth != 0) & tracked {
+            if wfp!().depth != 0 {
                 super::unsupported(
                     "Kani's aliasing checks cannot check this exposure in the proof of a \
                      footprint: footprints do not describe which pointers a function exposes",
@@ -1698,6 +1743,10 @@ macro_rules! kani_aliasing_footprint {
         /// undecided after a footprint stub began (the stub soundness proof covers no pointer
         /// created from an integer after a stub).
         fn fp_note_int_pointer() {
+            // Idle: no stub, and the gate is not lifted.
+            if fp_idle() {
+                return;
+            }
             let f = wfp!();
             if f.lift_gate & f.stubbed {
                 super::unsupported(
@@ -1720,6 +1769,10 @@ macro_rules! kani_aliasing_footprint {
 
         /// Whether a call of the proof's target is running (contract depth 1 or more).
         fn fp_in_proof() -> bool {
+            // Idle: depth 0.
+            if fp_idle() {
+                return false;
+            }
             wfp!().depth != 0
         }
 
@@ -2419,6 +2472,26 @@ macro_rules! kani_aliasing_footprint {
         #[kanitool::disable_checks(pointer)]
         fn fp_expose_stop() -> bool {
             unsafe { WATCHED_FP.stubbed | WATCHED_FP.loop_havocked | WATCHED_PAST_LOOP_HEAD }
+        }
+
+        /// Whether the state is still idle (`FootprintState::idle`): its fields hold their initial
+        /// values, among them `depth` 0, no post mode, no assume mode, no stub and no havocked
+        /// loop, where each footprint check of the wrappers' events (`fp_after_call_event` and the
+        /// others that start with this test) passes and changes nothing. Those checks then return
+        /// at once. Without footprints the state stays idle, and the checks cost nothing: a
+        /// reference to the static (`wfp!()`) comes with a check that its address is aligned,
+        /// which symbolic execution cannot decide, and CBMC converts each assertion with the
+        /// conjunction of every assumption before it. Read in place, as `fp_expose_stop` does.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_idle() -> bool {
+            unsafe { WATCHED_FP.idle }
+        }
+
+        /// The state is reached through `wfp!()`: it is no longer idle. Written in place with the
+        /// pointer checks off, as `fp_idle` reads it, so that `wfp!()` adds no check.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_end_idle() {
+            unsafe { WATCHED_FP.idle = false };
         }
     };
 }

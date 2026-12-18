@@ -20,7 +20,12 @@ call them. This script checks that on the source:
      returned tags forgotten) and `watched_fp_after_call_alloc`;
   5. nothing outside `aliasing_footprint_monitor.rs` reads or writes `FpAfterCall`'s fields, and `after_call` is
      assigned only from `watched_fp_after_call_new()`;
-  6. the tag store computes its epochs and fields with the checked functions.
+  6. the tag store computes its epochs and fields with the checked functions;
+  7. the hooks' idle shortcut (`fp_idle`) holds only in the state's initial value: `idle` starts true and only
+     `fp_end_idle` changes it (to false); `wfp!()` calls `fp_end_idle()` before it takes the reference; nothing but
+     `wfp!()`, `fp_idle`, `fp_end_idle` and `fp_expose_stop` names `WATCHED_FP`; and its initial value has the depth
+     0, no assume mode, no stub, no havocked loop, no lifted gate and a fresh `FpAfterCall`, the values for which the
+     hooks that start with `if fp_idle()` return what they return there.
 Exit status 0 when every check holds."""
 import re, sys, os
 
@@ -157,6 +162,38 @@ def main(src):
             for m in re.finditer(r'shadow_set\([^;]*FIELD_EPOCH\s*,', code(body)):
                 if name != 'aliasing_forget_tags':
                     errors.append(f'{f}: {name} sets an object epoch')
+    # 7. The idle shortcut.
+    fp = 'aliasing_footprint.rs'
+    t = code(texts[fp])
+    m = re.search(r'macro_rules!\s+wfp\s*\{(.*?)\n        \}', t, re.S)
+    wfp_body = m.group(1) if m else ''
+    k, r = wfp_body.find('fp_end_idle();'), wfp_body.find('&raw mut WATCHED_FP')
+    if not m or k < 0 or r < 0 or k > r:
+        errors.append(f'{fp}: wfp!() does not call fp_end_idle() before it takes the reference')
+    allowed = {'fp_idle', 'fp_end_idle', 'fp_expose_stop'}
+    spans = [(t.find(b), t.find(b) + len(b), n) for n, b in [(n, code(b)) for n, b in fns[fp]] if n in allowed]
+    for x in re.finditer(r'\bWATCHED_FP\b', t):
+        i = x.start()
+        if (m and m.start() <= i < m.end()) or t[:i].rstrip().endswith('static mut'):
+            continue
+        if not any(a <= i < e for a, e, _ in spans):
+            errors.append(f'{fp}: WATCHED_FP named outside wfp!(), fp_idle, fp_end_idle and fp_expose_stop '
+                          f'(at offset {i})')
+    for f in glue:
+        if f != fp and re.search(r'\bWATCHED_FP\b', code(texts[f])):
+            errors.append(f'{f}: names WATCHED_FP (only {fp} may)')
+    for x in re.finditer(r'\bidle\s*=(?!=)\s*([^;}]*)[;}]', t):
+        owner = [n for a, e, n in spans if a <= x.start() < e]
+        if owner != ['fp_end_idle'] or x.group(1).strip() != 'false':
+            errors.append(f'{fp}: sets idle to {x.group(1).strip()} outside fp_end_idle')
+    init = re.search(r'static\s+mut\s+WATCHED_FP\s*:\s*FootprintState\s*=\s*FootprintState\s*\{(.*?)\n        \};', t, re.S)
+    want = [r'\bidle:\s*true\b', r'\bdepth:\s*0\b', r'\bassume:\s*false\b', r'\bstubbed:\s*false\b',
+            r'\bloop_havocked:\s*false\b', r'\blift_gate:\s*false\b',
+            r'\bafter_call:\s*watched_m::FpAfterCall\s*\{\s*touched:\s*false,\s*post:\s*false,\s*saved_post:\s*false,'
+            r'\s*allocated:\s*false\s*\}']
+    for w in want:
+        if not init or not re.search(w, init.group(1)):
+            errors.append(f'{fp}: the initial WATCHED_FP lacks {w}, which the idle shortcut relies on')
     for n in notes:
         print('note:', n)
     for e in errors:

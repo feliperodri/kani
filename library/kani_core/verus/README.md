@@ -627,7 +627,9 @@ with its deallocations as writes (`dacc`). Stubs inside a proof have no `frees` 
 **The call sites.** Three scripts check, on Kani's source, where the verified functions are
 called; script-based tests run them:
 - `check_after_call_sites.py <library/kani_core/src>` (`aliasing_after_call_sites`): the calls of
-  `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter` and the keeps' borrow;
+  `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter`, the keeps' borrow, and that
+  the hooks' idle shortcut (`fp_idle`, which skips the hooks without footprints) holds only while
+  the footprint state has its initial value;
 - `check_keep_sites.py <library/kani_core/src>` (`aliasing_keep_sites`): the glue's calls of the
   keep's functions;
 - `check_event_sites.py <kani root>` (`aliasing_event_sites`): from `check_aliasing.rs`'s

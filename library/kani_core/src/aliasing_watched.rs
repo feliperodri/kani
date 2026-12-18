@@ -322,6 +322,9 @@ macro_rules! kani_aliasing_watched {
             if wcalls!(spec) != 0 {
                 return WATCHED_RESULT_OK;
             }
+            // Footprints: while no footprint code has run (`fp_idle`), the hooks below pass and
+            // change nothing; one test skips them all.
+            let fp = !fp_idle();
             let code = wrun!(m, s, {
                 if !m::watched_covers(s, obj, offset, size) {
                     return WATCHED_RESULT_OK;
@@ -329,14 +332,16 @@ macro_rules! kani_aliasing_watched {
                 // Footprints: no wildcard access in a proof or after a stub (footprints do not
                 // describe exposures), none in a proof's harness where the call of the target
                 // touched the byte, and assume mode (`kani_aliasing_footprint!`).
-                if fp_after_call_event() {
+                if fp && fp_after_call_event() {
                     return FP_UNKNOWN_POST;
                 }
-                if fp_wild_undecided(tag, may_wild) {
+                if fp && fp_wild_undecided(tag, may_wild) {
                     return FP_UNKNOWN_WILD;
                 }
                 let code = m::watched_access_hint(s, tag, is_write, may_wild);
-                fp_assume_result(code);
+                if fp {
+                    fp_assume_result(code);
+                }
                 code
             });
             #[cfg(kani_watched_all)]
@@ -508,6 +513,9 @@ macro_rules! kani_aliasing_watched {
                 unsafe { *(&raw mut WATCHED_V1_LOST) = was | lost };
             }
             let past_head = unsafe { WATCHED_PAST_LOOP_HEAD };
+            // Footprints: while no footprint code has run (`fp_idle`), the hooks below pass and
+            // change nothing; one test skips them all.
+            let fp = !fp_idle();
             let (tag, wild) = wrun!(m, s, {
                 let covers = m::watched_covers(s, obj, offset, size);
                 let cell = win_cell!(m, s, obj, offset, size, cell_mask);
@@ -515,12 +523,14 @@ macro_rules! kani_aliasing_watched {
                 // Footprints: after a proof's call that touched the tracked byte, the bits of a new
                 // reference into the tracked object are not known. (A retag changes no
                 // permission there but by its read, an access of its own.)
-                if fp_after_call_borrow(in_object) {
+                if fp && fp_after_call_borrow(in_object) {
                     return WATCHED_UNKNOWN;
                 }
                 // Footprints: in the proof's top-level call, a protected entry retag into the
                 // tracked object through a tag the havoc kept unknown is undecided.
-                fp_unknown_entry_retag(parent, in_object, is_protected);
+                if fp {
+                    fp_unknown_entry_retag(parent, in_object, is_protected);
+                }
                 // Into the tracked allocation, through a pointer created from an integer or a tag
                 // of a wildcard tree, or through the unknown tag while the allocation has a
                 // wildcard tree: a tag the head forgot may be one of that tree (in the state
@@ -649,22 +659,25 @@ macro_rules! kani_aliasing_watched {
             }
             let obj = super::mem::pointer_object(ptr);
             let offset = super::mem::pointer_offset(ptr);
+            // Footprints: while no footprint code has run (`fp_idle`), the hooks below pass and
+            // change nothing; one test skips them all.
+            let fp = !fp_idle();
             let code = wrun!(m, s, {
                 if !m::watched_covers(s, obj, offset, size) {
                     return WATCHED_RESULT_OK;
                 }
                 // Footprints: after a proof's call that touched the tracked byte, a deallocation
                 // there fails as undecided, like an access: it writes through the pointer.
-                if fp_after_call_event() {
+                if fp && fp_after_call_event() {
                     return FP_UNKNOWN_POST;
                 }
                 // Footprints: no wildcard access in a proof or after a stub (footprints do not
                 // describe exposures), and no deallocation in a proof of memory that existed when
                 // the target was called, unless a `frees` item covers it.
-                if fp_wild_undecided(tag, may_wild) {
+                if fp && fp_wild_undecided(tag, may_wild) {
                     return FP_UNKNOWN_WILD;
                 }
-                if fp_free_undecided() {
+                if fp && fp_free_undecided() {
                     return FP_UNKNOWN_FREE;
                 }
                 m::watched_dealloc_hint(s, tag, may_wild)
@@ -737,7 +750,10 @@ macro_rules! kani_aliasing_watched {
             // protector of a tag of the tracked allocation fails as undecided, like an access: it
             // may access the byte. Such a protector belongs to a frame that was running at the call
             // (a frame's later retag there gets an unknown tag, `watched_aliasing_new_borrow`).
-            if fp_after_call_end(tag) {
+            // Footprints: while no footprint code has run (`fp_idle`), the hooks of this end pass
+            // and change nothing; one test skips them both.
+            let fp = !fp_idle();
+            if fp && fp_after_call_end(tag) {
                 return FP_UNKNOWN_POST;
             }
             // After a loop head, the iterations the head stands for may have exposed more tags
@@ -753,7 +769,9 @@ macro_rules! kani_aliasing_watched {
                 code
             });
             // Footprints: assume mode (`kani_aliasing_footprint!`).
-            fp_assume_result(code);
+            if fp {
+                fp_assume_result(code);
+            }
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
             watched_poison(code)
