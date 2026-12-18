@@ -7,10 +7,14 @@
 //! runs. The footprint is false (`rd(a)`; the body reads `b` too): the harness fails closed.
 
 #[kani::footprint(rd(a))]
-unsafe fn peek(a: *const u8, b: *const u8) -> u8 { unsafe { *a ^ *b } }
+unsafe fn peek(a: *const u8, b: *const u8) -> u8 {
+    unsafe { *a ^ *b }
+}
 
 #[kani::requires(unsafe { peek(a, b) } == unsafe { *a ^ *b })]
-unsafe fn user(a: *const u8, b: *const u8) -> u8 { 0 }
+unsafe fn user(a: *const u8, b: *const u8) -> u8 {
+    0
+}
 
 mod proofs {
     use super::*;
