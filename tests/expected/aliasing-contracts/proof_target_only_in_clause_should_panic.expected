@@ -1,0 +1,6 @@
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no execution of the harness runs the proof's check of the function
+Verification failed for - proofs::check_clause_then_panic
+Verification failed for - proofs::check_clause_then_callee_panic
+Verification failed for - proofs::check_clause_then_maybe_panic
+Complete - 0 successfully verified harnesses, 3 failures, 3 total.

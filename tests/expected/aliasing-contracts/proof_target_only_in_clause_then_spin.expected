@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no execution of the harness runs the proof's check of the function
+Verification failed for - proofs::check_clause_then_spin
