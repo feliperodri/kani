@@ -97,18 +97,24 @@ pub open spec fn vrun_ok(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>) -> boo
 // CBMC's checks of a loop contract
 // =============================================================================================
 
-/// The checks CBMC's encoding makes of iteration `h` of execution `i`, wherever a path runs it from
-/// the run's values at head `h`: every write of its own is in the write set or to a local of the
-/// loop; the write set of every execution inside it that runs an iteration is included in this
-/// one's with its locals
-/// (`__write_set_check_inclusion` at that execution's `STEP`); for the first iteration, the
-/// invariant held where the execution started (`STEP`'s assertion of `initial_invariant`); and the
-/// invariant holds where the iteration ends (the step pass's assertion at the latch).
-pub open spec fn vchecks(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat) -> bool {
+/// The checks of iteration `h` of execution `i` that its pass makes as it runs: every write of
+/// its own is in the write set or to a local of the loop, and the write set of every execution
+/// inside it that runs an iteration is included in this one's with its locals
+/// (`__write_set_check_inclusion` at that execution's `STEP`).
+pub open spec fn vbody_ok(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat) -> bool {
     &&& (v.own)(i, h).subset_of(vframe(v, i))
     &&& forall|j: nat|
         j < lx.len() && #[trigger] lp[j as int] == (i as int, h as int) && lx[j as int].len() >= 2
             ==> (v.ws)(j).subset_of(vframe(v, i))
+}
+
+/// The checks CBMC's encoding makes of iteration `h` of execution `i`, wherever a path runs it from
+/// the run's values at head `h`: those its pass makes as it runs (`vbody_ok`); for the first
+/// iteration, that the invariant held where the execution started (`STEP`'s assertion of
+/// `initial_invariant`); and that the invariant holds where the iteration ends (the step pass's
+/// assertion at the latch).
+pub open spec fn vchecks(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat) -> bool {
+    &&& vbody_ok(v, lx, lp, i, h)
     &&& h == 0 ==> (v.inv)(i, (v.at)(i, 0))
     &&& (v.inv)(i, (v.at)(i, h + 1))
 }
@@ -172,6 +178,137 @@ pub proof fn lemma_vhead_frame(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, 
     } else {
         lemma_vframe(v, lx, lp, i, 0, 1, vframe(v, i));
     }
+}
+
+// =============================================================================================
+// One loop
+// =============================================================================================
+
+/// A check of iteration `f` of execution `i` fails on a pass the havoc can give: in the base pass,
+/// which runs the first iteration from the values where the execution starts (the iteration's
+/// writes, an inner write set, or the invariant `STEP` asserts there), or in the step pass from
+/// head `f`, when the havoc can give that head's values (the iteration's writes, an inner write
+/// set, or the invariant at its latch).
+pub open spec fn vfail_reach(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, f: nat)
+    -> bool {
+    ||| f == 0 && (!vbody_ok(v, lx, lp, i, 0) || !(v.inv)(i, (v.at)(i, 0)))
+    ||| vhead_ok(v, i, f) && (!vbody_ok(v, lx, lp, i, f) || !(v.inv)(i, (v.at)(i, f + 1)))
+}
+
+/// Execution `i` has no execution inside it.
+pub open spec fn vleaf(lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat) -> bool {
+    forall|j: int| 0 <= j < lx.len() ==> (#[trigger] lp[j]).0 != i as int
+}
+
+/// An iteration of an execution without one inside it writes only its own locations.
+proof fn lemma_vall_own(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        viter(lx, i, h),
+        vleaf(lx, lp, i),
+    ensures
+        (v.all)(i, h).subset_of((v.own)(i, h)),
+{
+    assert forall|l: nat| #[trigger] (v.all)(i, h).contains(l) implies (v.own)(i, h).contains(l) by {
+        if !(v.own)(i, h).contains(l) {
+            let jk = choose|j: nat, k: nat|
+                #![trigger lp[j as int], (v.all)(j, k).contains(l)]
+                j < lx.len() && lp[j as int] == (i as int, h as int) && viter(lx, j, k) && (v.all)(
+                    j,
+                    k,
+                ).contains(l);
+            assert(lp[jk.0 as int].0 != i as int);
+        }
+    }
+}
+
+/// The head `g` of a leaf execution whose iterations before it pass their checks: the havoc can
+/// give its values.
+proof fn lemma_vleaf_head(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, g: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        i < lx.len(),
+        2 <= lx[i as int].len(),
+        g < lx[i as int].len(),
+        vleaf(lx, lp, i),
+        forall|k: nat| (if g >= 1 { k < g } else { k == 0 }) ==> #[trigger] vbody_ok(v, lx, lp, i, k),
+        g >= 1 ==> vchecks(v, lx, lp, i, (g - 1) as nat),
+        g == 0 ==> (v.inv)(i, (v.at)(i, 0)),
+        forall|k: nat| 1 <= k < g ==> #[trigger] vchecks(v, lx, lp, i, k),
+    ensures
+        vhead_ok(v, i, g),
+{
+    assert forall|k: nat| (if g >= 1 { 1 <= k < g } else { k == 0 }) implies (#[trigger] (v.all)(
+        i,
+        k,
+    )).subset_of(vframe(v, i)) by {
+        lemma_vall_own(v, lx, lp, i, k);
+        assert(vbody_ok(v, lx, lp, i, k));
+    }
+    lemma_vhead_frame(v, lx, lp, i, g);
+}
+
+/// The iterations of leaf execution `i` before `h` pass their checks: the havoc can give every
+/// head's values, or a check of a later iteration fails on a pass it can give.
+proof fn lemma_vone_from(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        i < lx.len(),
+        2 <= lx[i as int].len(),
+        h < lx[i as int].len(),
+        vleaf(lx, lp, i),
+        forall|k: nat| k < h ==> #[trigger] vchecks(v, lx, lp, i, k),
+    ensures
+        (forall|g: nat| g < lx[i as int].len() ==> #[trigger] vhead_ok(v, i, g)) || exists|f: nat|
+            viter(lx, i, f) && #[trigger] vfail_reach(v, lx, lp, i, f),
+    decreases lx[i as int].len() - h,
+{
+    if h + 1 == lx[i as int].len() {
+        assert forall|g: nat| g < lx[i as int].len() implies #[trigger] vhead_ok(v, i, g) by {
+            assert forall|k: nat| k < h implies #[trigger] vbody_ok(v, lx, lp, i, k) by {
+                assert(vchecks(v, lx, lp, i, k));
+            }
+            if g >= 1 {
+                assert(vchecks(v, lx, lp, i, (g - 1) as nat));
+            } else {
+                assert(vchecks(v, lx, lp, i, 0));
+            }
+            lemma_vleaf_head(v, lx, lp, i, g);
+        }
+    } else if vchecks(v, lx, lp, i, h) {
+        lemma_vone_from(v, lx, lp, i, h + 1);
+    } else {
+        assert(viter(lx, i, h));
+        assert forall|k: nat| k < h implies #[trigger] vbody_ok(v, lx, lp, i, k) by {
+            assert(vchecks(v, lx, lp, i, k));
+        }
+        if h >= 1 {
+            assert(vchecks(v, lx, lp, i, (h - 1) as nat));
+            lemma_vleaf_head(v, lx, lp, i, h);
+            assert(vfail_reach(v, lx, lp, i, h));
+        } else if !vbody_ok(v, lx, lp, i, 0) || !(v.inv)(i, (v.at)(i, 0)) {
+            assert(vfail_reach(v, lx, lp, i, 0));
+        } else {
+            lemma_vleaf_head(v, lx, lp, i, 0);
+            assert(vfail_reach(v, lx, lp, i, 0));
+        }
+    }
+}
+
+/// One loop: for a loop execution with no execution inside it, the havoc at `STEP` can give the
+/// step pass the run's values at every head, or a check of the first iteration whose checks do not
+/// all pass fails on a pass the havoc can give.
+pub proof fn lemma_vone_loop(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        i < lx.len(),
+        2 <= lx[i as int].len(),
+        vleaf(lx, lp, i),
+    ensures
+        (forall|g: nat| g < lx[i as int].len() ==> #[trigger] vhead_ok(v, i, g)) || exists|f: nat|
+            viter(lx, i, f) && #[trigger] vfail_reach(v, lx, lp, i, f),
+{
+    lemma_vone_from(v, lx, lp, i, 0);
 }
 
 } // verus!
