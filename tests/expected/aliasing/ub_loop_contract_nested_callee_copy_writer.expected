@@ -1,0 +1,3 @@
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ub_loop_contract_nested_callee_copy_writer.rs", line 52, in ub_loop_contract_nested_callee_copy_writer
+VERIFICATION:- FAILED

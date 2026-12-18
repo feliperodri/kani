@@ -1,0 +1,6 @@
+ - Status: SUCCESS\
+ - Description: "Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks)"\
+ok_loop_contract_copy_from_slice_pointers_then_write_mut.rs:29:5 in function ok_loop_contract_copy_from_slice_pointers_then_write_mut
+ - Status: SUCCESS\
+ - Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ok_loop_contract_copy_from_slice_pointers_then_write_mut.rs:29:5 in function ok_loop_contract_copy_from_slice_pointers_then_write_mut

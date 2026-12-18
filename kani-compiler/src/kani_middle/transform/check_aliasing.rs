@@ -11041,9 +11041,9 @@ fn loop_roots<'w>(
     // cannot name or loaded from memory: only then can the loop's write through it be foreign to
     // the arguments' roots. The globals are write roots if a callee may write memory or the loop
     // writes through a pointer a call returned, and the root tag if a callee may write through a
-    // pointer it did not get from what the loop passes (one it loads, for instance:
-    // `Reach::writes_unknown`) or the loop writes through a pointer a call returned; otherwise
-    // they only read through them, which disables no tag. A callee's writes through what the
+    // pointer it did not get from what the loop passes (`Reach::writes_unknown`: one it loads,
+    // which makes the root tag a root, `Reach::loads`) or the loop writes through a pointer a
+    // call returned; otherwise they only read through them, which disables no tag. A callee's writes through what the
     // loop passes it are write uses of those pointers (above), and its writes to its own frame
     // reach nothing the loop accesses later.
     let globals_write = callees.all || callees.writes || calls_write;
@@ -11179,6 +11179,30 @@ fn loads_through_pointer(name: &str) -> bool {
         || name.starts_with("atomic_")
 }
 
+/// If the intrinsic `name` copies values between memory through the pointers it is passed
+/// (`ptr::copy`, volatile copies, the swap behind `mem::swap`, which writes through both), the
+/// positions of its destinations among its arguments: it loads the values it copies, a pointer
+/// among them if their type may hold one, and stores them through its destinations.
+fn copy_destinations(name: &str) -> Option<&'static [usize]> {
+    match name {
+        "copy" | "copy_nonoverlapping" => Some(&[1]),
+        "volatile_copy_memory" | "volatile_copy_nonoverlapping_memory" => Some(&[0]),
+        "typed_swap_nonoverlapping" => Some(&[0, 1]),
+        _ => None,
+    }
+}
+
+/// Whether the values that a pointer of type `ty` points to may hold a pointer (`true` if `ty`
+/// is not a pointer).
+fn pointee_may_hold_pointers(ty: Ty) -> bool {
+    match ty.kind().rigid() {
+        Some(RigidTy::RawPtr(pointee, _)) | Some(RigidTy::Ref(_, pointee, _)) => {
+            !holds_no_pointers(*pointee, 0)
+        }
+        _ => true,
+    }
+}
+
 /// The intrinsics that are passed pointers but write no memory: they compute with pointers or
 /// read through them (`Reach::writes`).
 const NON_WRITING_INTRINSICS: &[&str] = &[
@@ -11229,18 +11253,30 @@ struct Reach {
     /// Whether they may write through a pointer that is neither derived, without a load, from
     /// what the loop passes them nor the address of one of their own locals: one loaded from
     /// memory, a constant (a global), one made from an integer or by a transmute, one a call
-    /// returned, or one the scan cannot follow. The root tag is then a write root of the loop.
+    /// returned, or one the scan cannot follow. The root tag, when it is a root of the loop
+    /// (`all` or `loads`, see `loop_roots`), is then a write root: a pointer they load from
+    /// memory sets `loads`.
     writes_unknown: bool,
     /// For one call (empty once merged): whether the callee may write through each of its
     /// arguments, through a pointer derived from it without a load (`ReachScan`). The pointers
     /// the loop passes to the call are then write uses of the loop.
     writes_args: Vec<bool>,
+    /// For one call (empty once merged): whether the callee may copy values that may hold
+    /// pointers into memory reached through each of its arguments, through a pointer derived
+    /// from it without a load (`Scan::copy_into`). A caller that passes the address of one of
+    /// its own locals there, or a pointer the scan cannot follow, may then use a copied pointer
+    /// without a load that the scan sees, so the copy loads it for that caller (`loads`).
+    copies_into_args: Vec<bool>,
     /// Whether they may allocate memory: call the allocator, or run what the scan cannot read
     /// (`all`).
     allocates: bool,
-    /// Whether they may load a value that may hold a pointer from memory, through a dereference
-    /// or an intrinsic that loads (`loads_through_pointer`): they may access through it or return
-    /// it, and its tag need not descend from what the loop passes. The root tag is then a root of
+    /// Whether they may load a value that may hold a pointer from memory, through a dereference,
+    /// an intrinsic that loads (`loads_through_pointer`), or a copy between memory
+    /// (`copy_nonoverlapping` and the intrinsics of `copy_destinations`) into their own frames or
+    /// through a pointer the scan cannot follow (`Scan::copy_into`): they may access through it
+    /// or return it, and its tag need not descend from what the loop passes. A copy into memory
+    /// that the loop passes them leaves the pointers there, and whatever uses them loads them
+    /// again: the loop itself, or a callee by a dereference. The root tag is then a root of
     /// a loop that calls them (`loop_roots`); the loads of a drop's glue do not count
     /// (`Instrumenter::callee_reach`): what the glue loads, the loop stored (`Reach::runs`), or
     /// the loop does not write.
@@ -11260,6 +11296,7 @@ impl Reach {
             writes: true,
             writes_unknown: true,
             writes_args: vec![],
+            copies_into_args: vec![],
             allocates: true,
             loads: true,
             runs: true,
@@ -11295,10 +11332,15 @@ struct Origins {
     own: bool,
     /// Anything else (see `Reach::writes_unknown`).
     unknown: bool,
+    /// With `own`, for the destinations of copies only (`Scan::copy_into`): bit `i`, the address
+    /// of the function's local `i`; `locals_any`, of a local past the bits.
+    locals: u128,
+    locals_any: bool,
 }
 
 impl Origins {
-    const UNKNOWN: Origins = Origins { args: 0, own: false, unknown: true };
+    const UNKNOWN: Origins =
+        Origins { args: 0, own: false, unknown: true, locals: 0, locals_any: false };
 
     /// Add `other`; whether that changed anything.
     fn join(&mut self, other: Origins) -> bool {
@@ -11306,6 +11348,8 @@ impl Origins {
         self.args |= other.args;
         self.own |= other.own;
         self.unknown |= other.unknown;
+        self.locals |= other.locals;
+        self.locals_any |= other.locals_any;
         *self != before
     }
 }
@@ -11327,8 +11371,15 @@ impl Origins {
 /// counts as one through an unknown pointer: the tag-table monitor needs that (its check where
 /// an iteration ends sees the tags of the callees' locals, one object across calls, change).
 fn callee_reach(tcx: TyCtxt, start: Instance, frames: bool) -> Reach {
-    ReachScan { tcx, memo: HashMap::new(), active: HashSet::new(), bodies: 0, frames }
-        .summary(start)
+    ReachScan {
+        tcx,
+        memo: HashMap::new(),
+        returns_memo: HashMap::new(),
+        active: HashSet::new(),
+        bodies: 0,
+        frames,
+    }
+    .summary(start)
 }
 
 /// The scan behind `callee_reach`: a summary per function, with what it may write through each
@@ -11346,6 +11397,8 @@ fn callee_reach(tcx: TyCtxt, start: Instance, frames: bool) -> Reach {
 struct ReachScan<'tcx> {
     tcx: TyCtxt<'tcx>,
     memo: HashMap<Instance, Reach>,
+    /// Where the pointer each function returns may come from (`ReachScan::returns`).
+    returns_memo: HashMap<Instance, Option<Origins>>,
     /// The functions being scanned: a recursive call answers `everything`.
     active: HashSet<Instance>,
     bodies: usize,
@@ -11370,6 +11423,29 @@ impl ReachScan<'_> {
         self.active.remove(&instance);
         self.memo.insert(instance, reach.clone());
         reach
+    }
+
+    /// Where the pointer that `instance` returns may come from, from its body alone (`None`: from
+    /// anywhere): derived, without a load, from some of its arguments, which a caller maps onto
+    /// what it passes them, for the destinations of its copies only (`Scan::copy_into`). Kani's
+    /// functions, and a body that returns a pointer it loads, makes, gets from a call (other than
+    /// pointer arithmetic, `intrinsic_call_returns`) or takes from its own frame, give `None`.
+    fn returns(&mut self, instance: Instance) -> Option<Origins> {
+        if let Some(known) = self.returns_memo.get(&instance) {
+            return *known;
+        }
+        let value = if KaniFunction::try_from(instance).is_ok()
+            || instance.is_foreign_item()
+            || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
+        {
+            None
+        } else {
+            body_without_tail_calls(self.tcx, instance)
+                .map(|body| body_origins(&body, &intrinsic_call_returns(&body))[0])
+                .filter(|returned| !returned.unknown && !returned.own)
+        };
+        self.returns_memo.insert(instance, value);
+        value
     }
 
     fn scan(&mut self, instance: Instance) -> Reach {
@@ -11410,15 +11486,41 @@ impl ReachScan<'_> {
         let Some(body) = body_without_tail_calls(self.tcx, instance) else {
             return Reach::everything();
         };
-        let origins = body_origins(&body);
+        let origins = body_origins(&body, &[]);
+        // For the destinations of copies only (`Scan::copy_into`): the pointer a call returns
+        // may come from what the body passes it (`ReachScan::returns`).
+        let intrinsic_returns = intrinsic_call_returns(&body);
+        let call_returns: Vec<Option<Origins>> = body
+            .blocks
+            .iter()
+            .zip(intrinsic_returns)
+            .map(|(block, intrinsic)| match &block.terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    match func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned()) {
+                        Some(RigidTy::FnDef(def, args)) if def.as_intrinsic().is_none() => {
+                            Instance::resolve(def, &args)
+                                .ok()
+                                .and_then(|callee| self.returns(callee))
+                        }
+                        _ => intrinsic,
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        let copy_origins = body_origins(&body, &call_returns);
+        let read_locals = locals_read_by_value(&body);
         let mut visit = Scan {
             reach: Reach {
                 runs: true,
                 writes_args: vec![false; body.arg_locals().len()],
+                copies_into_args: vec![false; body.arg_locals().len()],
                 ..Reach::default()
             },
             locals: body.locals().to_vec(),
             origins: &origins,
+            copy_origins: &copy_origins,
+            read_locals,
             frames: self.frames,
         };
         let returns = returning_blocks(&body);
@@ -11463,6 +11565,21 @@ impl ReachScan<'_> {
                         {
                             visit.reach.loads = true;
                         }
+                        // One that copies between memory loads what it copies, which may hold
+                        // pointers if the copied type may, and stores it through its
+                        // destinations (`Scan::copy_into`).
+                        if let Some(destinations) = copy_destinations(&name)
+                            && call_args.first().is_some_and(|arg| {
+                                arg.ty(body.locals()).map_or(true, pointee_may_hold_pointers)
+                            })
+                        {
+                            for i in destinations {
+                                let dst = call_args.get(*i).map_or(Origins::UNKNOWN, |arg| {
+                                    operand_origins(&copy_origins, arg)
+                                });
+                                visit.copy_into(dst);
+                            }
+                        }
                         continue;
                     }
                     let Ok(callee) = Instance::resolve(def, &args) else {
@@ -11489,13 +11606,19 @@ impl ReachScan<'_> {
                     let summary = self.summary(callee);
                     let passed: Vec<Origins> =
                         call_args.iter().map(|arg| operand_origins(&origins, arg)).collect();
-                    visit.apply(summary, &passed);
+                    let passed_copies: Vec<Origins> =
+                        call_args.iter().map(|arg| operand_origins(&copy_origins, arg)).collect();
+                    visit.apply(summary, &passed, &passed_copies);
                 }
                 TerminatorKind::Drop { place, .. } => {
                     let Ok(ty) = place.ty(body.locals()) else { return Reach::everything() };
                     let summary = self.summary(Instance::resolve_drop_in_place(ty));
                     // The glue gets a mutable reference to the dropped place.
-                    visit.apply(summary, &[place_address_origins(&origins, place)]);
+                    visit.apply(
+                        summary,
+                        &[place_address_origins(&origins, place)],
+                        &[place_address_origins(&copy_origins, place)],
+                    );
                 }
                 TerminatorKind::InlineAsm { .. } => return Reach::everything(),
                 _ => {}
@@ -11514,6 +11637,11 @@ struct Scan<'o> {
     /// The locals of the body being scanned.
     locals: Vec<rustc_public::mir::LocalDecl>,
     origins: &'o [Origins],
+    /// The origins for the destinations of copies (`Scan::copy_into`): `origins`, and the
+    /// pointers calls return mapped onto what the body passes them (`ReachScan::returns`).
+    copy_origins: &'o [Origins],
+    /// The body's locals that it reads by value (`locals_read_by_value`).
+    read_locals: u128,
     /// See `ReachScan::frames`.
     frames: bool,
 }
@@ -11545,14 +11673,40 @@ impl Scan<'_> {
         // Bits of arguments past the 64th are never set (`body_origins` gives them `unknown`).
     }
 
+    /// A copy of values that may hold pointers into memory, through a pointer with origins
+    /// `origins`. Into one of the function's own locals that it reads by value, or through a
+    /// pointer the scan cannot follow, the function may use a copied pointer without a load that
+    /// the scan sees: the copy loads it (`Reach::loads`). Into a local it does not read by value
+    /// (the temporary of `ptr::swap`), any use of a copied pointer goes through the local's
+    /// address, by a dereference or a copy, which count where they happen. Into memory reached
+    /// through an argument, whatever uses a copied pointer loads it from there: the function by a
+    /// dereference, or a caller that passed the address of one of its own locals, for which
+    /// `apply` counts the copy as a load (`Reach::copies_into_args`).
+    fn copy_into(&mut self, origins: Origins) {
+        let known = origins.args != 0 || origins.own;
+        let read_own = origins.own
+            && (origins.locals_any
+                || origins.locals == 0
+                || origins.locals & self.read_locals != 0);
+        if !known || origins.unknown || read_own {
+            self.reach.loads = true;
+        }
+        for (i, copied) in self.reach.copies_into_args.iter_mut().enumerate() {
+            if i < 64 && origins.args & (1 << i) != 0 {
+                *copied = true;
+            }
+        }
+    }
+
     /// A write to `place`, which goes through a pointer (it has a dereference).
     fn write_to(&mut self, place: &Place) {
         let origins = place_pointer_origins(self.origins, place);
         self.write_through(origins);
     }
 
-    /// The effects of a callee with summary `summary`, passed operands with origins `passed`.
-    fn apply(&mut self, summary: Reach, passed: &[Origins]) {
+    /// The effects of a callee with summary `summary`, passed operands with origins `passed`
+    /// (`passed_copies` for its copies, see `Scan::copy_origins`).
+    fn apply(&mut self, summary: Reach, passed: &[Origins], passed_copies: &[Origins]) {
         for (j, written) in summary.writes_args.iter().enumerate() {
             if !*written {
                 continue;
@@ -11563,6 +11717,15 @@ impl Scan<'_> {
                 None => self.write_through(Origins::UNKNOWN),
             }
         }
+        for (j, copied) in summary.copies_into_args.iter().enumerate() {
+            if !*copied {
+                continue;
+            }
+            match passed_copies.get(j).or(passed_copies.last()) {
+                Some(origins) => self.copy_into(*origins),
+                None => self.copy_into(Origins::UNKNOWN),
+            }
+        }
         let Reach { all, globals, writes, writes_unknown, allocates, loads, runs, .. } = summary;
         self.reach.merge(Reach {
             all,
@@ -11570,6 +11733,7 @@ impl Scan<'_> {
             writes,
             writes_unknown,
             writes_args: vec![],
+            copies_into_args: vec![],
             allocates,
             loads,
             runs,
@@ -11629,6 +11793,11 @@ impl MirVisitor for Scan<'_> {
                 self.write_to(place)
             }
             StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) => {
+                // The copy loads what it copies, which may hold pointers, and stores it through
+                // `dst` (`Scan::copy_into`).
+                if copy.src.ty(&self.locals).map_or(true, pointee_may_hold_pointers) {
+                    self.copy_into(operand_origins(self.copy_origins, &copy.dst));
+                }
                 self.write_through(operand_origins(self.origins, &copy.dst))
             }
             _ => {}
@@ -11640,8 +11809,10 @@ impl MirVisitor for Scan<'_> {
 /// The origins of the value of every local of `body` (`ReachScan`), over all its assignments: an
 /// argument's own value comes from the caller (its bit), a local whose address the body takes
 /// may change through pointers (`unknown`), a call's result and an output of inline assembly are
-/// `unknown`, and an assignment adds the origins of its value (`rvalue_origins`).
-fn body_origins(body: &Body) -> Vec<Origins> {
+/// `unknown`, and an assignment adds the origins of its value (`rvalue_origins`). With
+/// `call_returns` (by block: where the pointer its call returns may come from, among the
+/// callee's arguments, `ReachScan::returns`), a call's result maps those onto what is passed.
+fn body_origins(body: &Body, call_returns: &[Option<Origins>]) -> Vec<Origins> {
     let mut origins = vec![Origins::default(); body.locals().len()];
     for i in 0..body.arg_locals().len() {
         if i < 64 {
@@ -11662,7 +11833,7 @@ fn body_origins(body: &Body) -> Vec<Origins> {
     }
     loop {
         let mut changed = false;
-        for block in &body.blocks {
+        for (bb, block) in body.blocks.iter().enumerate() {
             for stmt in &block.statements {
                 // What a write through a pointer stores is not followed: a load gives `unknown`.
                 if let StatementKind::Assign(lhs, rvalue) = &stmt.kind
@@ -11673,8 +11844,10 @@ fn body_origins(body: &Body) -> Vec<Origins> {
                 }
             }
             match &block.terminator.kind {
-                TerminatorKind::Call { destination, .. } if !has_deref(destination) => {
-                    changed |= origins[destination.local].join(Origins::UNKNOWN);
+                TerminatorKind::Call { destination, args, .. } if !has_deref(destination) => {
+                    let returned = call_returns.get(bb).copied().flatten();
+                    let value = call_result_origins(&origins, returned, args);
+                    changed |= origins[destination.local].join(value);
                 }
                 TerminatorKind::InlineAsm { operands, .. } => {
                     for place in operands.iter().filter_map(|operand| operand.out_place.as_ref()) {
@@ -11714,6 +11887,85 @@ fn operand_origins(origins: &[Origins], operand: &Operand) -> Origins {
     }
 }
 
+/// For each block of `body`, where the pointer that its call of an intrinsic returns comes from,
+/// among the intrinsic's arguments, if it is pointer arithmetic (`offset`, behind `ptr::add`),
+/// derived from its first argument; `None` for other blocks (`body_origins`).
+fn intrinsic_call_returns(body: &Body) -> Vec<Option<Origins>> {
+    body.blocks
+        .iter()
+        .map(|block| {
+            let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return None };
+            let Some(RigidTy::FnDef(def, _)) =
+                func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+            else {
+                return None;
+            };
+            let name = def.as_intrinsic()?.fn_name();
+            matches!(name.as_str(), "offset" | "arith_offset" | "ptr_mask")
+                .then_some(Origins { args: 1, ..Origins::default() })
+        })
+        .collect()
+}
+
+/// The locals of `body` (the first 128) that it reads by value: a copy or a move of a place with
+/// no dereference, a drop of one, and the return place, which its caller reads (`Scan::copy_into`).
+fn locals_read_by_value(body: &Body) -> u128 {
+    struct Reads(u128);
+    impl Reads {
+        fn read(&mut self, place: &Place) {
+            if !has_deref(place) && place.local < 128 {
+                self.0 |= 1 << place.local;
+            }
+        }
+    }
+    impl MirVisitor for Reads {
+        fn visit_operand(&mut self, operand: &Operand, location: Location) {
+            if let Operand::Copy(place) | Operand::Move(place) = operand {
+                self.read(place);
+            }
+            self.super_operand(operand, location);
+        }
+        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+            if let Rvalue::CopyForDeref(place) = rvalue {
+                self.read(place);
+            }
+            self.super_rvalue(rvalue, location);
+        }
+        fn visit_terminator(&mut self, terminator: &Terminator, location: Location) {
+            if let TerminatorKind::Drop { place, .. } = &terminator.kind {
+                self.read(place);
+            }
+            self.super_terminator(terminator, location);
+        }
+    }
+    let mut reads = Reads(1);
+    reads.visit_body(body);
+    reads.0
+}
+
+/// The origins of the result of a call passed `args`, whose callee returns a pointer that may
+/// come from its arguments `returned` (`None`: from anywhere, `unknown`). A spread tuple's
+/// elements are the callee's arguments from its position on.
+fn call_result_origins(
+    origins: &[Origins],
+    returned: Option<Origins>,
+    args: &[Operand],
+) -> Origins {
+    let Some(returned) = returned else { return Origins::UNKNOWN };
+    let mut value = Origins::default();
+    for i in 0..64 {
+        if returned.args & (1 << i) != 0 {
+            match args.get(i).or(args.last()) {
+                Some(arg) => {
+                    value.join(operand_origins(origins, arg));
+                }
+                None => return Origins::UNKNOWN,
+            }
+        }
+    }
+    value
+}
+
 /// The origins of the pointer that a place with a dereference goes through: the value of its
 /// local for one dereference, a loaded pointer (`unknown`) for more.
 fn place_pointer_origins(origins: &[Origins], place: &Place) -> Origins {
@@ -11725,8 +11977,10 @@ fn place_pointer_origins(origins: &[Origins], place: &Place) -> Origins {
 fn place_address_origins(origins: &[Origins], place: &Place) -> Origins {
     if has_deref(place) {
         place_pointer_origins(origins, place)
+    } else if place.local < 128 {
+        Origins { own: true, locals: 1 << place.local, ..Origins::default() }
     } else {
-        Origins { own: true, ..Origins::default() }
+        Origins { own: true, locals_any: true, ..Origins::default() }
     }
 }
 
