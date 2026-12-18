@@ -269,6 +269,10 @@ const MSG_FP_STUB_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this
     footprint stub replaces: the stub returned before its checks ended";
 const MSG_FP_PROOF_EARLY_RETURN: &str = "Kani's aliasing checks cannot check this footprint: its \
     proof returned before its end check";
+/// The end of a footprint proof's harness, in an execution that never ran the proof's check.
+const MSG_FP_PROOF_NOT_RUN: &str = "Kani's aliasing checks cannot check this proof of a footprint: \
+    this execution of the harness ends without the proof's check of the function (the harness calls \
+    it only inside a contract clause, or not on this path), so it checks no footprint";
 const MSG_FP_INDIRECT: &str = "Kani's aliasing checks cannot check this call through a function \
     pointer or `dyn` in the proof of a footprint: the callee is the harness's choice, and other \
     callers may pass other functions";
@@ -2138,6 +2142,9 @@ enum Action {
     /// replaces, at `site`: the driver fails the harness if an execution reaches the call and none
     /// returns from it, since the stub's postcondition then makes every later check vacuous.
     FpCover { returned: bool, site: String },
+    /// The end of the harness of a footprint proof: fail as unsupported unless the proof's end
+    /// check ran in this execution (`watched_fp_proof_ran`).
+    FpProofRan,
     /// The start of the placement check of a call that a footprint stub replaces, for lifting the
     /// gate (which this version does not do), in the replaced function's body.
     FpArgsBegin,
@@ -2315,6 +2322,8 @@ struct Instrumenter<'a, 'tcx> {
     fp_end_ran: Option<Local>,
     /// The instantiation of this body, as the covers of footprint contracts name it.
     instance_id: String,
+    /// The body is the harness of a footprint proof (`Action::FpProofRan`).
+    proof_harness: bool,
     /// The name of the instrumented function, for the covers around footprint stubs.
     name: String,
 }
@@ -2379,11 +2388,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             fp_keeps_ran: None,
             fp_end_ran: None,
             instance_id: instance_cover_id(instance),
+            proof_harness: false,
         }
     }
 
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
         let span = body.blocks()[0].terminator.source_info.span;
+        self.proof_harness = is_harness && self.fp.proof_unit;
         // A body that brackets contract clauses (`enter_contract_clause_guard`, which only the
         // contract macros may call) must leave specification mode as it found it: a bracket
         // whose guard is never dropped would keep the checks off after the clause.
@@ -7054,6 +7065,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         msg: MSG_FP_PROOF_EARLY_RETURN,
                     });
                 }
+                // The end of a footprint proof's harness: an execution that never ran the proof's
+                // check of the function checked no footprint (its only call inside a contract
+                // clause runs the original body, in specification mode).
+                if self.proof_harness {
+                    before.push(Action::FpProofRan);
+                }
                 // The return of a footprint stub, after its postconditions: see `FpMark` 3.
                 if self.fp.stub.is_some() {
                     before.push(Action::FpCover {
@@ -8761,6 +8778,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     );
                 }
                 body.insert_check(&self.pass.unknown_check_type, source, position, Some(ok), msg);
+            }
+            Action::FpProofRan => {
+                let model = self.model(KaniModel::WatchedFpProofRan, vec![]);
+                let ran = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                body.insert_call(&model, source, position, vec![], Place::from(ran));
+                body.insert_check(
+                    &self.pass.unknown_check_type,
+                    source,
+                    position,
+                    Some(ran),
+                    MSG_FP_PROOF_NOT_RUN,
+                );
             }
             Action::ForgetLocal { local } => {
                 let ptr = self.byte_address(body, Place::from(local), source, position);
