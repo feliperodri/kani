@@ -397,7 +397,16 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   (`lemma_vone_loop`): for an execution with none inside it, the havoc can give every head's
   values, or the first iteration whose checks do not all pass fails one on a pass the havoc can
   give (`vfail_reach`: the base pass for the first iteration, else the step pass from a head
-  whose values the havoc can give).
+  whose values the havoc can give). Nested loops and loops in callees (`lemma_vnested`): for all
+  the run's loop executions, either each passes CBMC's checks, a path reaches its start with the
+  run's values, and the havoc can give every one of its heads' values (`vexec_ok`), or one of
+  CBMC's checks fails on a path that reaches it (`vfail_at`). The search follows the run
+  (`lemma_vtree_from`, `lemma_vtop_from`): the executions of an iteration in their order, each
+  from a start the path reaches (`vctx`: the executions before it in its place pass, and the
+  iteration it is in runs from the run's values), then the iteration's own checks. An execution
+  whose iterations pass, with the executions inside them, writes only in its write set and its
+  locals (`lemma_vtree_frame`), since CBMC includes an inner loop's write set in the enclosing
+  one's and an inner loop's locals are the enclosing loop's.
 - `watched_kexpose.rs`: `theorem_kexposed`, the `k + 1` rule in every run: every exposed tag
   is the root, a slot's own reference or `Cell` mark of an exposed slot, or `many_exposed` is
   set.
@@ -862,9 +871,10 @@ the theorems leave to the instrumentation and to tests:
   reports or reaches its step pass. What remains
   assumed: that the havoc can give the checked iteration the run's values at the head it stands
   for (the invariant holds at every head of the run, and the write set holds what the loop
-  writes). `watched_kvals.rs` proves it, from its model below, for a loop execution with none
-  inside it: the havoc can give every head's values, or a check of CBMC's encoding fails on a
-  pass the havoc can give.
+  writes). `watched_kvals.rs` proves it from its model below, for every loop execution of the
+  run, nested ones and those in callees included: the havoc can give every head's values, from
+  a start a path reaches with the run's values, or a check of CBMC's encoding fails on a path
+  that reaches it (`lemma_vnested`).
 - That the wrappers compute a loop's roots as `kroots` says (`watched_kroots.rs`, a
   transcription of `watched_aliasing_loop_roots` and the root functions in
   `aliasing_watched.rs`), that a root's tag local holds the check's code of its tag or the
@@ -890,7 +900,15 @@ the theorems leave to the instrumentation and to tests:
   (`tests/expected/loop-contract/loop_carried_local_havocked.rs`). Loops do not allocate: the
   write set CBMC makes for a loop never allows allocation, so a loop with a contract that
   allocates never verifies (`tests/expected/loop-contract/loop_contract_allocation_fails.rs`).
-  Kani's state is outside the havoc (the previous item).
+  Kani's state is outside the havoc (the previous item). A head is a visit of the loop's head,
+  as for `lx`: a loop that exits by a `break` does so in code after its last head, which `lx`
+  counts after the execution with the loops it runs, and where CBMC checks no invariant; CBMC
+  checks those loops' write sets and writes against the exiting loop's write set, which is
+  included in the enclosing one's or fails that inclusion's check. A loop in a function called
+  inside an iteration is inside that iteration: CBMC passes the loop's write set to the call
+  (`tests/expected/loop-contract/loop_modifies_callee_loop_inclusion.rs`). A failed assertion
+  does not stop a path of CBMC's program; Kani's own checks assume what they assert, so a path
+  the model takes stops early only after one of them reports.
 - That a loop's heads are in one frame's own code (`fheads`): the start block has no
   predecessor, a return block is in no loop, and a loop's blocks are one function's. L2 and L4
   follow from it and the frame model. Theorems 25 and 26 cover several and nested loops,

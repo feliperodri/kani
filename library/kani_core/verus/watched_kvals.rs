@@ -27,6 +27,20 @@
 //! computation is the run's: from the same values outside the loop's locals, an iteration does
 //! what it did in the run. A loop that allocates memory is out of the model: CBMC's encoding
 //! rejects it.
+//!
+//! A head is a visit of the loop's head, as for theorem 30's `lx`: the execution's entry, then the
+//! end of each iteration that comes back to it. After the last head the loop exits, by its
+//! condition there or by a `break` later, in code that `lx` counts after the execution, with the
+//! loops that code runs. CBMC checks no invariant there. It checks the write sets of those loops
+//! against the exiting loop's, which is included in the enclosing loop's or fails the check at the
+//! exiting loop's `STEP`, and their writes likewise: so where the model checks them against the
+//! enclosing loop's write set, a check of CBMC's fails whenever the model's does.
+//!
+//! A failed assertion does not stop a path of CBMC's program: each assertion is checked on the
+//! paths that reach it under the assumptions before it. So a path that runs an iteration from
+//! the run's values reaches every check of that iteration once the loops inside it are left with
+//! the run's values, whatever the order of the checks in the iteration. Kani's own checks
+//! assume what they assert, so a path stops after one of them fails: that failure is a report.
 
 #![allow(unused_imports)]
 
@@ -309,6 +323,513 @@ pub proof fn lemma_vone_loop(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i:
             viter(lx, i, f) && #[trigger] vfail_reach(v, lx, lp, i, f),
 {
     lemma_vone_from(v, lx, lp, i, 0);
+}
+
+
+// =============================================================================================
+// Nested loops and loops in callees
+// =============================================================================================
+
+/// The places of the run's loop executions (as theorem 30's `lx_ok` gives them): the execution an
+/// execution is in comes before it, and the place is one of its iterations; the executions at the
+/// top have place `(-1, 0)`. A loop in a function called inside an iteration is inside that
+/// iteration: CBMC's encoding passes the loop's write set to the call, so the callee's loops check
+/// their write sets against it, and its locals join it as the callee declares them.
+pub open spec fn vlp_ok(lx: Seq<Seq<nat>>, lp: Seq<(int, int)>) -> bool {
+    &&& lp.len() == lx.len()
+    &&& forall|j: int| 0 <= j < lx.len() ==> -1 <= (#[trigger] lp[j]).0 < j
+    &&& forall|j: int| 0 <= j < lx.len() && (#[trigger] lp[j]).0 < 0 ==> lp[j].1 == 0
+    &&& forall|j: int|
+        0 <= j < lx.len() && (#[trigger] lp[j]).0 >= 0 ==> 0 <= lp[j].1 && lp[j].1 + 1 < lx[lp[
+            j].0].len()
+}
+
+/// Execution `j` and the executions inside it pass CBMC's checks: every iteration of `j` passes
+/// its own (`vchecks`), and so do the executions inside it, recursively.
+pub open spec fn vtree_ok(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat) -> bool
+    decreases lx.len() - j,
+{
+    forall|h: nat|
+        #![trigger viter(lx, j, h)]
+        viter(lx, j, h) ==> vchecks(v, lx, lp, j, h) && forall|c: nat|
+            #![trigger lp[c as int]]
+            j < c < lx.len() && lp[c as int] == (j as int, h as int) ==> vtree_ok(v, lx, lp, c)
+}
+
+/// The executions inside iteration `h` of execution `j` pass CBMC's checks, with those inside
+/// them.
+pub open spec fn vkids_ok(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, h: nat)
+    -> bool {
+    forall|c: nat|
+        #![trigger lp[c as int]]
+        j < c < lx.len() && lp[c as int] == (j as int, h as int) ==> vtree_ok(v, lx, lp, c)
+}
+
+/// A path of CBMC's encoding runs iteration `h` of execution `i` from the run's values at head
+/// `h`, once it reaches the start of `i` with the run's values: the base pass for the first
+/// iteration; for a later one, the step pass from head `h`, after a base pass whose executions
+/// inside the first iteration pass (so that it ends with the run's values at head 1), when the
+/// havoc can give head `h`'s values.
+pub open spec fn vthrough(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, i: nat, h: nat)
+    -> bool {
+    h == 0 || (vkids_ok(v, lx, lp, i, 0) && vhead_ok(v, i, h))
+}
+
+/// A path of CBMC's encoding reaches the start of execution `j` with the run's values: the
+/// executions before it in the same place pass CBMC's checks (so the path leaves each one with the
+/// run's values at its last head), and the iteration it is in runs from the run's values, in an
+/// execution whose start the path reaches.
+pub open spec fn vctx(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat) -> bool
+    decreases j,
+{
+    &&& forall|c: nat|
+        #![trigger lp[c as int]]
+        c < j && lp[c as int] == lp[j as int] ==> vtree_ok(v, lx, lp, c)
+    &&& if 0 <= lp[j as int].0 < j {
+        &&& vctx(v, lx, lp, lp[j as int].0 as nat)
+        &&& vthrough(v, lx, lp, lp[j as int].0 as nat, lp[j as int].1 as nat)
+    } else {
+        true
+    }
+}
+
+/// A check of CBMC's encoding fails in iteration `f` of execution `j`, on a path that reaches it:
+/// the path reaches the start of `j` with the run's values, the executions inside the first
+/// iteration and inside iteration `f` pass (so the path runs them with the run's values), and a
+/// check of iteration `f` fails on a pass the havoc can give (`vfail_reach`).
+pub open spec fn vfail_at(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, f: nat)
+    -> bool {
+    &&& viter(lx, j, f)
+    &&& vctx(v, lx, lp, j)
+    &&& vkids_ok(v, lx, lp, j, 0)
+    &&& vkids_ok(v, lx, lp, j, f)
+    &&& vfail_reach(v, lx, lp, j, f)
+}
+
+/// The havoc can give the run's values at every head the check uses: the path reaches the start of
+/// execution `j` with the run's values, and the havoc at its `STEP` can give every head's.
+pub open spec fn vexec_ok(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat) -> bool {
+    &&& vtree_ok(v, lx, lp, j)
+    &&& vctx(v, lx, lp, j)
+    &&& 2 <= lx[j as int].len() ==> forall|g: nat|
+        g < lx[j as int].len() ==> #[trigger] vhead_ok(v, j, g)
+}
+
+/// An execution whose iterations pass CBMC's checks, with the executions inside them, writes only
+/// in its write set and its locals.
+pub proof fn lemma_vtree_frame(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        vtree_ok(v, lx, lp, j),
+    ensures
+        forall|h: nat| viter(lx, j, h) ==> (#[trigger] (v.all)(j, h)).subset_of(vframe(v, j)),
+    decreases lx.len() - j,
+{
+    assert forall|h: nat| viter(lx, j, h) implies (#[trigger] (v.all)(j, h)).subset_of(vframe(
+        v,
+        j,
+    )) by {
+        assert(vchecks(v, lx, lp, j, h));
+        assert forall|l: nat| (v.all)(j, h).contains(l) implies vframe(v, j).contains(l) by {
+            if !(v.own)(j, h).contains(l) {
+                let ck = choose|c: nat, k: nat|
+                    #![trigger lp[c as int], (v.all)(c, k).contains(l)]
+                    c < lx.len() && lp[c as int] == (j as int, h as int) && viter(lx, c, k) && (
+                    v.all)(c, k).contains(l);
+                let c = ck.0;
+                let k = ck.1;
+                assert(lp[c as int].0 < c);
+                assert(vtree_ok(v, lx, lp, c));
+                lemma_vtree_frame(v, lx, lp, c);
+                assert((v.all)(c, k).subset_of(vframe(v, c)));
+                assert((v.ws)(c).subset_of(vframe(v, j)));
+                assert((v.local)(c).subset_of((v.local)(j)));
+            }
+        }
+    }
+}
+
+/// An iteration that passes its own checks, and whose executions inside it pass theirs, writes
+/// only in the write set and the locals.
+proof fn lemma_viter_frame(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, h: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        viter(lx, j, h),
+        vbody_ok(v, lx, lp, j, h),
+        vkids_ok(v, lx, lp, j, h),
+    ensures
+        (v.all)(j, h).subset_of(vframe(v, j)),
+{
+    assert forall|l: nat| (v.all)(j, h).contains(l) implies vframe(v, j).contains(l) by {
+        if !(v.own)(j, h).contains(l) {
+            let ck = choose|c: nat, k: nat|
+                #![trigger lp[c as int], (v.all)(c, k).contains(l)]
+                c < lx.len() && lp[c as int] == (j as int, h as int) && viter(lx, c, k) && (v.all)(
+                    c,
+                    k,
+                ).contains(l);
+            let c = ck.0;
+            let k = ck.1;
+            assert(lp[c as int].0 < c);
+            assert(vtree_ok(v, lx, lp, c));
+            lemma_vtree_frame(v, lx, lp, c);
+            assert((v.all)(c, k).subset_of(vframe(v, c)));
+            assert((v.ws)(c).subset_of(vframe(v, j)));
+            assert((v.local)(c).subset_of((v.local)(j)));
+        }
+    }
+}
+
+/// The havoc can give head `g`'s values when the iterations before it pass their checks, with the
+/// executions inside them (for head 0, the first iteration's writes and the invariant where the
+/// execution starts).
+proof fn lemma_vhead_upto(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, g: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        2 <= lx[j as int].len(),
+        g < lx[j as int].len(),
+        forall|k: nat|
+            #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)]
+            k < g ==> vchecks(v, lx, lp, j, k) && vkids_ok(v, lx, lp, j, k),
+        g == 0 ==> vbody_ok(v, lx, lp, j, 0) && vkids_ok(v, lx, lp, j, 0) && (v.inv)(
+            j,
+            (v.at)(j, 0),
+        ),
+    ensures
+        vhead_ok(v, j, g),
+{
+    assert forall|k: nat| (if g >= 1 { 1 <= k < g } else { k == 0 }) implies (#[trigger] (v.all)(
+        j,
+        k,
+    )).subset_of(vframe(v, j)) by {
+        if g >= 1 {
+            assert(vchecks(v, lx, lp, j, k));
+        }
+        lemma_viter_frame(v, lx, lp, j, k);
+    }
+    if g >= 1 {
+        assert(vchecks(v, lx, lp, j, (g - 1) as nat));
+    }
+    lemma_vhead_frame(v, lx, lp, j, g);
+}
+
+/// The heads of an execution that passes CBMC's checks: the havoc can give every one's values.
+proof fn lemma_vtree_heads(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        2 <= lx[j as int].len(),
+        vtree_ok(v, lx, lp, j),
+    ensures
+        forall|g: nat| g < lx[j as int].len() ==> #[trigger] vhead_ok(v, j, g),
+{
+    assert forall|g: nat| g < lx[j as int].len() implies #[trigger] vhead_ok(v, j, g) by {
+        assert forall|k: nat| #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)] k < g implies vchecks(v, lx, lp, j, k) && vkids_ok(
+            v,
+            lx,
+            lp,
+            j,
+            k,
+        ) by {
+            assert(viter(lx, j, k));
+        }
+        assert(viter(lx, j, 0));
+        assert(vchecks(v, lx, lp, j, 0));
+        lemma_vhead_upto(v, lx, lp, j, g);
+    }
+}
+
+/// The first failure in the tree of execution `j`, whose start a path reaches with the run's
+/// values (`vctx`), searched from iteration `h`, whose executions before `c` pass: every
+/// iteration from `h` on passes CBMC's checks with the executions inside it, or a check fails on a
+/// path that reaches it. The search follows the run: an iteration's executions in their order,
+/// then the iteration's own checks.
+proof fn lemma_vtree_from(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, h: nat, c: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < c <= lx.len(),
+        vctx(v, lx, lp, j),
+        forall|k: nat|
+            #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)]
+            k < h && viter(lx, j, k) ==> vchecks(v, lx, lp, j, k) && vkids_ok(
+                v,
+                lx,
+                lp,
+                j,
+                k,
+            ),
+        forall|d: nat|
+            #![trigger lp[d as int]]
+            j < d < c && lp[d as int] == (j as int, h as int) ==> vtree_ok(v, lx, lp, d),
+    ensures
+        vtree_ok(v, lx, lp, j) || exists|j2: nat, f: nat| #[trigger] vfail_at(v, lx, lp, j2, f),
+    decreases lx.len() - j, lx[j as int].len() - h, lx.len() - c,
+{
+    if h + 1 >= lx[j as int].len() {
+        assert forall|k: nat| #![trigger viter(lx, j, k)] viter(lx, j, k) implies vchecks(v, lx, lp, j, k) && forall|d: nat|
+            #![trigger lp[d as int]]
+            j < d < lx.len() && lp[d as int] == (j as int, k as int) ==> vtree_ok(
+                v,
+                lx,
+                lp,
+                d,
+            ) by {
+            assert(vchecks(v, lx, lp, j, k) && vkids_ok(v, lx, lp, j, k));
+        }
+    } else if c >= lx.len() {
+        assert(vkids_ok(v, lx, lp, j, h));
+        if vchecks(v, lx, lp, j, h) {
+            assert forall|k: nat| k < h + 1 && viter(lx, j, k) implies #[trigger] vchecks(
+                v,
+                lx,
+                lp,
+                j,
+                k,
+            ) && vkids_ok(v, lx, lp, j, k) by {
+                if k < h {
+                    assert(vchecks(v, lx, lp, j, k) && vkids_ok(v, lx, lp, j, k));
+                }
+            }
+            lemma_vtree_from(v, lx, lp, j, h + 1, j + 1);
+        } else {
+            lemma_vfail_here(v, lx, lp, j, h);
+        }
+    } else if lp[c as int] == (j as int, h as int) {
+        lemma_vctx_kid(v, lx, lp, j, h, c);
+        lemma_vtree_from(v, lx, lp, c, 0, c + 1);
+        if vtree_ok(v, lx, lp, c) {
+            lemma_vtree_from(v, lx, lp, j, h, c + 1);
+        }
+    } else {
+        lemma_vtree_from(v, lx, lp, j, h, c + 1);
+    }
+}
+
+/// An execution inside iteration `h` of `j`, after the ones before it there pass: a path reaches
+/// its start with the run's values.
+proof fn lemma_vctx_kid(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, h: nat, c: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < c < lx.len(),
+        h + 1 < lx[j as int].len(),
+        lp[c as int] == (j as int, h as int),
+        vctx(v, lx, lp, j),
+        forall|k: nat|
+            #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)]
+            k < h && viter(lx, j, k) ==> vchecks(v, lx, lp, j, k) && vkids_ok(
+                v,
+                lx,
+                lp,
+                j,
+                k,
+            ),
+        forall|d: nat|
+            #![trigger lp[d as int]]
+            j < d < c && lp[d as int] == (j as int, h as int) ==> vtree_ok(v, lx, lp, d),
+    ensures
+        vctx(v, lx, lp, c),
+{
+    if h >= 1 {
+        assert forall|k: nat| #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)] k < h implies vchecks(v, lx, lp, j, k) && vkids_ok(
+            v,
+            lx,
+            lp,
+            j,
+            k,
+        ) by {
+            assert(viter(lx, j, k));
+        }
+        lemma_vhead_upto(v, lx, lp, j, h);
+        assert(viter(lx, j, 0));
+        assert(vkids_ok(v, lx, lp, j, 0));
+    }
+    assert(vthrough(v, lx, lp, j, h));
+    assert forall|d: nat| #![trigger lp[d as int]] d < c && lp[d as int] == lp[c as int] implies vtree_ok(v, lx, lp, d) by {
+        assert(lp[d as int].0 < d);
+    }
+}
+
+/// Iteration `h` of `j` fails its own checks, after the iterations before it and the executions
+/// inside it pass: a check fails on a path that reaches it.
+proof fn lemma_vfail_here(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat, h: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        h + 1 < lx[j as int].len(),
+        vctx(v, lx, lp, j),
+        forall|k: nat|
+            #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)]
+            k < h && viter(lx, j, k) ==> vchecks(v, lx, lp, j, k) && vkids_ok(
+                v,
+                lx,
+                lp,
+                j,
+                k,
+            ),
+        vkids_ok(v, lx, lp, j, h),
+        !vchecks(v, lx, lp, j, h),
+    ensures
+        exists|j2: nat, f: nat| #[trigger] vfail_at(v, lx, lp, j2, f),
+{
+    assert forall|k: nat| #![trigger vchecks(v, lx, lp, j, k)] #![trigger vkids_ok(v, lx, lp, j, k)] k < h implies vchecks(v, lx, lp, j, k) && vkids_ok(
+        v,
+        lx,
+        lp,
+        j,
+        k,
+    ) by {
+        assert(viter(lx, j, k));
+    }
+    if h >= 1 {
+        lemma_vhead_upto(v, lx, lp, j, h);
+        assert(vkids_ok(v, lx, lp, j, 0)) by {
+            assert(viter(lx, j, 0));
+        }
+        assert(vfail_reach(v, lx, lp, j, h));
+    } else if !vbody_ok(v, lx, lp, j, 0) || !(v.inv)(j, (v.at)(j, 0)) {
+        assert(vfail_reach(v, lx, lp, j, 0));
+    } else {
+        lemma_vhead_upto(v, lx, lp, j, 0);
+        assert(vfail_reach(v, lx, lp, j, 0));
+    }
+    assert(vfail_at(v, lx, lp, j, h));
+}
+
+/// The executions at the top, from `c` on, after those before `c` pass: all pass CBMC's checks, or
+/// a check fails on a path that reaches it.
+proof fn lemma_vtop_from(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, c: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        c <= lx.len(),
+        forall|d: nat|
+            #![trigger lp[d as int]]
+            d < c && lp[d as int].0 < 0 ==> vtree_ok(v, lx, lp, d),
+    ensures
+        (forall|d: nat|
+            #![trigger lp[d as int]]
+            d < lx.len() && lp[d as int].0 < 0 ==> vtree_ok(v, lx, lp, d)) || exists|
+            j2: nat,
+            f: nat,
+        | #[trigger] vfail_at(v, lx, lp, j2, f),
+    decreases lx.len() - c,
+{
+    if c < lx.len() {
+        if lp[c as int].0 < 0 {
+            assert(vctx(v, lx, lp, c)) by {
+                assert forall|d: nat| #![trigger lp[d as int]] d < c && lp[d as int] == lp[c as int] implies vtree_ok(
+                    v,
+                    lx,
+                    lp,
+                    d,
+                ) by {
+                    assert(lp[d as int].0 < 0);
+                }
+            }
+            lemma_vtree_from(v, lx, lp, c, 0, c + 1);
+            if vtree_ok(v, lx, lp, c) {
+                lemma_vtop_from(v, lx, lp, c + 1);
+            }
+        } else {
+            lemma_vtop_from(v, lx, lp, c + 1);
+        }
+    }
+}
+
+/// When the executions at the top pass CBMC's checks, so does every execution, inside the one it
+/// is in.
+proof fn lemma_vtree_all(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        forall|d: nat|
+            #![trigger lp[d as int]]
+            d < lx.len() && lp[d as int].0 < 0 ==> vtree_ok(v, lx, lp, d),
+    ensures
+        vtree_ok(v, lx, lp, j),
+    decreases j,
+{
+    if lp[j as int].0 >= 0 {
+        let i = lp[j as int].0 as nat;
+        let h = lp[j as int].1 as nat;
+        lemma_vtree_all(v, lx, lp, i);
+        assert(viter(lx, i, h));
+        assert(lp[j as int] == (i as int, h as int));
+    }
+}
+
+/// When every execution passes CBMC's checks, a path reaches the start of each with the run's
+/// values.
+proof fn lemma_vctx_all(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>, j: nat)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+        j < lx.len(),
+        forall|d: nat| d < lx.len() ==> #[trigger] vtree_ok(v, lx, lp, d),
+    ensures
+        vctx(v, lx, lp, j),
+    decreases j,
+{
+    assert forall|d: nat| d < j && #[trigger] lp[d as int] == lp[j as int] implies vtree_ok(
+        v,
+        lx,
+        lp,
+        d,
+    ) by {
+        assert(vtree_ok(v, lx, lp, d));
+    }
+    if 0 <= lp[j as int].0 < j {
+        let i = lp[j as int].0 as nat;
+        let h = lp[j as int].1 as nat;
+        lemma_vctx_all(v, lx, lp, i);
+        if h >= 1 {
+            assert(vtree_ok(v, lx, lp, i));
+            lemma_vtree_heads(v, lx, lp, i);
+            assert(vhead_ok(v, i, h));
+            assert(vkids_ok(v, lx, lp, i, 0));
+        }
+        assert(vthrough(v, lx, lp, i, h));
+    }
+}
+
+/// Nested loops and loops in callees: for the run's loop executions, either the havoc can give
+/// the run's values at every head the check uses, every execution passing CBMC's checks and its
+/// start reached with the run's values (`vexec_ok`), or one of CBMC's checks fails on a path that
+/// reaches it (`vfail_at`).
+pub proof fn lemma_vnested(v: VRun, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>)
+    requires
+        vrun_ok(v, lx, lp),
+        vlp_ok(lx, lp),
+    ensures
+        (forall|j: nat| j < lx.len() ==> #[trigger] vexec_ok(v, lx, lp, j)) || exists|
+            j: nat,
+            f: nat,
+        | #[trigger] vfail_at(v, lx, lp, j, f),
+{
+    lemma_vtop_from(v, lx, lp, 0);
+    if forall|d: nat|
+        #![trigger lp[d as int]]
+        d < lx.len() && lp[d as int].0 < 0 ==> vtree_ok(v, lx, lp, d) {
+        assert forall|d: nat| d < lx.len() implies #[trigger] vtree_ok(v, lx, lp, d) by {
+            lemma_vtree_all(v, lx, lp, d);
+        }
+        assert forall|j: nat| j < lx.len() implies #[trigger] vexec_ok(v, lx, lp, j) by {
+            lemma_vctx_all(v, lx, lp, j);
+            if 2 <= lx[j as int].len() {
+                lemma_vtree_heads(v, lx, lp, j);
+            }
+        }
+    }
 }
 
 } // verus!
