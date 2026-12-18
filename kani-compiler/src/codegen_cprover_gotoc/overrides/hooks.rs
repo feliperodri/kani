@@ -1147,7 +1147,12 @@ impl GotocHook for LoopInvariantRegister {
         span: Span,
     ) -> Stmt {
         let loc = gcx.codegen_span_stable(span);
-        let func_exp = gcx.codegen_func_expr(instance, loc);
+        // With the aliasing checks, the invariant calls the copy of the register function that
+        // calls copies of the invariant's closure and of the functions it calls (see
+        // `declare_invariant_copies`).
+        let func_exp = gcx
+            .invariant_copy_expr(instance, loc)
+            .unwrap_or_else(|| gcx.codegen_func_expr(instance, loc));
 
         gcx.has_loop_contracts = true;
 
@@ -1368,6 +1373,12 @@ impl GotocHook for Exists {
     ) -> Stmt {
         handle_quantifier(gcx, instance, fargs, assign_to, target, span, QuantifierKind::Exists)
     }
+}
+
+/// Whether `instance` is a function that registers a loop contract, whose calls
+/// `LoopInvariantRegister` replaces by the loop's contract.
+pub(crate) fn is_loop_contract_register(instance: &Instance) -> bool {
+    attributes::fn_marker(instance.def).as_deref() == Some("kani_register_loop_contract")
 }
 
 /// Whether `instance` is `kani_forall` or `kani_exists`, whose calls the quantifier hooks replace.

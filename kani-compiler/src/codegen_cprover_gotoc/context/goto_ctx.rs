@@ -115,6 +115,10 @@ pub struct GotocCtx<'tcx, 'r> {
     /// the name of the program's function: their bodies lack the instrumentation of the program's
     /// executions (see `codegen_quantifier_copy`).
     pub quantifier_copies: HashMap<InternedString, InternedString>,
+    /// The goto functions that loop invariants call instead of the program's functions, by the
+    /// name of the program's function: their bodies lack the instrumentation of the program's
+    /// executions, and they only call each other (see `declare_invariant_copies`).
+    pub invariant_copies: HashMap<InternedString, InternedString>,
 }
 
 /// Constructor
@@ -150,6 +154,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
             quantifier_copies: HashMap::new(),
+            invariant_copies: HashMap::new(),
         }
     }
 

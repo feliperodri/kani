@@ -6,14 +6,15 @@
 use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::block::{loop_heads, reverse_postorder};
+use crate::codegen_cprover_gotoc::overrides::is_loop_contract_register;
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::readable_name;
 use crate::kani_middle::transform::check_aliasing;
 use cbmc::InternString;
 use cbmc::InternedString;
-use cbmc::goto_program::{Expr, Stmt, Symbol};
+use cbmc::goto_program::{Expr, Location, Stmt, Symbol};
 use rustc_public::CrateDef;
-use rustc_public::mir::mono::Instance;
+use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::{
     BasicBlockIdx, Body, Local, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
 };
@@ -59,12 +60,13 @@ impl GotocCtx<'_, '_> {
     fn codegen_declare_variables(&mut self, body: &Body, function_name: InternedString) {
         let ldecls = body.local_decls();
         let num_args = body.arg_locals().len();
-        // Nothing reads the shadow memory of the locals of a quantifier copy.
-        let shadowed = if self.current_fn().is_quantifier_copy() {
-            HashSet::new()
-        } else {
-            self.aliasing_shadowed_locals(body)
-        };
+        // Nothing reads the shadow memory of the locals of a quantifier or loop invariant copy.
+        let shadowed =
+            if self.current_fn().is_quantifier_copy() || self.current_fn().is_invariant_copy() {
+                HashSet::new()
+            } else {
+                self.aliasing_shadowed_locals(body)
+            };
         // With the aliasing checks, CBMC gives visible variables shadow memory, which it cannot
         // initialize for some zero-sized types (`[(); usize::MAX]`); they hold no pointers.
         let aliasing_checks = self.queries.args().ub_check.contains(&ExtraChecks::Aliasing);
@@ -75,7 +77,8 @@ impl GotocCtx<'_, '_> {
         // its locals, which is most of the symbolic execution of some harnesses.
         let hide_unshadowed = aliasing_checks
             && (!check_aliasing::is_instrumented(self.current_fn().instance_stable())
-                || self.current_fn().is_quantifier_copy());
+                || self.current_fn().is_quantifier_copy()
+                || self.current_fn().is_invariant_copy());
         for (lc, ldata) in ldecls {
             if Some(lc) == body.spread_arg() {
                 // We have already added this local in the function prelude, so
@@ -247,6 +250,100 @@ impl GotocCtx<'_, '_> {
         self.symbol_table.update_fn_declaration_with_definition(&name, Stmt::block(stmts, loc));
         self.current_fn = saved_fn;
         Some(name)
+    }
+
+    /// Declare, under other names, the goto functions that loop invariants call for `instances`:
+    /// the functions that register loop contracts, which call the invariants' closures, and the
+    /// functions they reach (see `codegen_items`). A loop invariant is a specification, which the
+    /// program does not run, so its code has no Tree Borrows events: like the copies that
+    /// quantifier predicates use (`codegen_quantifier_copy`), these bodies leave out the
+    /// instrumentation of the program's executions (the aliasing checks, see
+    /// `BodyTransformation::quantifier_body`), while the program's own calls keep the instrumented
+    /// functions. The copies call each other's copies (`codegen_direct_call_target`), and no
+    /// function that the program runs calls them. That also keeps CBMC's loop contract
+    /// instrumentation out of them: it gives every function that the program runs a parameter for
+    /// the write set it checks, which a call from an invariant, code it does not instrument, left
+    /// without a value. Only with the aliasing checks, which turn calls such as `<[T]>::len` into
+    /// calls of instrumented functions. An instance keeps the program's function if Kani codegens
+    /// no body for it: a foreign or intrinsic function, a variadic function Kani cannot model, a
+    /// function that a hook replaces (other than the register functions themselves), and a body
+    /// with a loop contract or a decreases clause; so do calls through function pointers and
+    /// vtables.
+    pub fn declare_invariant_copies(&mut self, instances: &[Instance]) {
+        if !self.queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+            return;
+        }
+        for instance in instances.iter().copied() {
+            if instance.is_foreign_item()
+                || !instance.has_body()
+                || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
+                || self.is_unsupported_variadic(instance)
+                || (!is_loop_contract_register(&instance)
+                    && self.hooks.hook_applies(self.tcx, instance).is_some())
+            {
+                continue;
+            }
+            let Some(body) = self.transformer.quantifier_body(self.tcx, instance) else {
+                continue;
+            };
+            if body.var_debug_info.iter().any(|info| info.name == "kani_loop_decreases") {
+                continue;
+            }
+            let original: InternedString = self.goto_function_name(instance).into();
+            let name = format!("{original}::loop_invariant");
+            let readable = format!("{} (in a loop invariant)", readable_name(instance));
+            // Under the copy's name, which also names its parameters in the function's type.
+            self.set_current_fn(instance, &body);
+            self.current_fn_mut().rename_as_invariant_copy(name.clone(), readable.clone());
+            let loc = self.codegen_span_stable(instance.def.span());
+            let typ = self.fn_typ(instance, &body);
+            self.reset_current_fn();
+            self.symbol_table.insert(Symbol::function(&name, typ, None, readable, loc));
+            self.invariant_copies.insert(original, (&name).into());
+        }
+    }
+
+    /// Codegen the body of the copy that loop invariants call for `instance`, if
+    /// `declare_invariant_copies` declared one.
+    pub fn codegen_invariant_copy(&mut self, instance: Instance) {
+        let original: InternedString = self.goto_function_name(instance).into();
+        let Some(name) = self.invariant_copies.get(&original).copied() else { return };
+        let body = self
+            .transformer
+            .quantifier_body(self.tcx, instance)
+            .unwrap_or_else(|| panic!("expected the invariant body of `{}`", instance.name()));
+        let readable = format!("{} (in a loop invariant)", readable_name(instance));
+        self.set_current_fn(instance, &body);
+        self.current_fn_mut().rename_as_invariant_copy(name.to_string(), readable);
+        let loc = self.codegen_span_stable(instance.def.span());
+        self.codegen_function_prelude(&body);
+        self.codegen_declare_variables(&body, name);
+        let blocks: Vec<_> = reverse_postorder(&body).collect();
+        blocks.into_iter().for_each(|bb| self.codegen_block(bb, &body.blocks[bb]));
+        let stmts = self.current_fn_mut().extract_block();
+        self.symbol_table.update_fn_declaration_with_definition(name, Stmt::block(stmts, loc));
+        self.reset_current_fn();
+    }
+
+    /// The function that a direct call of `instance` (or a drop that calls its glue) in the
+    /// current function calls: in a copy that loop invariants call, the copy of `instance` if it
+    /// has one, as the copies call each other (see `declare_invariant_copies`).
+    pub fn codegen_direct_call_target(&mut self, instance: Instance, loc: Location) -> Expr {
+        if self.current_fn().is_invariant_copy()
+            && let Some(copy) = self.invariant_copy_expr(instance, loc)
+        {
+            return copy;
+        }
+        self.codegen_func_expr(instance, loc)
+    }
+
+    /// The copy that loop invariants call for `instance`, if it has one (see
+    /// `declare_invariant_copies`).
+    pub fn invariant_copy_expr(&self, instance: Instance, loc: Location) -> Option<Expr> {
+        let original: InternedString = self.goto_function_name(instance).into();
+        let name = self.invariant_copies.get(&original)?;
+        let symbol = self.symbol_table.lookup(*name)?;
+        Some(Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc))
     }
 
     /// Codegen changes required due to the function ABI.

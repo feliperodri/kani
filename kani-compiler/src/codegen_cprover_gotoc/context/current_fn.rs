@@ -60,6 +60,8 @@ pub struct CurrentFnCtx<'tcx> {
     loop_decreases: LoopDecreasesClauses,
     /// Whether the function is the copy that quantifier predicates use.
     quantifier_copy: bool,
+    /// Whether the function is the copy that loop invariants call.
+    invariant_copy: bool,
 }
 
 /// The `#[kani::loop_decreases]` clauses of a function (see `loop_decreases` in `kani_macros`),
@@ -162,6 +164,7 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             temp_var_counter: 0,
             loop_decreases: LoopDecreasesClauses::default(),
             quantifier_copy: false,
+            invariant_copy: false,
         }
     }
 }
@@ -220,6 +223,20 @@ impl<'tcx> CurrentFnCtx<'tcx> {
     /// Whether the function is the copy that quantifier predicates use.
     pub fn is_quantifier_copy(&self) -> bool {
         self.quantifier_copy
+    }
+
+    /// Compile the function as the copy that loop invariants call (see
+    /// `declare_invariant_copies`), under another name, which also names its locals.
+    pub fn rename_as_invariant_copy(&mut self, name: String, readable_name: String) {
+        self.name = name;
+        self.interned_readable_name = (&readable_name).into();
+        self.readable_name = readable_name;
+        self.invariant_copy = true;
+    }
+
+    /// Whether the function is the copy that loop invariants call.
+    pub fn is_invariant_copy(&self) -> bool {
+        self.invariant_copy
     }
 
     /// The pretty name of the function we are currently compiling

@@ -757,7 +757,7 @@ impl GotocCtx<'_, '_> {
                         // Non-virtual, direct drop_in_place call
                         assert!(!matches!(drop_instance.kind, InstanceKind::Virtual { .. }));
 
-                        let func = self.codegen_func_expr(drop_instance, loc);
+                        let func = self.codegen_direct_call_target(drop_instance, loc);
                         // The only argument should be a self reference
                         let args = vec![place_ref];
 
@@ -1023,7 +1023,7 @@ impl GotocCtx<'_, '_> {
                     InstanceKind::Item | InstanceKind::Intrinsic | InstanceKind::Shim => {
                         // We need to handle FnDef items in a special way because `codegen_operand` compiles them to dummy structs.
                         // (cf. the function documentation)
-                        let func_exp = self.codegen_func_expr(instance, loc);
+                        let func_exp = self.codegen_direct_call_target(instance, loc);
                         if instance.is_foreign_item() {
                             vec![self.codegen_foreign_call(func_exp, fargs, destination, loc)]
                         } else {
