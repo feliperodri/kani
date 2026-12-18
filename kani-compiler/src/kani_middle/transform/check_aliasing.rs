@@ -922,6 +922,7 @@ impl TransformPass for AliasingPass {
         if fp.enabled && self.watched {
             instrumenter.release_spec_addresses(&body);
         }
+        instrumenter.automatic_footprint = automatic_footprint_target(tcx, instance);
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -2339,6 +2340,9 @@ struct Instrumenter<'a, 'tcx> {
     /// The body is the harness of a footprint proof: it starts with the cover that kani-driver
     /// pairs with the one of the proof's end check (`kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER`).
     proof_harness: bool,
+    /// The body is an automatic harness of the function with a footprint of this name: it fails
+    /// closed (`automatic_footprint_target`).
+    automatic_footprint: Option<String>,
     /// The name of the instrumented function, for the covers around footprint stubs.
     name: String,
 }
@@ -2405,6 +2409,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             fp_end_ran: None,
             instance_id: instance_cover_id(instance),
             proof_harness: false,
+            automatic_footprint: None,
         }
     }
 
@@ -3321,6 +3326,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let msg = format!(
                     "Kani's aliasing checks cannot check this proof: the footprint of `{target}` \
                      is only checked with `-Z aliasing-footprints`, and footprint stubs rely on it"
+                );
+                self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+            }
+            // An automatic harness of a function with a footprint proves no footprint: it fails
+            // closed at its start, before anything can cut its executions (a precondition that
+            // no input meets would otherwise leave nothing to fail).
+            if let Some(target) = &self.automatic_footprint {
+                let msg = format!(
+                    "Kani's aliasing checks cannot check the footprint of `{target}` in an \
+                     automatic harness: prove it with a `#[kani::proof_for_contract]` harness"
                 );
                 self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
             }
@@ -11897,6 +11912,23 @@ fn is_loop_contract_register_fn(instance: Instance) -> bool {
     let InstanceKind::Item = instance.kind else { return false };
     crate::kani_middle::attributes::fn_marker(instance.def).as_deref()
         == Some("kani_register_loop_contract")
+}
+
+/// If `instance` is the body that `autoharness` generates to verify a function with a footprint,
+/// the function's name. The harness has no `proof_for_contract` attribute, so its unit has no
+/// footprint proof (`footprint_unit`): none of a proof's rules apply to it, among them the one
+/// that fails a proof in which no execution runs the check. So it fails closed at its start
+/// (`Instrumenter::run`). Its first generic argument is the function's type
+/// (`get_all_automatic_harnesses`).
+fn automatic_footprint_target(tcx: TyCtxt, instance: Instance) -> Option<String> {
+    if !is_automatic_harness(instance) {
+        return None;
+    }
+    let ty = instance.args().0.first()?.ty()?.kind();
+    let (def, _) = ty.fn_def()?;
+    KaniAttributes::for_def_id(tcx, def.def_id())
+        .has_footprint()
+        .then(|| crate::kani_middle::strip_local_crate_prefix(def.name()))
 }
 
 /// Whether `instance` is the body that `autoharness` generates to verify a function. It has no
