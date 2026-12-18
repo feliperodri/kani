@@ -483,7 +483,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3129 verified, 0 errors`, and `3148 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3151 verified, 0 errors`, and `3170 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -499,9 +499,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3129 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3148 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3291
+verus library/kani_core/verus/watched_monitor.rs                                   # 3151 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3170 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3313
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -899,7 +899,9 @@ the theorems leave to the instrumentation and to tests:
   is; theorem 30 covers their runs.
 - That `watched_kvals.rs`'s model is CBMC's and the program's. CBMC's encoding of a loop
   contract makes the checks `vchecks` states and havocs only the write set, which its locals
-  join as the loop declares them. From the same values outside the loop's locals, an iteration
+  join as the loop declares them. The invariant is a predicate on the program's values at the
+  head, and on those where the execution started for what `on_entry` names; evaluating it
+  changes no program value. From the same values outside the loop's locals, an iteration
   does what the run's did (Kani's code generation keeps the program's semantics, and the
   instrumentation never changes the program's values). A loop's locals are dead at its heads:
   they are the variables the loop declares, each written before it is read; a value the loop

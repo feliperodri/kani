@@ -84,7 +84,8 @@ pub struct VRun {
     /// The loop's locals: the locations CBMC's encoding adds to the write set as the loop declares
     /// them, and the locals the loop alone uses.
     pub local: spec_fn(nat) -> Set<nat>,
-    /// The loop's invariant, on the program's values.
+    /// The loop's invariant, on the program's values at a head (and, for execution `i`, on those
+    /// where it started, which `on_entry` names).
     pub inv: spec_fn(nat, VStore) -> bool,
 }
 
