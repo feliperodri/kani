@@ -25,3 +25,4 @@ To run just these tests, return to the Kani root directory and run:
 ```
 cargo run -p compiletest --quiet -- --suite kani-docs --mode cargo-kani --quiet
 ```
+This line is from a test of scripts/ci/start_pr_checks.sh. Do not merge.
