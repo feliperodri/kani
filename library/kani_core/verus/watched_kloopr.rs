@@ -871,7 +871,7 @@ pub proof fn lemma_kraw_ok_run(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XD
 /// node (which theorem 16 relates to the tag's node in the tree), the others are free, and `lost`
 /// and `unknown_exposed` are `tr[k]`'s.
 pub proof fn theorem_kloop_cover(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>,
-    codes: Seq<u8>, b: nat, k: nat, common: u8, writers: u8, may: u8)
+    codes: Seq<u8>, b: nat, k: nat, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xtrace(ch, evs, tr, codes),
         a5_frames(evs),
@@ -881,12 +881,12 @@ pub proof fn theorem_kloop_cover(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
         forall|m: int|
             b <= m < k && #[trigger] evs[m] is EndProt ==> evs[m]->EndProt_0 >= tree_run(evs.take(
                 b as int))->Ok_0.count,
-        klatch(tr[k as int].s, tr[b as int].s, common, writers, may),
+        klatch(tr[k as int].s, tr[b as int].s, common, writers, may, inits),
     ensures
         ({
             let e = tr[b as int].s;
             let x = tr[k as int].s;
-            let h = khv(e, x, common, writers, may);
+            let h = khv(e, x, common, writers, may, inits);
             &&& khead_result(e, h)
             &&& e.w.chosen ==> kseq(x.w, h.w) && ksim(x.w, h.w)
             &&& e.t.chosen ==> kseq(x.t, h.t) && ksim(x.t, h.t)
@@ -927,7 +927,7 @@ pub proof fn theorem_kloop_cover(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<
     assert(kslot(e, 3).chosen ==> kmono2(e.e2, x.e2));
     assert(kslot(e, 4).chosen ==> kmono2(e.e3, x.e3));
     assert(kslot(e, 5).chosen ==> kmono2(e.e4, x.e4));
-    theorem_khead_cover(e, x, common, writers, may);
+    theorem_khead_cover(e, x, common, writers, may, inits);
 }
 
 } // verus!

@@ -2001,13 +2001,16 @@ enum Action {
     /// A loop with a contract starts: record the state in the ghost local `snapshot`.
     LoopEntry { snapshot: Local },
     /// An iteration of a loop with a contract starts: the state is any one that iterations can
-    /// reach from `snapshot` (see `aliasing_loop_head`). The roots, the writers' ancestors and
-    /// the tags writes may be local to that it used go to `common`, a triple.
-    LoopHead { snapshot: Local, common: Local },
+    /// reach from `snapshot` (see `aliasing_loop_head`). The roots, the writers' ancestors, the
+    /// tags writes may be local to and the tags accesses at the tracked byte may be local to that
+    /// it used go to `common`, a 4-tuple. `outer` is the `common` of the innermost loop with a
+    /// contract around this one in the body, whose last mask bounds this loop's.
+    LoopHead { snapshot: Local, common: Local, outer: Option<Local> },
     /// An iteration of a loop with a contract ends: check that the roots in `common` kept their
-    /// permissions in `snapshot`, that the writers' ancestors valid there still are, and that
-    /// the tags no write is local to that were Reserved there are Reserved or Disabled, which
-    /// the state at the head assumes (`aliasing_loop_latch`).
+    /// permissions in `snapshot`, that the writers' ancestors valid there still are, that the
+    /// tags no write is local to that were Reserved there are Reserved or Disabled, and that the
+    /// protected tags no access at the tracked byte is local to that were not initialized there
+    /// are not, which the state at the head assumes (`aliasing_loop_latch`).
     LoopLatch { snapshot: Local, common: Local },
     /// The watched-tag monitor's `usable` clause (only with `KANI_ALIASING_LOOP_USABLE=1`, see
     /// `loop_usable_enabled`) for the pointer tagged by `tag_local`, which the loop does not
@@ -2180,13 +2183,13 @@ enum Action {
     FpLoop { at: FpLoopAt, snapshot: Local, carried: LoopCarried },
     /// With footprints, where a loop that carries pointers starts, after its roots were
     /// evaluated with the tags its pointers have there (`LoopRoots`): those roots, into the
-    /// triple `common`, which every head of the loop uses (`FpLoopSetMasks`). Roots evaluated at
+    /// 4-tuple `common`, which every head of the loop uses (`FpLoopSetMasks`). Roots evaluated at
     /// each head with the tags it chose for the carried pointers would differ from one head to the
     /// next, and the check where an iteration ends (`LoopLatch`) only establishes what a head with
     /// the same roots assumes.
     FpLoopMasks { common: Local },
     /// At the head of a loop that carries pointers, instead of `LoopRoots`: the roots recorded
-    /// where the loop started, in the triple `common`, for `LoopHead`.
+    /// where the loop started, in the 4-tuple `common`, for `LoopHead`.
     FpLoopSetMasks { common: Local },
     /// Where a loop whose invariant, the closure in `closure`, calls a predicate of
     /// `kani::alias` starts, the induction's base case: evaluate the invariant, checking the
@@ -2820,8 +2823,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // set, and a havocked tag could be the tag of any other reference.
                 let snapshot = self.new_snapshot(body);
                 let u64_ty = Ty::unsigned_ty(UintTy::U64);
-                let common =
-                    body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
+                let common = body.new_local(
+                    Ty::new_tuple(&[u64_ty, u64_ty, u64_ty, u64_ty]),
+                    span,
+                    Mutability::Mut,
+                );
                 let in_loop = natural_loop(&blocks, *head);
                 // The head assumes what the check at this latch establishes, so every iteration
                 // must end here. The loop contract transformation redirects the loop's jumps and
@@ -2960,6 +2966,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // The binding of each loop's `#[kani::loop_modifies]` clause, if it has one.
         let loop_heads: Vec<usize> = loops.iter().map(|(head, ..)| *head).collect();
         let clauses = self.loop_modifies_clauses(body, &loop_heads);
+        // The innermost loop with a contract around each one, if any: its head's mask of the tags
+        // accesses may be local to bounds the inner head's (see `aliasing_loop_head`). Natural
+        // loops with different heads are disjoint or nested, so the innermost one around a head
+        // is the smallest whose blocks contain it.
+        let outer_loops: HashMap<usize, Local> = loops
+            .iter()
+            .filter_map(|(head, ..)| {
+                loops
+                    .iter()
+                    .filter(|(other, _, _, _, _, in_other, ..)| {
+                        other != head && in_other.contains(head)
+                    })
+                    .min_by_key(|(_, _, _, _, _, in_other, ..)| in_other.len())
+                    .map(|(_, _, _, outer, ..)| (*head, *outer))
+            })
+            .collect();
         // The roots of each loop are known once the instrumentation of all its blocks is.
         let mut next_latches = vec![];
         let mut entry_roots: HashMap<Local, (Action, Local)> = HashMap::new();
@@ -3101,8 +3123,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let entry_masks = if carried.is_some() {
                 let u64_ty = Ty::unsigned_ty(UintTy::U64);
                 let span = body.blocks()[head].terminator.source_info.span;
-                let masks =
-                    body.new_local(Ty::new_tuple(&[u64_ty, u64_ty, u64_ty]), span, Mutability::Mut);
+                let masks = body.new_local(
+                    Ty::new_tuple(&[u64_ty, u64_ty, u64_ty, u64_ty]),
+                    span,
+                    Mutability::Mut,
+                );
                 let carried_roots: Vec<(Local, bool, Option<Place>)> = match &roots {
                     Action::LoopRoots { tags, .. } => tags
                         .iter()
@@ -3153,7 +3178,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 Some(masks) => actions.push(Action::FpLoopSetMasks { common: masks }),
                 None => actions.push(roots),
             }
-            actions.push(Action::LoopHead { snapshot, common });
+            actions.push(Action::LoopHead {
+                snapshot,
+                common,
+                outer: outer_loops.get(&head).copied(),
+            });
             if let Some(carried) = carried {
                 actions.push(Action::FpLoop { at: FpLoopAt::HeadAfter, snapshot, carried });
             }
@@ -7518,18 +7547,30 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
             }
-            Action::LoopHead { snapshot, common } => {
+            Action::LoopHead { snapshot, common, outer } => {
                 let model = self.model(KaniModel::AliasingLoopHead, vec![]);
                 let ptr = body.insert_assignment(
                     Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
                     source,
                     position,
                 );
+                // The outer loop's mask of the tags accesses may be local to, or every tag.
+                let outer_inits = match outer {
+                    Some(outer) => Operand::Copy(Place {
+                        local: outer,
+                        projection: vec![ProjectionElem::Field(3, Ty::unsigned_ty(UintTy::U64))],
+                    }),
+                    None => Operand::Constant(ConstOperand {
+                        span,
+                        user_ty: None,
+                        const_: MirConst::try_from_uint(u64::MAX as u128, UintTy::U64).unwrap(),
+                    }),
+                };
                 body.insert_call(
                     &model,
                     source,
                     position,
-                    vec![Operand::Move(Place::from(ptr))],
+                    vec![Operand::Move(Place::from(ptr)), outer_inits],
                     Place::from(common),
                 );
             }
@@ -7604,6 +7645,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         Operand::Copy(field(0)),
                         Operand::Copy(field(1)),
                         Operand::Copy(field(2)),
+                        Operand::Copy(field(3)),
                     ],
                     Place::from(ok),
                 );
@@ -8582,7 +8624,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     })
                 };
                 let ret = unit_place(body, span);
-                body.insert_call(&model, source, position, vec![field(0), field(1), field(2)], ret);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![field(0), field(1), field(2), field(3)],
+                    ret,
+                );
             }
             Action::FpLoopConsistent { snapshot, masks, tag_local, ptr, is_write, check } => {
                 let snap = body.insert_assignment(

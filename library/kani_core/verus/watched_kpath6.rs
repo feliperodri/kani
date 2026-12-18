@@ -245,21 +245,21 @@ pub open spec fn cnorev_k(tr: Seq<XDrv>, kn: spec_fn(nat) -> bool, b: nat, l: na
 /// The latch check and the `usable` clauses `us` of the instance at head `f` of a loop
 /// execution with heads `ls` and entry `b`, against the snapshot the check has.
 pub open spec fn clatch_k(tr: Seq<XDrv>, ls: Seq<nat>, kn: spec_fn(nat) -> bool, b: nat,
-    r: (u8, u8, u8), us: Seq<(nat, bool)>, f: int) -> bool {
+    r: (u8, u8, u8, u8), us: Seq<(nat, bool)>, f: int) -> bool {
     let e = cproj(tr[b as int], kn);
     let x = tr[ls[f] as int].s;
-    klatch_wt(x, e, r.0, r.1, r.2) && kusable_ok(x, e, cprojt(tr[b as int], kn), us)
+    klatch_wt(x, e, r.0, r.1, r.2, r.3) && kusable_ok(x, e, cprojt(tr[b as int], kn), us)
 }
 
 /// The head's conditions at head `hh`.
 pub open spec fn cgood_k(tr: Seq<XDrv>, ls: Seq<nat>, kn: spec_fn(nat) -> bool, b: nat,
-    r: (u8, u8, u8), us: Seq<(nat, bool)>, hh: int) -> bool {
+    r: (u8, u8, u8, u8), us: Seq<(nat, bool)>, hh: int) -> bool {
     clatch_k(tr, ls, kn, b, r, us, hh) && cnorev_k(tr, kn, b, ls[hh])
 }
 
 /// The first head among `h..=ht` that fails the head's conditions, if any.
 pub open spec fn cfirst_bad(tr: Seq<XDrv>, ls: Seq<nat>, kn: spec_fn(nat) -> bool, b: nat,
-    r: (u8, u8, u8), us: Seq<(nat, bool)>, h: int, ht: int) -> Option<int>
+    r: (u8, u8, u8, u8), us: Seq<(nat, bool)>, h: int, ht: int) -> Option<int>
     decreases ht + 1 - h,
 {
     if h > ht || h < 1 {
@@ -308,7 +308,7 @@ pub open spec fn crev_slot(tr: Seq<XDrv>, kn: spec_fn(nat) -> bool, b: nat, lf: 
 /// The goal of the iteration before the first head `f` that fails the head's conditions: its
 /// latch check, or the first initialization of the tag of the slot that came back.
 pub open spec fn cgoal_bad(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, kn: spec_fn(nat) -> bool,
-    b: nat, r: (u8, u8, u8), us: Seq<(nat, bool)>, f: int) -> CGoal {
+    b: nat, r: (u8, u8, u8, u8), us: Seq<(nat, bool)>, f: int) -> CGoal {
     if !clatch_k(tr, ls, kn, b, r, us, f) {
         CGoal { kind: 1u8, pos: ls[f], t: 0 }
     } else {
@@ -324,7 +324,7 @@ pub open spec fn cgoal_bad(evs: Seq<TEv>, tr: Seq<XDrv>, ls: Seq<nat>, kn: spec_
 /// The plan from loop execution `i` on, for a path at `p` in context `c` knowing `kn`, with goal
 /// `g` (theorem 25's choice, from the `k = 0` instance `tr`).
 pub open spec fn cplan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, c: CCtx, i: nat, p: nat, kn: spec_fn(nat) -> bool, g: CGoal)
     -> spec_fn(nat) -> int
     decreases lx.len() - i,

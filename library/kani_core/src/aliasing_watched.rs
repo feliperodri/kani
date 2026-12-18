@@ -834,12 +834,14 @@ macro_rules! kani_aliasing_watched {
         // record the state in a snapshot; at the head, after CBMC havocked the loop's write set,
         // the compiler's account of what the loop accesses (its roots) gives the slots that only
         // see local accesses (`loop_common`), the slots that only see local writes
-        // (`loop_writers`), and the slots a write may be local to (`loop_actives`), as masks of
-        // slots in `CALL_STATE`; the state becomes any one that iterations can reach from the
-        // snapshot (`watched_loop_head`); and where each iteration ends, the check that the
-        // roots kept what the head assumed (`watched_loop_latch`) fails as undecided when they
-        // did not. The tags of the pointers the loop writes are unknown at the head, and the
-        // tags stored in memory are forgotten there (the compiler's `SetTags` and `ForgetAll`).
+        // (`loop_writers`), the slots a write may be local to (`loop_actives`), and the slots
+        // an access at the tracked byte may be local to (`loop_inits`: a protected slot outside
+        // them does not become initialized), as masks of slots in `CALL_STATE`; the state
+        // becomes any one that iterations can reach from the snapshot (`watched_loop_head`); and
+        // where each iteration ends, the check that the roots kept what the head assumed
+        // (`watched_loop_latch`) fails as undecided when they did not. The tags of the pointers
+        // the loop writes are unknown at the head, and the tags stored in memory are forgotten
+        // there (the compiler's `SetTags` and `ForgetAll`).
 
         /// Record in `snapshot` the state where a loop with a contract starts.
         #[kanitool::fn_marker = "WatchedLoopEntryModel"]
@@ -873,6 +875,7 @@ macro_rules! kani_aliasing_watched {
             wcalls!(loop_common = if all { 0 } else { every });
             wcalls!(loop_writers = if all { 0 } else { every });
             wcalls!(loop_actives = if all { every } else { 0 });
+            wcalls!(loop_inits = if all { every } else { 0 });
         }
 
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it
@@ -906,9 +909,13 @@ macro_rules! kani_aliasing_watched {
                 wcalls!(loop_common = 0);
                 wcalls!(loop_writers = 0);
                 wcalls!(loop_actives = every as u64);
+                wcalls!(loop_inits = every as u64);
                 return;
             }
             wcalls!(loop_common &= below as u64);
+            // Only an access local to a slot initializes it: the slots of `below`, and the tags
+            // the loop creates, which are dropped at the next head.
+            wcalls!(loop_inits |= below as u64);
             if is_write {
                 wcalls!(loop_writers &= below as u64);
                 wcalls!(loop_actives |= actives as u64);
@@ -1000,17 +1007,26 @@ macro_rules! kani_aliasing_watched {
         /// write set: let the state be any state that some number of iterations can reach from
         /// `snapshot`, the state where the loop started (`watched_loop_head`). Returns the roots
         /// it used, which `watched_aliasing_loop_latch` checks where the iteration ends.
+        /// `outer_inits` is the `inits` of the innermost loop with a contract around this one in
+        /// the same function (every slot if none): see `aliasing_loop_head`.
         #[kanitool::fn_marker = "WatchedLoopHeadModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_head")]
-        fn watched_aliasing_loop_head(snapshot: *const WatchedStates) -> (u64, u64, u64) {
+        fn watched_aliasing_loop_head(
+            snapshot: *const WatchedStates,
+            outer_inits: u64,
+        ) -> (u64, u64, u64, u64) {
             if wcalls!(spec) != 0 {
-                return (0, 0, 0);
+                return (0, 0, 0, 0);
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
             // wrote.
             let e = unsafe { &*snapshot };
-            let (common, writers, actives) =
-                (wcalls!(loop_common), wcalls!(loop_writers), wcalls!(loop_actives));
+            let (common, writers, actives, inits) = (
+                wcalls!(loop_common),
+                wcalls!(loop_writers),
+                wcalls!(loop_actives),
+                wcalls!(loop_inits) & outer_inits,
+            );
             let (v_valid, v_active, v_frozen, v_conflicted, v_initialized): (u8, u8, u8, u8, u8) = (
                 super::any_raw(),
                 super::any_raw(),
@@ -1029,6 +1045,7 @@ macro_rules! kani_aliasing_watched {
                     common as u8,
                     writers as u8,
                     actives as u8,
+                    inits as u8,
                     v_valid,
                     v_active,
                     v_frozen,
@@ -1042,6 +1059,7 @@ macro_rules! kani_aliasing_watched {
                     common as u8,
                     writers as u8,
                     actives as u8,
+                    inits as u8,
                     v_valid,
                     v_active,
                     v_frozen,
@@ -1055,6 +1073,7 @@ macro_rules! kani_aliasing_watched {
                     common as u8,
                     writers as u8,
                     actives as u8,
+                    inits as u8,
                     v_valid,
                     v_active,
                     v_frozen,
@@ -1076,7 +1095,7 @@ macro_rules! kani_aliasing_watched {
             unsafe {
                 *(&raw mut WATCHED_V1_LOST) = e.v1_lost
             };
-            (common, writers, actives)
+            (common, writers, actives, inits)
         }
 
         /// The `usable` clause of a loop with a contract for the pointer tagged `tag`, which the
@@ -1127,6 +1146,7 @@ macro_rules! kani_aliasing_watched {
             common: u64,
             writers: u64,
             actives: u64,
+            inits: u64,
         ) -> bool {
             if wcalls!(spec) != 0 {
                 return true;
@@ -1135,10 +1155,30 @@ macro_rules! kani_aliasing_watched {
             // wrote.
             let e = unsafe { &*snapshot };
             let ok = wselect!(
-                watched_v1::watched_loop_latch(wv1!(), &e.v1, common as u8, writers as u8, actives as u8)
-                    & (e.v1_lost | !unsafe { *(&raw const WATCHED_V1_LOST) }),
-                watched_k::watched_loop_latch(wk!(), &e.k, common as u8, writers as u8, actives as u8),
-                watched_m::watched_loop_latch(wm!(), &e.m, common as u8, writers as u8, actives as u8)
+                watched_v1::watched_loop_latch(
+                    wv1!(),
+                    &e.v1,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    inits as u8,
+                ) & (e.v1_lost | !unsafe { *(&raw const WATCHED_V1_LOST) }),
+                watched_k::watched_loop_latch(
+                    wk!(),
+                    &e.k,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    inits as u8,
+                ),
+                watched_m::watched_loop_latch(
+                    wm!(),
+                    &e.m,
+                    common as u8,
+                    writers as u8,
+                    actives as u8,
+                    inits as u8,
+                )
             );
             // `WATCHED_OPT_POISON`: a failed latch check is a "cannot check" result.
             if wopts!() & WATCHED_OPT_POISON != 0 {

@@ -590,7 +590,7 @@ pub proof fn theorem_kcomplete_noexp_frames(evs: Seq<TEv>, d0: XDrv, fs: Seq<Fra
 /// Theorem 22 with the frame model in place of A5, L2 and L4: the loop's heads are in the code
 /// of frame `k` (before the run's last event).
 pub proof fn theorem_kcontract_frames(evs: Seq<TEv>, d0: XDrv, fs: Seq<Frame>, k: int,
-    ls: Seq<nat>, common: u8, writers: u8, may: u8)
+    ls: Seq<nat>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xinit(d0),
         d0.s.expose_slots == 0,
@@ -605,17 +605,17 @@ pub proof fn theorem_kcontract_frames(evs: Seq<TEv>, d0: XDrv, fs: Seq<Frame>, k
     ensures
         exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
             #[trigger] xreport(ch, evs, tr, codes, m, d0) && ccaught(ch, evs, tr, m, ls, common,
-                writers, may),
+                writers, may, inits),
 {
     lemma_frames_a5(evs, fs);
     lemma_frames_cloop(evs, fs, k, ls);
-    theorem_kcontract(evs, d0, ls, common, writers, may);
+    theorem_kcontract(evs, d0, ls, common, writers, may, inits);
 }
 
 /// Theorem 23 with the frame model in place of A5, L2 and L4: the loop's heads are in the code
 /// of frame `k` (before the run's last event).
 pub proof fn theorem_kcontract6_frames(evs: Seq<TEv>, d0: XDrv, fs: Seq<Frame>, k: int,
-    ls: Seq<nat>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8)
+    ls: Seq<nat>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xinit(d0),
         no_int(evs),
@@ -629,11 +629,11 @@ pub proof fn theorem_kcontract6_frames(evs: Seq<TEv>, d0: XDrv, fs: Seq<Frame>, 
         forall|q: int| 0 <= q < us.len() ==> (#[trigger] us[q]).0 < tree_run(evs.take(
             ls[0] as int))->Ok_0.count,
     ensures
-        ccaught6(evs, d0, ls, us, common, writers, may),
+        ccaught6(evs, d0, ls, us, common, writers, may, inits),
 {
     lemma_frames_a5(evs, fs);
     lemma_frames_cloop(evs, fs, k, ls);
-    theorem_kcontract6(evs, d0, ls, us, common, writers, may);
+    theorem_kcontract6(evs, d0, ls, us, common, writers, may, inits);
 }
 
 } // verus!

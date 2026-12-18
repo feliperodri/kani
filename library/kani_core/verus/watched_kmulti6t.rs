@@ -138,7 +138,7 @@ pub proof fn lemma_ck0_ok_run(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDr
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn lemma_cset6m_start(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, y: Option<nat>, tt: Option<nat>, tp: nat, tr0: Seq<XDrv>,
     codes0: Seq<u8>, m: nat) -> (r: (spec_fn(nat) -> u8, Seq<XDrv>, Seq<u8>))
     requires
@@ -206,7 +206,7 @@ pub proof fn lemma_cset6m_start(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: 
 /// With the resets `rho`, some path of the check reports: a plan of heads, slot choices `chk`,
 /// and states `trh` from which its heads take `W` and `T`.
 pub open spec fn ccatch6(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, d0: XDrv,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>, d0: XDrv,
     rho: spec_fn(nat) -> bool) -> bool {
     exists|plan: spec_fn(nat) -> int, chk: spec_fn(nat) -> u8, trh: Seq<XDrv>|
         #[trigger] cfrom6(evs, trh, lx, lp, rts, us, rho, chk, plan, ctop6(d0), 0, 0, d0)
@@ -239,7 +239,7 @@ pub open spec fn ccatch6(evs: Seq<TEv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(150)]
 pub proof fn theorem_kcontract_multi6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>)
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>)
     requires
         xinit(d0),
         no_int(evs),
@@ -313,7 +313,7 @@ pub proof fn theorem_kcontract_multi6(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>
 /// Theorem 26 with the frame model in place of A5, L2 and L4: each loop execution's heads are in
 /// the code of one frame (`kf`), before the run's last event.
 pub proof fn theorem_kcontract_multi6_frames(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    lp: Seq<(int, int)>, rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     fs: Seq<Frame>, kf: spec_fn(nat) -> int)
     requires
         xinit(d0),

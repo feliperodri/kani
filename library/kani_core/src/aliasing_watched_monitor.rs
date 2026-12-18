@@ -1197,6 +1197,7 @@ macro_rules! kani_aliasing_watched_monitor {
             local: bool,
             writer: bool,
             may_activate: bool,
+            init_ok: bool,
             v_valid: bool,
             v_active: bool,
             v_frozen: bool,
@@ -1208,7 +1209,7 @@ macro_rules! kani_aliasing_watched_monitor {
             let active = keep & (e.active | (v_active & may_activate));
             let frozen = keep & (e.frozen | (v_frozen & !local));
             let conflicted = keep & (e.conflicted | (v_conflicted & e.protected & !local));
-            let initialized = keep & (e.initialized | v_initialized);
+            let initialized = keep & (e.initialized | (v_initialized & (init_ok | !e.protected)));
             *x = WatchedSlot {
                 chosen: e.chosen,
                 anc: e.anc,
@@ -1259,6 +1260,7 @@ macro_rules! kani_aliasing_watched_monitor {
             common: u8,
             writers: u8,
             may_activate: u8,
+            inits: u8,
             v_valid: u8,
             v_active: u8,
             v_frozen: u8,
@@ -1272,6 +1274,7 @@ macro_rules! kani_aliasing_watched_monitor {
                 common & 1 != 0,
                 writers & 1 != 0,
                 may_activate & 1 != 0,
+                inits & 1 != 0,
                 v_valid & 1 != 0,
                 v_active & 1 != 0,
                 v_frozen & 1 != 0,
@@ -1284,6 +1287,7 @@ macro_rules! kani_aliasing_watched_monitor {
                 common & 2 != 0,
                 writers & 2 != 0,
                 may_activate & 2 != 0,
+                inits & 2 != 0,
                 v_valid & 2 != 0,
                 v_active & 2 != 0,
                 v_frozen & 2 != 0,
@@ -1296,6 +1300,7 @@ macro_rules! kani_aliasing_watched_monitor {
                 common & 4 != 0,
                 writers & 4 != 0,
                 may_activate & 4 != 0,
+                inits & 4 != 0,
                 v_valid & 4 != 0,
                 v_active & 4 != 0,
                 v_frozen & 4 != 0,
@@ -1308,6 +1313,7 @@ macro_rules! kani_aliasing_watched_monitor {
                 common & 8 != 0,
                 writers & 8 != 0,
                 may_activate & 8 != 0,
+                inits & 8 != 0,
                 v_valid & 8 != 0,
                 v_active & 8 != 0,
                 v_frozen & 8 != 0,
@@ -1343,6 +1349,7 @@ macro_rules! kani_aliasing_watched_monitor {
             local: bool,
             writer: bool,
             may_activate: bool,
+            init_ok: bool,
         ) -> bool {
             let x_active = x.valid & !x.frozen & x.active;
             let x_same_reserved = x.valid
@@ -1357,7 +1364,10 @@ macro_rules! kani_aliasing_watched_monitor {
             let lost = writer & e.valid & !x.valid;
             let activated =
                 !may_activate & e.valid & !e.frozen & !e.active & x.valid & (x.frozen | x.active);
-            !e.chosen | ((!local | keep) & !lost & !activated)
+            // A protected slot no access of the loop at the tracked byte is local to does not
+            // become initialized (`watched_slot_loop_head`).
+            let inited = !init_ok & e.protected & !e.initialized & x.initialized;
+            !e.chosen | ((!local | keep) & !lost & !activated & !inited)
         }
 
         /// Where an iteration of a loop with a contract ends: whether every slot kept what
@@ -1372,6 +1382,7 @@ macro_rules! kani_aliasing_watched_monitor {
             common: u8,
             writers: u8,
             may_activate: u8,
+            inits: u8,
         ) -> bool {
             watched_slot_loop_latch(
                 &s.w,
@@ -1379,24 +1390,28 @@ macro_rules! kani_aliasing_watched_monitor {
                 common & 1 != 0,
                 writers & 1 != 0,
                 may_activate & 1 != 0,
+                inits & 1 != 0,
             ) & watched_slot_loop_latch(
                 &s.t,
                 &e.t,
                 common & 2 != 0,
                 writers & 2 != 0,
                 may_activate & 2 != 0,
+                inits & 2 != 0,
             ) & watched_slot_loop_latch(
                 &s.e1,
                 &e.e1,
                 common & 4 != 0,
                 writers & 4 != 0,
                 may_activate & 4 != 0,
+                inits & 4 != 0,
             ) & watched_slot_loop_latch(
                 &s.e2,
                 &e.e2,
                 common & 8 != 0,
                 writers & 8 != 0,
                 may_activate & 8 != 0,
+                inits & 8 != 0,
             )
         }
 

@@ -58,14 +58,14 @@ pub open spec fn cink(lp: Seq<(int, int)>, i: int, c: CCtx6) -> bool {
 /// The head state at head `h` of loop execution `i`, from the snapshot `de`, with the roots `r`
 /// (theorem 25's `chead_x`).
 pub open spec fn cheadk(tr: Seq<XDrv>, lx: Seq<Seq<nat>>, i: nat, h: int, de: XDrv,
-    r: (u8, u8, u8)) -> XDrv {
-    chead_g(de, tr[lx[i as int][h] as int], de.tags.len(), r.0, r.1, r.2)
+    r: (u8, u8, u8, u8)) -> XDrv {
+    chead_g(de, tr[lx[i as int][h] as int], de.tags.len(), r.0, r.1, r.2, r.3)
 }
 
 /// The base pass's head: the snapshot itself, which the head produces with the choices of its
 /// valid slots and passes the head's check and the `usable` clauses' assumptions.
-pub open spec fn cbasek_ok(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8)) -> bool {
-    &&& khead(de.s, r.0, r.1, r.2, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false) == de.s
+pub open spec fn cbasek_ok(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8, u8)) -> bool {
+    &&& khead(de.s, r.0, r.1, r.2, r.3, kvalid(de.s), 0u8, 0u8, 0u8, 0u8, false) == de.s
     &&& khead_result(de.s, de.s)
     &&& kusable_ok(de.s, de.s, de.tags, usi)
 }
@@ -76,7 +76,7 @@ pub open spec fn cbasek_ok(de: XDrv, usi: Seq<(nat, bool)>, r: (u8, u8, u8)) -> 
 /// with every verdict `OK` and passes the latch check there. A loop execution entered with a
 /// head `h >= 1` runs its base pass first, which reports, or passes and the step pass follows.
 pub open spec fn cfromk(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat, XDrv) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8, plan: spec_fn(nat) -> int, c: CCtx6,
     i: nat, p: nat, d: XDrv, rep: bool) -> bool
     decreases lx.len() - i,
@@ -85,7 +85,7 @@ pub open spec fn cfromk(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>, lp: Seq
     if i >= lx.len() {
         let r = rts(c.id as nat, c.snap);
         let ok = c.id < 0 || klatch_u(cst(chk, evs, rho, p, e, d).s, c.snap.s, c.snap.tags, us(
-            c.id as nat), r.0, r.1, r.2);
+            c.id as nat), r.0, r.1, r.2, r.3);
         if rep {
             crep(chk, evs, rho, p, e, d) || !ok
         } else {
@@ -248,7 +248,7 @@ pub proof fn lemma_cvx_disj_exit(lp: Seq<(int, int)>, x: nat, j: nat, t: int, s:
 
 /// Plans that agree on the executions a path can visit give the same path.
 pub proof fn lemma_cfromk_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
     rep: bool)
@@ -276,7 +276,7 @@ pub proof fn lemma_cfromk_plan(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
 
 /// `lemma_cfromk_plan` at a loop execution of the path's context.
 pub proof fn lemma_cfromk_plan_at(evs: Seq<TEv>, tr: Seq<XDrv>, lx: Seq<Seq<nat>>,
-    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8),
+    lp: Seq<(int, int)>, rts: spec_fn(nat, XDrv) -> (u8, u8, u8, u8),
     us: spec_fn(nat) -> Seq<(nat, bool)>, rho: spec_fn(nat) -> bool, chk: spec_fn(nat) -> u8,
     plan: spec_fn(nat) -> int, plan2: spec_fn(nat) -> int, c: CCtx6, i: nat, p: nat, d: XDrv,
     rep: bool)

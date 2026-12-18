@@ -93,7 +93,7 @@ pub open spec fn cnope(evs: Seq<TEv>, rho: spec_fn(nat) -> bool, ch: spec_fn(nat
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_cnope(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     sb: nat, kn: spec_fn(nat) -> bool)
@@ -232,7 +232,7 @@ pub proof fn lemma_cnope_at(evs: Seq<TEv>, rho: spec_fn(nat) -> bool, ch: spec_f
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_cseg6m_run(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     e: nat, sb: nat, d: XDrv, kn: spec_fn(nat) -> bool)
@@ -309,7 +309,7 @@ pub proof fn lemma_cseg6m_run(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Se
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_cseg6m_or(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     e: nat, sb: nat, d: XDrv, kn: spec_fn(nat) -> bool)
@@ -361,7 +361,7 @@ pub proof fn lemma_cseg6m_or(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_creport6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     sb: nat, d: XDrv, kn: spec_fn(nat) -> bool)
@@ -419,24 +419,24 @@ pub proof fn lemma_creport6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq
 #[verifier::spinoff_prover]
 #[verifier::rlimit(100)]
 pub proof fn lemma_clatch6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     e: nat, sb: nat, d: XDrv, kn: spec_fn(nat) -> bool, snap: XDrv, usi: Seq<(nat, bool)>,
-    r: (u8, u8, u8))
+    r: (u8, u8, u8, u8))
     requires
         cat6m(evs, d0, lx, lp, rts, us, rho, tr0, m, plan, ch, trk, codes, chk, p, d, kn),
         p <= e <= m,
         e <= sb,
         cview(evs, rho, ckeepP(evs, lx, lp, rho, plan, d0), p, sb, kn),
         cnope(evs, rho, ch, p, sb, kn),
-        !(klatch_wt(trk[e as int].s, snap.s, r.0, r.1, r.2) && kusable_ok(trk[e as int].s, snap.s,
+        !(klatch_wt(trk[e as int].s, snap.s, r.0, r.1, r.2, r.3) && kusable_ok(trk[e as int].s, snap.s,
             snap.tags, usi)),
         snap.s.w.chosen ==> kslot(trk[p as int].s, 0).chosen && kn(trk[p as int].hold[0]),
         snap.s.t.chosen ==> kslot(trk[p as int].s, 1).chosen && kn(trk[p as int].hold[1]),
     ensures
         crep6(chk, evs, rho, p, e, d) || (cfeas(chk, evs, rho, p, e, d) && !klatch_u(cst(chk, evs,
-            rho, p, e, d).s, snap.s, snap.tags, usi, r.0, r.1, r.2)),
+            rho, p, e, d).s, snap.s, snap.tags, usi, r.0, r.1, r.2, r.3)),
 {
     hide(cat6m);
     hide(cst);
@@ -478,8 +478,8 @@ pub proof fn lemma_clatch6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<
             lemma_kn_run_keep(evs, rho, p, e, kn, trk[p as int].hold[1]);
             assert(ckn(de, trk[p as int].hold[1]));
         }
-        if klatch_u(de.s, snap.s, snap.tags, usi, r.0, r.1, r.2) {
-            lemma_clatch6(a, trk[e as int], de, snap.s, r.0, r.1, r.2);
+        if klatch_u(de.s, snap.s, snap.tags, usi, r.0, r.1, r.2, r.3) {
+            lemma_clatch6(a, trk[e as int], de, snap.s, r.0, r.1, r.2, r.3);
             lemma_kusable_crel(a, trk[e as int], de, snap.s, snap.tags, usi);
             assert(false);
         }
@@ -492,7 +492,7 @@ pub proof fn lemma_clatch6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<
 #[verifier::spinoff_prover]
 #[verifier::rlimit(120)]
 pub proof fn lemma_crevive6m(evs: Seq<TEv>, d0: XDrv, lx: Seq<Seq<nat>>, lp: Seq<(int, int)>,
-    rts: spec_fn(nat) -> (u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
+    rts: spec_fn(nat) -> (u8, u8, u8, u8), us: spec_fn(nat) -> Seq<(nat, bool)>,
     rho: spec_fn(nat) -> bool, tr0: Seq<XDrv>, m: nat, plan: spec_fn(nat) -> int,
     ch: spec_fn(nat) -> u8, trk: Seq<XDrv>, codes: Seq<u8>, chk: spec_fn(nat) -> u8, p: nat,
     sb: nat, d: XDrv, kn: spec_fn(nat) -> bool, t: nat, pos: nat)

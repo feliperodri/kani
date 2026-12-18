@@ -1352,8 +1352,8 @@ pub open spec fn kmix(e: KState, x: KState) -> KState {
 
 /// The contract run's start at the head, from the snapshot `dp` and the instance's state `dh`
 /// there.
-pub open spec fn chead6(dp: XDrv, dh: XDrv, common: u8, writers: u8, may: u8) -> XDrv {
-    chead(dp, XDrv { s: kmix(dp.s, dh.s), ..dh }, dp.tags.len() as nat, common, writers, may)
+pub open spec fn chead6(dp: XDrv, dh: XDrv, common: u8, writers: u8, may: u8, inits: u8) -> XDrv {
+    chead(dp, XDrv { s: kmix(dp.s, dh.s), ..dh }, dp.tags.len() as nat, common, writers, may, inits)
 }
 
 /// The contract run's state `dk` before event `t` knows exactly the tags `cknown` names.
@@ -1391,7 +1391,7 @@ pub proof fn lemma_kmono_wt(ch: spec_fn(nat) -> u8, evs: Seq<TEv>, tr: Seq<XDrv>
 #[verifier::rlimit(120)]
 pub proof fn lemma_chead6(evs: Seq<TEv>, b: int, nb: nat, l: int, e: int, rs: Seq<bool>,
     kk: nat, y: Option<nat>, tt: Option<nat>, ch: spec_fn(nat) -> u8, ve: Seq<TEv>,
-    trs: Seq<XDrv>, codes: Seq<u8>, common: u8, writers: u8, may: u8)
+    trs: Seq<XDrv>, codes: Seq<u8>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         cvctx(evs, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes),
         a5_frames(evs),
@@ -1399,10 +1399,10 @@ pub proof fn lemma_chead6(evs: Seq<TEv>, b: int, nb: nat, l: int, e: int, rs: Se
         forall|q: int| 0 <= q < l ==> #[trigger] codes[q] == WATCHED_OK,
         cl2(evs, b as nat, l as nat),
         cl4(evs, b as nat, l as nat),
-        klatch(kmix(trs[b].s, trs[l].s), trs[b].s, common, writers, may),
+        klatch(kmix(trs[b].s, trs[l].s), trs[b].s, common, writers, may, inits),
     ensures
         ({
-            let dk = chead6(trs[b], trs[l], common, writers, may);
+            let dk = chead6(trs[b], trs[l], common, writers, may, inits);
             &&& trs[b].tags.len() == nb
             &&& khead_result(trs[b].s, dk.s)
             &&& crel6(tree_run(cvs(evs, b, nb, l, e, rs).take(l))->Ok_0, trs[l], dk)
@@ -1424,7 +1424,7 @@ pub proof fn lemma_chead6(evs: Seq<TEv>, b: int, nb: nat, l: int, e: int, rs: Se
     let keep = ckeep(evs, b, nb, l, e, rs);
     let dc = trs[l];
     let ep = trs[b];
-    let dk = chead6(ep, dc, common, writers, may);
+    let dk = chead6(ep, dc, common, writers, may, inits);
     let es = ep.s;
     let x = dc.s;
     let xm = kmix(es, x);
@@ -1465,11 +1465,11 @@ pub proof fn lemma_chead6(evs: Seq<TEv>, b: int, nb: nat, l: int, e: int, rs: Se
     lemma_kmono2_refl_trans(es.e2, es.e2, es.e2);
     lemma_kmono2_refl_trans(es.e3, es.e3, es.e3);
     lemma_kmono2_refl_trans(es.e4, es.e4, es.e4);
-    theorem_khead_cover(es, xm, common, writers, may);
-    lemma_khv_fields(es, xm, common, writers, may);
-    lemma_khv_flags(es, xm, common, writers, may);
+    theorem_khead_cover(es, xm, common, writers, may, inits);
+    lemma_khv_fields(es, xm, common, writers, may, inits);
+    lemma_khv_flags(es, xm, common, writers, may, inits);
     lemma_cctx_cell3(tree_run(v.take(b))->Ok_0, ep);
-    assert(hs == khv(es, xm, common, writers, may));
+    assert(hs == khv(es, xm, common, writers, may, inits));
     // The tags.
     assert(dk.tags.len() == dc.tags.len());
     assert forall|q: int| 0 <= q < dk.tags.len() implies #[trigger] dk.tags[q] == dc.tags[q]
@@ -2188,16 +2188,16 @@ pub proof fn lemma_cfind6_latch(evs: Seq<TEv>, b: int, nb: nat, l: int, e: int, 
 // =============================================================================================
 
 /// The `W` and `T` part of the latch check.
-pub open spec fn klatch_wt(s: KState, e: KState, common: u8, writers: u8, may: u8) -> bool {
-    &&& klatch_slot(s.w, e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0)
-    &&& klatch_slot(s.t, e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0)
+pub open spec fn klatch_wt(s: KState, e: KState, common: u8, writers: u8, may: u8, inits: u8) -> bool {
+    &&& klatch_slot(s.w, e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0)
+    &&& klatch_slot(s.t, e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0)
 }
 
 /// The latch check of the `k = 0` instance at the end of an iteration is the one of the
 /// instance of a segment, with its exposure slots taken from the snapshot: both are the `W` and
 /// `T` part.
 pub proof fn lemma_klatch_mix(d0b: XDrv, d0l: XDrv, d1b: XDrv, d1l: XDrv, common: u8, writers: u8,
-    may: u8)
+    may: u8, inits: u8)
     requires
         cwt(d0b, d1b),
         cwt(d0l, d1l),
@@ -2205,42 +2205,42 @@ pub proof fn lemma_klatch_mix(d0b: XDrv, d0l: XDrv, d1b: XDrv, d1l: XDrv, common
         !d1l.s.lost,
         !d0b.s.e1.chosen && !d0b.s.e2.chosen && !d0b.s.e3.chosen && !d0b.s.e4.chosen,
     ensures
-        klatch(d0l.s, d0b.s, common, writers, may) == klatch_wt(d1l.s, d1b.s, common, writers,
-            may),
-        klatch(kmix(d1b.s, d1l.s), d1b.s, common, writers, may) == klatch_wt(d1l.s, d1b.s,
-            common, writers, may),
+        klatch(d0l.s, d0b.s, common, writers, may, inits) == klatch_wt(d1l.s, d1b.s, common, writers,
+            may, inits),
+        klatch(kmix(d1b.s, d1l.s), d1b.s, common, writers, may, inits) == klatch_wt(d1l.s, d1b.s,
+            common, writers, may, inits),
 {
     let x = kmix(d1b.s, d1l.s);
     assert(x.w == d1l.s.w && x.t == d1l.s.t && !x.lost);
-    assert(klatch_slot(x.e1, d1b.s.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0));
-    assert(klatch_slot(x.e2, d1b.s.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0));
-    assert(klatch_slot(x.e3, d1b.s.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0));
-    assert(klatch_slot(x.e4, d1b.s.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0));
+    assert(klatch_slot(x.e1, d1b.s.e1, common & 4 != 0, writers & 4 != 0, may & 4 != 0, inits & 4 != 0));
+    assert(klatch_slot(x.e2, d1b.s.e2, common & 8 != 0, writers & 8 != 0, may & 8 != 0, inits & 8 != 0));
+    assert(klatch_slot(x.e3, d1b.s.e3, common & 16 != 0, writers & 16 != 0, may & 16 != 0, inits & 16 != 0));
+    assert(klatch_slot(x.e4, d1b.s.e4, common & 32 != 0, writers & 32 != 0, may & 32 != 0, inits & 32 != 0));
 }
 
 /// The contract run's latch check passes only if the instance's `W` and `T` part does.
 pub proof fn lemma_clatch6(a: AbsState, dc: XDrv, dk: XDrv, e: KState, common: u8, writers: u8,
-    may: u8)
+    may: u8, inits: u8)
     requires
         crel6(a, dc, dk),
         e.w.chosen ==> kslot(dc.s, 0).chosen && clive(dk, dc.hold[0]),
         e.t.chosen ==> kslot(dc.s, 1).chosen && clive(dk, dc.hold[1]),
-        klatch(dk.s, e, common, writers, may),
+        klatch(dk.s, e, common, writers, may, inits),
     ensures
-        klatch_wt(dc.s, e, common, writers, may),
+        klatch_wt(dc.s, e, common, writers, may, inits),
 {
     hide(ksim);
     hide(klatch_slot);
     lemma_crel6_get(a, dc, dk, 0);
     if e.w.chosen {
         assert(crel_slot(dc, dk, 0));
-        lemma_klatch_ksim(dc.s.w, dk.s.w, e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0);
+        lemma_klatch_ksim(dc.s.w, dk.s.w, e.w, common & 1 != 0, writers & 1 != 0, may & 1 != 0, inits & 1 != 0);
     } else {
         reveal(klatch_slot);
     }
     if e.t.chosen {
         assert(crel_slot(dc, dk, 1));
-        lemma_klatch_ksim(dc.s.t, dk.s.t, e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0);
+        lemma_klatch_ksim(dc.s.t, dk.s.t, e.t, common & 2 != 0, writers & 2 != 0, may & 2 != 0, inits & 2 != 0);
     } else {
         reveal(klatch_slot);
     }
@@ -2478,8 +2478,8 @@ pub open spec fn kusable_ok(s: KState, e: KState, tags: Seq<u8>, us: Seq<(nat, b
 
 /// The latch check with the `usable` clauses.
 pub open spec fn klatch_u(s: KState, e: KState, tags: Seq<u8>, us: Seq<(nat, bool)>, common: u8,
-    writers: u8, may: u8) -> bool {
-    klatch(s, e, common, writers, may) && kusable_ok(s, e, tags, us)
+    writers: u8, may: u8, inits: u8) -> bool {
+    klatch(s, e, common, writers, may, inits) && kusable_ok(s, e, tags, us)
 }
 
 /// `W`'s local check on two slots with the same bits.
@@ -2616,14 +2616,14 @@ pub proof fn lemma_kusable_refl(e: KState, tags: Seq<u8>, us: Seq<(nat, bool)>)
 /// not; or, when `latch`, that reaches `l + rs.len()` with every verdict `OK` and fails the latch
 /// check or a `usable` clause there.
 pub open spec fn cpath6(evs: Seq<TEv>, d0: XDrv, b: nat, l: nat, rs: Seq<bool>, latch: bool,
-    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, chp: spec_fn(nat) -> u8,
+    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8, chp: spec_fn(nat) -> u8,
     trp: Seq<XDrv>, codesp: Seq<u8>,
     x: KState, hd: XDrv, chk: spec_fn(nat) -> u8, n: nat, ctr: Seq<XDrv>, ccodes: Seq<u8>) -> bool {
     let dp = trp[b as int];
     &&& xtrace(chp, evs.take(b as int), trp, codesp)
     &&& trp[0] == d0
     &&& forall|q: int| 0 <= q < b ==> #[trigger] codesp[q] == WATCHED_OK
-    &&& hd.s == khv(dp.s, x, common, writers, may)
+    &&& hd.s == khv(dp.s, x, common, writers, may, inits)
     &&& kusable_ok(hd.s, dp.s, dp.tags, us)
     &&& hd.tags.len() == tree_run(evs.take(l as int))->Ok_0.count
     &&& forall|q: int|
@@ -2637,38 +2637,38 @@ pub open spec fn cpath6(evs: Seq<TEv>, d0: XDrv, b: nat, l: nat, rs: Seq<bool>, 
     &&& forall|q: int| 0 <= q < n - 1 ==> #[trigger] ccodes[q] == WATCHED_OK
     &&& (n > 0 && ccodes[n - 1] != WATCHED_OK) || (latch && n == rs.len() && (n == 0
         || ccodes[n - 1] == WATCHED_OK) && !klatch_u(ctr[n as int].s, dp.s, dp.tags, us, common,
-        writers, may))
+        writers, may, inits))
 }
 
 /// Some path of the contract check of the iteration from `l` reports, for the resets `rs`.
 pub open spec fn ccheck6(evs: Seq<TEv>, d0: XDrv, b: nat, l: nat, rs: Seq<bool>, latch: bool,
-    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8) -> bool {
+    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8) -> bool {
     exists|chp: spec_fn(nat) -> u8, trp: Seq<XDrv>, codesp: Seq<u8>, x: KState, hd: XDrv,
         chk: spec_fn(nat) -> u8, n: nat, ctr: Seq<XDrv>, ccodes: Seq<u8>|
-        #[trigger] cpath6(evs, d0, b, l, rs, latch, us, common, writers, may, chp, trp, codesp, x,
+        #[trigger] cpath6(evs, d0, b, l, rs, latch, us, common, writers, may, inits, chp, trp, codesp, x,
             hd, chk, n, ctr, ccodes)
 }
 
 /// The check of the iteration from the head `ls[i]`, which contains event `m`, reports at or
 /// before `m`, whatever pointers the iteration resets.
 pub open spec fn cseg_caught6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>, i: int,
-    m: nat, common: u8, writers: u8, may: u8) -> bool {
+    m: nat, common: u8, writers: u8, may: u8, inits: u8) -> bool {
     &&& 0 <= i < ls.len()
     &&& ls[i] <= m < evs.len()
     &&& i + 1 == ls.len() || m < ls[i + 1]
     &&& forall|rs: Seq<bool>|
         rs.len() == m + 1 - ls[i] ==> #[trigger] ccheck6(evs, d0, ls[0], ls[i], rs, false, us,
-            common, writers, may)
+            common, writers, may, inits)
 }
 
 /// The check of the iteration from the head `ls[j - 1]` reports in it or fails the latch check at
 /// its end `ls[j]`, whatever pointers it resets.
 pub open spec fn citer_caught6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>, j: int,
-    common: u8, writers: u8, may: u8) -> bool {
+    common: u8, writers: u8, may: u8, inits: u8) -> bool {
     &&& 0 < j < ls.len()
     &&& forall|rs: Seq<bool>|
         rs.len() == ls[j] - ls[j - 1] ==> #[trigger] ccheck6(evs, d0, ls[0], ls[j - 1], rs, true,
-            us, common, writers, may)
+            us, common, writers, may, inits)
 }
 
 /// Kani's contract check of the loop reports: before the loop, the code's run from `d0` reports
@@ -2677,20 +2677,20 @@ pub open spec fn citer_caught6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(n
 /// iteration's check reports at or before `m`; or, for some iteration, whatever pointers it
 /// resets, some path of its check reports in it or fails the latch check at its end.
 pub open spec fn ccaught6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>, common: u8,
-    writers: u8, may: u8) -> bool {
+    writers: u8, may: u8, inits: u8) -> bool {
     ||| exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
         #[trigger] xreport(ch, evs, tr, codes, m, d0) && m < ls[0]
-    ||| exists|i: int, m: nat| #[trigger] cseg_caught6(evs, d0, ls, us, i, m, common, writers, may)
-    ||| exists|j: int| #[trigger] citer_caught6(evs, d0, ls, us, j, common, writers, may)
+    ||| exists|i: int, m: nat| #[trigger] cseg_caught6(evs, d0, ls, us, i, m, common, writers, may, inits)
+    ||| exists|j: int| #[trigger] citer_caught6(evs, d0, ls, us, j, common, writers, may, inits)
 }
 
 /// The setting of a segment's check: the instance, its run before the loop, the head and its
 /// relation to the instance, and the facts of `cpath6` on the run before the loop and the head.
 pub open spec fn cseg_ready(evs: Seq<TEv>, d0: XDrv, b: int, nb: nat, l: int, e: int,
     rs: Seq<bool>, kk: nat, y: Option<nat>, tt: Option<nat>, ch: spec_fn(nat) -> u8, ve: Seq<TEv>,
-    trs: Seq<XDrv>, codes: Seq<u8>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8)
+    trs: Seq<XDrv>, codes: Seq<u8>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8)
     -> bool {
-    let hd = chead6(trs[b], trs[l], common, writers, may);
+    let hd = chead6(trs[b], trs[l], common, writers, may, inits);
     let trp = trs.take(b + 1);
     let dp = trp[b];
     &&& cvctx(evs, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes)
@@ -2700,7 +2700,7 @@ pub open spec fn cseg_ready(evs: Seq<TEv>, d0: XDrv, b: int, nb: nat, l: int, e:
     &&& xtrace(ch, evs.take(b), trp, codes.take(b))
     &&& trp[0] == d0
     &&& forall|q: int| 0 <= q < b ==> #[trigger] codes.take(b)[q] == WATCHED_OK
-    &&& hd.s == khv(dp.s, kmix(trs[b].s, trs[l].s), common, writers, may)
+    &&& hd.s == khv(dp.s, kmix(trs[b].s, trs[l].s), common, writers, may, inits)
     &&& kusable_ok(hd.s, dp.s, dp.tags, us)
     &&& hd.tags.len() == tree_run(evs.take(l))->Ok_0.count
     &&& forall|q: int|
@@ -2716,7 +2716,7 @@ pub open spec fn cseg_ready(evs: Seq<TEv>, d0: XDrv, b: int, nb: nat, l: int, e:
 #[verifier::rlimit(80)]
 pub proof fn lemma_cseg_ready(evs: Seq<TEv>, d0: XDrv, b: int, nb: nat, l: int, e: int,
     rs: Seq<bool>, kk: nat, y: Option<nat>, tt: Option<nat>, ch: spec_fn(nat) -> u8, ve: Seq<TEv>,
-    trs: Seq<XDrv>, codes: Seq<u8>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8)
+    trs: Seq<XDrv>, codes: Seq<u8>, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         cvctx(evs, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes),
         a5_frames(evs),
@@ -2725,19 +2725,19 @@ pub proof fn lemma_cseg_ready(evs: Seq<TEv>, d0: XDrv, b: int, nb: nat, l: int, 
         forall|q: int| 0 <= q < l ==> #[trigger] codes[q] == WATCHED_OK,
         cl2(evs, b as nat, l as nat),
         cl4(evs, b as nat, l as nat),
-        klatch(kmix(trs[b].s, trs[l].s), trs[b].s, common, writers, may),
+        klatch(kmix(trs[b].s, trs[l].s), trs[b].s, common, writers, may, inits),
         kusable_ok(trs[l].s, trs[b].s, trs[b].tags, us),
     ensures
         cseg_ready(evs, d0, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes, us, common, writers,
-            may),
+            may, inits),
 {
     hide(cvctx);
     hide(cinv6);
     hide(chead6);
     hide(xtrace);
     let v = cvs(evs, b, nb, l, e, rs);
-    let hd = chead6(trs[b], trs[l], common, writers, may);
-    lemma_chead6(evs, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes, common, writers, may);
+    let hd = chead6(trs[b], trs[l], common, writers, may, inits);
+    lemma_chead6(evs, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes, common, writers, may, inits);
     assert(cinv6(evs, b, nb, l, e, rs, trs, l, hd)) by {
         reveal(cinv6);
     }
@@ -2812,7 +2812,7 @@ pub proof fn lemma_cloop_seg(evs: Seq<TEv>, ls: Seq<nat>, i: int)
 /// (by hypothesis, or as the entry), and so does the segment's instance.
 pub proof fn lemma_chead_latch(evs: Seq<TEv>, d0: XDrv, y: Option<nat>, tt: Option<nat>,
     tr0: Seq<XDrv>, codes0: Seq<u8>, m: nat, trs: Seq<XDrv>, ve: Seq<TEv>, ch: spec_fn(nat) -> u8,
-    codes: Seq<u8>, b: nat, l: nat, common: u8, writers: u8, may: u8)
+    codes: Seq<u8>, b: nat, l: nat, common: u8, writers: u8, may: u8, inits: u8)
     requires
         no_int(evs),
         tree_ok(evs.take(l as int)),
@@ -2825,9 +2825,9 @@ pub proof fn lemma_chead_latch(evs: Seq<TEv>, d0: XDrv, y: Option<nat>, tt: Opti
         tree_ok(ve.take(l as int)),
         cwt(tr0[b as int], trs[b as int]),
         cwt(tr0[l as int], trs[l as int]),
-        klatch(tr0[l as int].s, tr0[b as int].s, common, writers, may),
+        klatch(tr0[l as int].s, tr0[b as int].s, common, writers, may, inits),
     ensures
-        klatch(kmix(trs[b as int].s, trs[l as int].s), trs[b as int].s, common, writers, may),
+        klatch(kmix(trs[b as int].s, trs[l as int].s), trs[b as int].s, common, writers, may, inits),
 {
     let e0 = evs.take(m as int + 1);
     let ch0 = xch(y, tt, xsl(evs, (evs.len() - 1) as nat, d0.s.exposed_values, y, tt, 0u8));
@@ -2841,7 +2841,7 @@ pub proof fn lemma_chead_latch(evs: Seq<TEv>, d0: XDrv, y: Option<nat>, tt: Opti
     assert(!kslot(tr0[b as int].s, 2).chosen && !kslot(tr0[b as int].s, 3).chosen && !kslot(
         tr0[b as int].s, 4).chosen && !kslot(tr0[b as int].s, 5).chosen);
     lemma_klatch_mix(tr0[b as int], tr0[l as int], trs[b as int], trs[l as int], common, writers,
-        may);
+        may, inits);
 }
 
 /// The `usable` clauses of the `k = 0` instance and of a segment's instance agree.
@@ -2903,7 +2903,7 @@ pub proof fn lemma_cusable_mix(evs: Seq<TEv>, d0: XDrv, y: Option<nat>, tt: Opti
 #[verifier::rlimit(120)]
 pub proof fn lemma_cseg_build(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<nat>,
     tt: Option<nat>, tp: nat, tr0: Seq<XDrv>, codes0: Seq<u8>, m: nat, h: int, e: int,
-    rs: Seq<bool>, i: nat, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8) -> (r: (
+    rs: Seq<bool>, i: nat, us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8) -> (r: (
     Seq<XDrv>,
     Seq<u8>,
 ))
@@ -2922,7 +2922,7 @@ pub proof fn lemma_cseg_build(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<n
         e - ls[h] <= rs.len(),
         e <= i <= m + 1,
         klatch_u(tr0[ls[h] as int].s, tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us, common,
-            writers, may),
+            writers, may, inits),
         forall|q: int| 0 <= q < us.len() ==> (#[trigger] us[q]).0 < tree_run(evs.take(
             ls[0] as int))->Ok_0.count,
     ensures
@@ -2934,7 +2934,7 @@ pub proof fn lemma_cseg_build(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<n
             let v = cvs(evs, b, nb, l, e, rs);
             let ch = xch(y, tt, xsl(v, kk, d0.s.exposed_values, y, tt, d0.s.expose_slots));
             &&& cseg_ready(evs, d0, b, nb, l, e, rs, kk, y, tt, ch, v.take(i as int), r.0, r.1,
-                us, common, writers, may)
+                us, common, writers, may, inits)
             &&& forall|q: int| 0 <= q < i && q < m ==> #[trigger] r.1[q] == WATCHED_OK
             &&& i == m + 1 ==> r.1[m as int] != WATCHED_OK
             &&& forall|t: int| 0 <= t <= i && t <= kk ==> #[trigger] cwt(tr0[t], r.0[t])
@@ -2965,10 +2965,10 @@ pub proof fn lemma_cseg_build(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<n
     }
     assert(cwt(tr0[b], trs[b]) && cwt(tr0[l], trs[l]) && cwbits(tr0[b], trs[b]));
     lemma_chead_latch(evs, d0, y, tt, tr0, codes0, m, trs, ve, ch, codes, b as nat, l as nat,
-        common, writers, may);
+        common, writers, may, inits);
     lemma_cusable_mix(evs, d0, y, tt, tr0, codes0, m, trs, ve, ch, codes, b as nat, l as nat, us);
     lemma_cseg_ready(evs, d0, b, nb, l, e, rs, kk, y, tt, ch, ve, trs, codes, us, common, writers,
-        may);
+        may, inits);
     r
 }
 
@@ -2978,7 +2978,7 @@ pub proof fn lemma_cseg_build(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<n
 #[verifier::rlimit(120)]
 pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<nat>,
     tt: Option<nat>, tp: nat, tr0: Seq<XDrv>, codes0: Seq<u8>, m: nat, h: int, rs: Seq<bool>,
-    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8)
+    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xinit(d0),
         no_int(evs),
@@ -2992,12 +2992,12 @@ pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Optio
         0 <= h < ls.len(),
         ls[h] <= m,
         klatch_u(tr0[ls[h] as int].s, tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us, common,
-            writers, may),
+            writers, may, inits),
         forall|q: int| 0 <= q < us.len() ==> (#[trigger] us[q]).0 < tree_run(evs.take(
             ls[0] as int))->Ok_0.count,
         rs.len() == m + 1 - ls[h],
     ensures
-        ccheck6(evs, d0, ls[0], ls[h], rs, false, us, common, writers, may),
+        ccheck6(evs, d0, ls[0], ls[h], rs, false, us, common, writers, may, inits),
 {
     hide(cvctx);
     hide(cinv6);
@@ -3016,7 +3016,7 @@ pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Optio
         reveal(xreport);
     }
     let (trs, codes) = lemma_cseg_build(evs, d0, ls, y, tt, tp, tr0, codes0, m, h, e, rs, m + 1,
-        us, common, writers, may);
+        us, common, writers, may, inits);
     let nb = tree_run(evs.take(b))->Ok_0.count;
     let v = cvs(evs, b, nb, l, e, rs);
     let ch = xch(y, tt, xsl(v, kk, d0.s.exposed_values, y, tt, d0.s.expose_slots));
@@ -3045,7 +3045,7 @@ pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Optio
         assert(xstep(ch0, tr0[e], evs.take(m as int + 1)[e], codes0[e], tr0[e + 1]));
         assert(evs.take(m as int + 1)[e] == evs[e]);
     }
-    let hd = chead6(trs[b], trs[l], common, writers, may);
+    let hd = chead6(trs[b], trs[l], common, writers, may, inits);
     assert(cinv6(evs, b, nb, l, e, rs, trs, l, hd)) by {
         reveal(cseg_ready);
     }
@@ -3054,13 +3054,13 @@ pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Optio
     let trp = trs.take(b + 1);
     let codesp = codes.take(b);
     let x = kmix(trs[b].s, trs[l].s);
-    assert(cpath6(evs, d0, b as nat, l as nat, rs, false, us, common, writers, may, ch, trp,
+    assert(cpath6(evs, d0, b as nat, l as nat, rs, false, us, common, writers, may, inits, ch, trp,
         codesp, x, hd, chk, q + 1, ctr, ccodes)) by {
         reveal(cpath6);
         reveal(cseg_ready);
         assert(forall|k: int| 0 <= k < q ==> #[trigger] ccodes[k] == WATCHED_OK);
     }
-    assert(ccheck6(evs, d0, b as nat, l as nat, rs, false, us, common, writers, may));
+    assert(ccheck6(evs, d0, b as nat, l as nat, rs, false, us, common, writers, may, inits));
 }
 
 /// Case (C) of theorem 23: the check of the iteration whose latch check fails first reports in
@@ -3069,7 +3069,7 @@ pub proof fn lemma_ccase6_report(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Optio
 #[verifier::rlimit(160)]
 pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option<nat>,
     tt: Option<nat>, tp: nat, tr0: Seq<XDrv>, codes0: Seq<u8>, m: nat, j: int, rs: Seq<bool>,
-    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8)
+    us: Seq<(nat, bool)>, common: u8, writers: u8, may: u8, inits: u8)
     requires
         xinit(d0),
         no_int(evs),
@@ -3083,14 +3083,14 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
         0 < j < ls.len(),
         ls[j] <= m,
         klatch_u(tr0[ls[j - 1] as int].s, tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us, common,
-            writers, may),
+            writers, may, inits),
         !klatch_u(tr0[ls[j] as int].s, tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us, common,
-            writers, may),
+            writers, may, inits),
         forall|q: int| 0 <= q < us.len() ==> (#[trigger] us[q]).0 < tree_run(evs.take(
             ls[0] as int))->Ok_0.count,
         rs.len() == ls[j] - ls[j - 1],
     ensures
-        ccheck6(evs, d0, ls[0], ls[j - 1], rs, true, us, common, writers, may),
+        ccheck6(evs, d0, ls[0], ls[j - 1], rs, true, us, common, writers, may, inits),
 {
     hide(cvctx);
     hide(cinv6);
@@ -3113,7 +3113,7 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
         reveal(xreport);
     }
     let (trs, codes) = lemma_cseg_build(evs, d0, ls, y, tt, tp, tr0, codes0, m, j - 1, e, rs,
-        e as nat, us, common, writers, may);
+        e as nat, us, common, writers, may, inits);
     let nb = tree_run(evs.take(b))->Ok_0.count;
     let v = cvs(evs, b, nb, l, e, rs);
     let ch = xch(y, tt, xsl(v, kk, d0.s.exposed_values, y, tt, d0.s.expose_slots));
@@ -3134,7 +3134,7 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
             assert(v[k] == evs[k]);
         }
     }
-    let hd = chead6(trs[b], trs[l], common, writers, may);
+    let hd = chead6(trs[b], trs[l], common, writers, may, inits);
     assert(cinv6(evs, b, nb, l, e, rs, trs, l, hd)) by {
         reveal(cseg_ready);
     }
@@ -3144,13 +3144,13 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
     let x = kmix(trs[b].s, trs[l].s);
     if q < e - l {
         let (ctr, ccodes) = lemma_cgtrace(chk, evs, l, rs, hd, q + 1);
-        assert(cpath6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, ch, trp,
+        assert(cpath6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, inits, ch, trp,
             codesp, x, hd, chk, q + 1, ctr, ccodes)) by {
             reveal(cpath6);
             reveal(cseg_ready);
             assert(forall|k: int| 0 <= k < q ==> #[trigger] ccodes[k] == WATCHED_OK);
         }
-        assert(ccheck6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may));
+        assert(ccheck6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, inits));
     } else {
         let (ctr, ccodes) = lemma_cgtrace(chk, evs, l, rs, hd, q);
         let dke = crun_st(chk, evs, l, rs, hd, q);
@@ -3173,12 +3173,12 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
         assert(!kslot(tr0[b].s, 2).chosen && !kslot(tr0[b].s, 3).chosen && !kslot(tr0[b].s,
             4).chosen && !kslot(tr0[b].s, 5).chosen);
         assert(cwt(tr0[b], trs[b]) && cwt(tr0[e], trs[e]));
-        lemma_klatch_mix(tr0[b], tr0[e], trs[b], trs[e], common, writers, may);
+        lemma_klatch_mix(tr0[b], tr0[e], trs[b], trs[e], common, writers, may, inits);
         let es = trs[b].s;
         assert(cwbits(tr0[b], trs[b]));
         lemma_cusable_mix(evs, d0, y, tt, tr0, codes0, m, trs, ve, ch, codes, b as nat, e as nat,
             us);
-        if klatch_u(dke.s, es, trs[b].tags, us, common, writers, may) {
+        if klatch_u(dke.s, es, trs[b].tags, us, common, writers, may, inits) {
             lemma_cctx_get(tree_run(v.take(b))->Ok_0, trs[b]);
             lemma_tree_take_ok(evs, l, kk as int);
             lemma_count_grows(evs, b, l);
@@ -3192,7 +3192,7 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
                 lemma_cknown_mono(evs, nb, l, rs, l, e, hh);
             }
             assert(kslot(es, 0) == es.w && kslot(es, 1) == es.t);
-            lemma_clatch6(ae, trs[e], dke, es, common, writers, may);
+            lemma_clatch6(ae, trs[e], dke, es, common, writers, may, inits);
             lemma_kusable_crel(ae, trs[e], dke, es, trs[b].tags, us);
             assert(false);
         }
@@ -3200,44 +3200,44 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
         assert(trp[b] == trs[b]) by {
             reveal(xtrace);
         }
-        assert(!klatch_u(ctr[q as int].s, trp[b].s, trp[b].tags, us, common, writers, may));
-        assert(cpath6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, ch, trp,
+        assert(!klatch_u(ctr[q as int].s, trp[b].s, trp[b].tags, us, common, writers, may, inits));
+        assert(cpath6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, inits, ch, trp,
             codesp, x, hd, chk, q, ctr, ccodes)) by {
             reveal(cpath6);
             reveal(cseg_ready);
             assert(forall|k: int| 0 <= k < q ==> #[trigger] ccodes[k] == WATCHED_OK);
         }
-        assert(ccheck6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may));
+        assert(ccheck6(evs, d0, b as nat, l as nat, rs, true, us, common, writers, may, inits));
     }
 }
 
 /// The first latch check with the `usable` clauses among the heads `ls[j..=i]` that fails, if
 /// any (`lemma_cfirst_fail` with `klatch_u`).
 pub proof fn lemma_cfirst_fail_u(tr: Seq<XDrv>, ls: Seq<nat>, us: Seq<(nat, bool)>, i: int, j: int,
-    common: u8, writers: u8, may: u8) -> (r: Option<int>)
+    common: u8, writers: u8, may: u8, inits: u8) -> (r: Option<int>)
     requires
         1 <= j <= i + 1,
         i < ls.len(),
         forall|jj: int|
             1 <= jj < j ==> klatch_u(tr[#[trigger] ls[jj] as int].s, tr[ls[0] as int].s, tr[
-                ls[0] as int].tags, us, common, writers, may),
+                ls[0] as int].tags, us, common, writers, may, inits),
     ensures
         r is None ==> forall|jj: int|
             1 <= jj <= i ==> klatch_u(tr[#[trigger] ls[jj] as int].s, tr[ls[0] as int].s, tr[
-                ls[0] as int].tags, us, common, writers, may),
+                ls[0] as int].tags, us, common, writers, may, inits),
         r is Some ==> 1 <= r->Some_0 <= i && !klatch_u(tr[ls[r->Some_0] as int].s, tr[
-            ls[0] as int].s, tr[ls[0] as int].tags, us, common, writers, may) && forall|jj: int|
+            ls[0] as int].s, tr[ls[0] as int].tags, us, common, writers, may, inits) && forall|jj: int|
             1 <= jj < r->Some_0 ==> klatch_u(tr[#[trigger] ls[jj] as int].s, tr[ls[0] as int].s,
-                tr[ls[0] as int].tags, us, common, writers, may),
+                tr[ls[0] as int].tags, us, common, writers, may, inits),
     decreases i + 1 - j,
 {
     if j > i {
         None
     } else if !klatch_u(tr[ls[j] as int].s, tr[ls[0] as int].s, tr[ls[0] as int].tags, us, common,
-        writers, may) {
+        writers, may, inits) {
         Some(j)
     } else {
-        lemma_cfirst_fail_u(tr, ls, us, i, j + 1, common, writers, may)
+        lemma_cfirst_fail_u(tr, ls, us, i, j + 1, common, writers, may, inits)
     }
 }
 
@@ -3260,7 +3260,7 @@ pub proof fn lemma_cfirst_fail_u(tr: Seq<XDrv>, ls: Seq<nat>, us: Seq<(nat, bool
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn theorem_kcontract6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>,
-    common: u8, writers: u8, may: u8)
+    common: u8, writers: u8, may: u8, inits: u8)
     requires
         xinit(d0),
         no_int(evs),
@@ -3272,7 +3272,7 @@ pub proof fn theorem_kcontract6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(
         forall|q: int| 0 <= q < us.len() ==> (#[trigger] us[q]).0 < tree_run(evs.take(
             ls[0] as int))->Ok_0.count,
     ensures
-        ccaught6(evs, d0, ls, us, common, writers, may),
+        ccaught6(evs, d0, ls, us, common, writers, may, inits),
 {
     hide(xreport);
     hide(ccheck6);
@@ -3313,22 +3313,22 @@ pub proof fn theorem_kcontract6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(
         assert(m < ls[0]);
     } else {
         let i = lemma_cfind_seg(ls, m, 0);
-        let rf = lemma_cfirst_fail_u(tr0, ls, us, i, 1, common, writers, may);
+        let rf = lemma_cfirst_fail_u(tr0, ls, us, i, 1, common, writers, may, inits);
         match rf {
             None => {
                 assert(klatch_u(tr0[ls[i] as int].s, tr0[ls[0] as int].s, tr0[ls[0] as int].tags,
-                    us, common, writers, may)) by {
+                    us, common, writers, may, inits)) by {
                     if i == 0 {
-                        lemma_klatch_refl(tr0[ls[0] as int].s, common, writers, may);
+                        lemma_klatch_refl(tr0[ls[0] as int].s, common, writers, may, inits);
                         lemma_kusable_refl(tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us);
                     }
                 }
                 assert forall|rs: Seq<bool>| rs.len() == m + 1 - ls[i] implies #[trigger] ccheck6(
-                    evs, d0, ls[0], ls[i], rs, false, us, common, writers, may) by {
+                    evs, d0, ls[0], ls[i], rs, false, us, common, writers, may, inits) by {
                     lemma_ccase6_report(evs, d0, ls, y, tt, tp, tr0, codes0, m, i, rs, us, common,
-                        writers, may);
+                        writers, may, inits);
                 }
-                assert(cseg_caught6(evs, d0, ls, us, i, m, common, writers, may));
+                assert(cseg_caught6(evs, d0, ls, us, i, m, common, writers, may, inits));
             },
             Some(j) => {
                 assert(ls[j] <= ls[i]) by {
@@ -3337,18 +3337,18 @@ pub proof fn theorem_kcontract6(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(
                     }
                 }
                 assert(klatch_u(tr0[ls[j - 1] as int].s, tr0[ls[0] as int].s, tr0[
-                    ls[0] as int].tags, us, common, writers, may)) by {
+                    ls[0] as int].tags, us, common, writers, may, inits)) by {
                     if j - 1 == 0 {
-                        lemma_klatch_refl(tr0[ls[0] as int].s, common, writers, may);
+                        lemma_klatch_refl(tr0[ls[0] as int].s, common, writers, may, inits);
                         lemma_kusable_refl(tr0[ls[0] as int].s, tr0[ls[0] as int].tags, us);
                     }
                 }
                 assert forall|rs: Seq<bool>| rs.len() == ls[j] - ls[j - 1] implies #[trigger] ccheck6(
-                    evs, d0, ls[0], ls[j - 1], rs, true, us, common, writers, may) by {
+                    evs, d0, ls[0], ls[j - 1], rs, true, us, common, writers, may, inits) by {
                     lemma_ccase6_latch(evs, d0, ls, y, tt, tp, tr0, codes0, m, j, rs, us, common,
-                        writers, may);
+                        writers, may, inits);
                 }
-                assert(citer_caught6(evs, d0, ls, us, j, common, writers, may));
+                assert(citer_caught6(evs, d0, ls, us, j, common, writers, may, inits));
             },
         }
     }

@@ -51,9 +51,9 @@ verus! {
 
 /// A head state that the head can produce from the snapshot `dp` with the roots `r` and passes
 /// the head's check and the `usable` clauses' assumptions; the head keeps the snapshot's tags.
-pub open spec fn cbase_head(dp: XDrv, hb: XDrv, us: Seq<(nat, bool)>, r: (u8, u8, u8)) -> bool {
+pub open spec fn cbase_head(dp: XDrv, hb: XDrv, us: Seq<(nat, bool)>, r: (u8, u8, u8, u8)) -> bool {
     &&& exists|vv: u8, va: u8, vf: u8, vc: u8, vi: u8, vu: bool|
-        hb.s == #[trigger] khead(dp.s, r.0, r.1, r.2, vv, va, vf, vc, vi, vu)
+        hb.s == #[trigger] khead(dp.s, r.0, r.1, r.2, r.3, vv, va, vf, vc, vi, vu)
     &&& khead_result(dp.s, hb.s)
     &&& kusable_ok(hb.s, dp.s, dp.tags, us)
     &&& hb.tags == dp.tags
@@ -62,7 +62,7 @@ pub open spec fn cbase_head(dp: XDrv, hb: XDrv, us: Seq<(nat, bool)>, r: (u8, u8
 /// The base pass of a loop's check: the head state `hb`, then a contract run over the first
 /// iteration's events `l0..l0 + rsb.len()` with the resets `rsb`.
 pub open spec fn cbase_run(chkb: spec_fn(nat) -> u8, evs: Seq<TEv>, dp: XDrv, l0: nat,
-    rsb: Seq<bool>, us: Seq<(nat, bool)>, r: (u8, u8, u8), hb: XDrv, ctrb: Seq<XDrv>,
+    rsb: Seq<bool>, us: Seq<(nat, bool)>, r: (u8, u8, u8, u8), hb: XDrv, ctrb: Seq<XDrv>,
     ccodesb: Seq<u8>) -> bool {
     &&& cbase_head(dp, hb, us, r)
     &&& ctrace_at(chkb, evs, l0 as int, rsb, hb, ctrb, ccodesb)
@@ -71,16 +71,16 @@ pub open spec fn cbase_run(chkb: spec_fn(nat) -> u8, evs: Seq<TEv>, dp: XDrv, l0
 /// The base pass reports: a verdict that is not `OK`, or, every verdict `OK`, the latch check
 /// at the first iteration's end fails.
 pub open spec fn cbase_reports(dp: XDrv, rsb: Seq<bool>, us: Seq<(nat, bool)>,
-    r: (u8, u8, u8), ctrb: Seq<XDrv>, ccodesb: Seq<u8>) -> bool {
+    r: (u8, u8, u8, u8), ctrb: Seq<XDrv>, ccodesb: Seq<u8>) -> bool {
     ||| exists|q: int| 0 <= q < rsb.len() && #[trigger] ccodesb[q] != WATCHED_OK
-    ||| !klatch_u(ctrb[rsb.len() as int].s, dp.s, dp.tags, us, r.0, r.1, r.2)
+    ||| !klatch_u(ctrb[rsb.len() as int].s, dp.s, dp.tags, us, r.0, r.1, r.2, r.3)
 }
 
 /// The base pass passes: every verdict `OK`, and the latch check passes, so `STEP` follows.
 pub open spec fn cbase_passes(dp: XDrv, rsb: Seq<bool>, us: Seq<(nat, bool)>,
-    r: (u8, u8, u8), ctrb: Seq<XDrv>, ccodesb: Seq<u8>) -> bool {
+    r: (u8, u8, u8, u8), ctrb: Seq<XDrv>, ccodesb: Seq<u8>) -> bool {
     &&& forall|q: int| 0 <= q < rsb.len() ==> #[trigger] ccodesb[q] == WATCHED_OK
-    &&& klatch_u(ctrb[rsb.len() as int].s, dp.s, dp.tags, us, r.0, r.1, r.2)
+    &&& klatch_u(ctrb[rsb.len() as int].s, dp.s, dp.tags, us, r.0, r.1, r.2, r.3)
 }
 
 /// The run before the loop: the code's run over the events before `b`, from `d0`, with every
@@ -99,7 +99,7 @@ pub open spec fn cpre6(evs: Seq<TEv>, d0: XDrv, b: nat, chp: spec_fn(nat) -> u8,
 /// from `ls[0]`). Through a later head, the base pass runs first: it reports, or it passes and
 /// theorem 23's path from `ls[h]`, after the same run before the loop, reports.
 pub open spec fn cdcheck(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb: Seq<bool>,
-    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8), r: (u8, u8, u8)) -> bool {
+    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8)) -> bool {
     exists|chp: spec_fn(nat) -> u8, trp: Seq<XDrv>, codesp: Seq<u8>, x: KState, hd: XDrv,
         chk: spec_fn(nat) -> u8, n: nat, ctr: Seq<XDrv>, ccodes: Seq<u8>, chkb: spec_fn(nat) -> u8,
         hb: XDrv, ctrb: Seq<XDrv>, ccodesb: Seq<u8>|
@@ -108,13 +108,13 @@ pub open spec fn cdcheck(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb: Seq
 }
 
 pub open spec fn cdpath(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb: Seq<bool>,
-    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8), r: (u8, u8, u8),
+    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8),
     chp: spec_fn(nat) -> u8, trp: Seq<XDrv>, codesp: Seq<u8>, x: KState, hd: XDrv,
     chk: spec_fn(nat) -> u8, n: nat, ctr: Seq<XDrv>, ccodes: Seq<u8>, chkb: spec_fn(nat) -> u8,
     hb: XDrv, ctrb: Seq<XDrv>, ccodesb: Seq<u8>) -> bool {
     let b = ls[0];
     let dp = trp[b as int];
-    let step = cpath6(evs, d0, b, ls[h], rs, latch, us, r.0, r.1, r.2, chp, trp, codesp, x, hd,
+    let step = cpath6(evs, d0, b, ls[h], rs, latch, us, r.0, r.1, r.2, r.3, chp, trp, codesp, x, hd,
         chk, n, ctr, ccodes);
     &&& 0 <= h < ls.len()
     &&& cpre6(evs, d0, b, chp, trp, codesp)
@@ -130,7 +130,7 @@ pub open spec fn cdpath(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb: Seq<
 /// The check of the iteration from `ls[i]`, which contains event `m`, as CBMC runs it, reports
 /// at or before `m`, whatever pointers either pass resets.
 pub open spec fn cseg_caughtd(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>, i: int,
-    m: nat, rb: (u8, u8, u8), r: (u8, u8, u8)) -> bool {
+    m: nat, rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8)) -> bool {
     &&& 0 <= i < ls.len()
     &&& ls[i] <= m < evs.len()
     &&& i + 1 == ls.len() || m < ls[i + 1]
@@ -142,7 +142,7 @@ pub open spec fn cseg_caughtd(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(na
 /// The check of the iteration from `ls[j - 1]`, as CBMC runs it, reports in it or fails the
 /// latch check at its end, whatever pointers either pass resets.
 pub open spec fn citer_caughtd(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>,
-    j: int, rb: (u8, u8, u8), r: (u8, u8, u8)) -> bool {
+    j: int, rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8)) -> bool {
     &&& 0 < j < ls.len()
     &&& forall|rsb: Seq<bool>, rs: Seq<bool>|
         rsb.len() == ls[1] - ls[0] && rs.len() == ls[j] - ls[j - 1] ==> #[trigger] cdcheck(evs,
@@ -151,7 +151,7 @@ pub open spec fn citer_caughtd(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(n
 
 /// Kani's check of the loop, as CBMC runs it, reports.
 pub open spec fn ccaughtd(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>,
-    rb: (u8, u8, u8), r: (u8, u8, u8)) -> bool {
+    rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8)) -> bool {
     ||| exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
         #[trigger] xreport(ch, evs, tr, codes, m, d0) && m < ls[0]
     ||| exists|i: int, m: nat| #[trigger] cseg_caughtd(evs, d0, ls, us, i, m, rb, r)
@@ -186,7 +186,7 @@ pub proof fn lemma_cpre6_entry(evs: Seq<TEv>, d0: XDrv, b: nat, chp: spec_fn(nat
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn lemma_cbase_exists(evs: Seq<TEv>, dp: XDrv, b: nat, rsb: Seq<bool>,
-    us: Seq<(nat, bool)>, rb: (u8, u8, u8)) -> (w: (spec_fn(nat) -> u8, XDrv, Seq<XDrv>, Seq<u8>))
+    us: Seq<(nat, bool)>, rb: (u8, u8, u8, u8)) -> (w: (spec_fn(nat) -> u8, XDrv, Seq<XDrv>, Seq<u8>))
     requires
         kall_raw_ok(dp.s),
         dp.s.expose_slots == 0,
@@ -198,10 +198,10 @@ pub proof fn lemma_cbase_exists(evs: Seq<TEv>, dp: XDrv, b: nat, rsb: Seq<bool>,
     hide(khead);
     hide(klatch_u);
     let chkb = |n: nat| 6u8;
-    lemma_khead_snapshot(dp.s, rb.0, rb.1, rb.2);
+    lemma_khead_snapshot(dp.s, rb.0, rb.1, rb.2, rb.3);
     lemma_kusable_self(dp.s, dp.s, dp.tags, us);
     let hb = dp;
-    assert(hb.s == khead(dp.s, rb.0, rb.1, rb.2, kvalid(dp.s), 0u8, 0u8, 0u8, 0u8, false));
+    assert(hb.s == khead(dp.s, rb.0, rb.1, rb.2, rb.3, kvalid(dp.s), 0u8, 0u8, 0u8, 0u8, false));
     assert(cbase_head(dp, hb, us, rb));
     lemma_crun_exists(chkb, evs, b as int, rsb, hb);
     let (ctrb, ccodesb) = choose|ctr: Seq<XDrv>, ccodes: Seq<u8>| ctrace_at(chkb, evs, b as int,
@@ -220,7 +220,7 @@ pub proof fn lemma_cbase_exists(evs: Seq<TEv>, dp: XDrv, b: nat, rsb: Seq<bool>,
 #[verifier::spinoff_prover]
 #[verifier::rlimit(120)]
 pub proof fn lemma_cdcheck_of(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb: Seq<bool>,
-    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8), r: (u8, u8, u8))
+    rs: Seq<bool>, latch: bool, us: Seq<(nat, bool)>, rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8))
     requires
         d0.s.expose_slots == 0,
         a5_frames(evs),
@@ -230,7 +230,7 @@ pub proof fn lemma_cdcheck_of(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb
         tree_ok(evs.drop_last()),
         0 <= h < ls.len(),
         h > 0 ==> rsb.len() == ls[1] - ls[0],
-        ccheck6(evs, d0, ls[0], ls[h], rs, latch, us, r.0, r.1, r.2),
+        ccheck6(evs, d0, ls[0], ls[h], rs, latch, us, r.0, r.1, r.2, r.3),
     ensures
         cdcheck(evs, d0, ls, h, rsb, rs, latch, us, rb, r),
 {
@@ -243,7 +243,7 @@ pub proof fn lemma_cdcheck_of(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb
     let (chp, trp, codesp, x, hd, chk, n, ctr, ccodes) = choose|chp: spec_fn(nat) -> u8,
         trp: Seq<XDrv>, codesp: Seq<u8>, x: KState, hd: XDrv, chk: spec_fn(nat) -> u8, n: nat,
         ctr: Seq<XDrv>, ccodes: Seq<u8>|
-        #[trigger] cpath6(evs, d0, b, ls[h], rs, latch, us, r.0, r.1, r.2, chp, trp, codesp, x,
+        #[trigger] cpath6(evs, d0, b, ls[h], rs, latch, us, r.0, r.1, r.2, r.3, chp, trp, codesp, x,
             hd, chk, n, ctr, ccodes);
     assert(cpre6(evs, d0, b, chp, trp, codesp)) by {
         reveal(cpath6);
@@ -292,7 +292,7 @@ pub proof fn lemma_cdcheck_of(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, h: int, rsb
 #[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 pub proof fn theorem_kcontract_dfcc(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: Seq<(nat, bool)>,
-    rb: (u8, u8, u8), r: (u8, u8, u8))
+    rb: (u8, u8, u8, u8), r: (u8, u8, u8, u8))
     requires
         xinit(d0),
         d0.s.expose_slots == 0,
@@ -310,17 +310,17 @@ pub proof fn theorem_kcontract_dfcc(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: S
     hide(ccheck6);
     hide(cdcheck);
     hide(xreport);
-    theorem_kcontract6(evs, d0, ls, us, r.0, r.1, r.2);
+    theorem_kcontract6(evs, d0, ls, us, r.0, r.1, r.2, r.3);
     assert(cheads(evs, ls));
     if exists|ch: spec_fn(nat) -> u8, tr: Seq<XDrv>, codes: Seq<u8>, m: nat|
         #[trigger] xreport(ch, evs, tr, codes, m, d0) && m < ls[0] {
-    } else if exists|i: int, m: nat| #[trigger] cseg_caught6(evs, d0, ls, us, i, m, r.0, r.1, r.2) {
+    } else if exists|i: int, m: nat| #[trigger] cseg_caught6(evs, d0, ls, us, i, m, r.0, r.1, r.2, r.3) {
         let (i, m) = choose|i: int, m: nat| #[trigger] cseg_caught6(evs, d0, ls, us, i, m, r.0,
-            r.1, r.2);
+            r.1, r.2, r.3);
         assert forall|rsb: Seq<bool>, rs: Seq<bool>|
             rsb.len() == (if ls.len() > 1 { ls[1] - ls[0] } else { 0int }) && rs.len() == m + 1
                 - ls[i] implies #[trigger] cdcheck(evs, d0, ls, i, rsb, rs, false, us, rb, r) by {
-            assert(ccheck6(evs, d0, ls[0], ls[i], rs, false, us, r.0, r.1, r.2));
+            assert(ccheck6(evs, d0, ls[0], ls[i], rs, false, us, r.0, r.1, r.2, r.3));
             assert(ls[0] <= ls[i]) by {
                 if i > 0 {
                     assert(ls[0] < ls[i]);
@@ -330,11 +330,11 @@ pub proof fn theorem_kcontract_dfcc(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, us: S
         }
         assert(cseg_caughtd(evs, d0, ls, us, i, m, rb, r));
     } else {
-        let j = choose|j: int| #[trigger] citer_caught6(evs, d0, ls, us, j, r.0, r.1, r.2);
+        let j = choose|j: int| #[trigger] citer_caught6(evs, d0, ls, us, j, r.0, r.1, r.2, r.3);
         assert forall|rsb: Seq<bool>, rs: Seq<bool>|
             rsb.len() == ls[1] - ls[0] && rs.len() == ls[j] - ls[j - 1] implies #[trigger] cdcheck(
             evs, d0, ls, j - 1, rsb, rs, true, us, rb, r) by {
-            assert(ccheck6(evs, d0, ls[0], ls[j - 1], rs, true, us, r.0, r.1, r.2));
+            assert(ccheck6(evs, d0, ls[0], ls[j - 1], rs, true, us, r.0, r.1, r.2, r.3));
             assert(ls[0] < evs.len()) by {
                 assert(ls[0] < ls[j]);
             }

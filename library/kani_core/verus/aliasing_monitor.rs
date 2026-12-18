@@ -4296,4 +4296,185 @@ pub proof fn lemma_loop_head_sound_reserved(e: MonitorState, s: MonitorState, co
     assert((v1.active & actives) == v1.active);
 }
 
+// --- The latch: the protected tags no access of the loop is local to stay uninitialized -------
+//
+// Only a local access initializes a tag (`local_step`). A protected tag that no access of the
+// loop at the tracked byte is local to (outside the loop's `inits`, which contain the ancestors
+// of every root that reaches the tracked byte) therefore stays uninitialized there if it was. The
+// head keeps such tags from becoming initialized: `aliasing_loop_head` passes `initialized &
+// (inits | !protected)` as the havoc's initialized bits. That is complete for the states where
+// they stayed uninitialized (`lemma_loop_head_sound_inits`), and `monitor_loop_init`, which the
+// checks run where each iteration ends with the others, decides it. So, as with the roots, the
+// compiler's account of what the loop accesses only affects precision: an iteration that
+// initialized one of these tags fails as undecided.
+
+/// The protected tags of `fixed` that are not initialized in `e`, the state where the loop
+/// started, are not initialized in `a`.
+pub open spec fn loop_init_ok(a: AbsState, e: AbsState, fixed: ISet<nat>) -> bool {
+    forall|t: nat| t < e.count && #[trigger] fixed.contains(t) && e.nodes[t].protected
+        && !e.nodes[t].initialized ==> !a.nodes[t].initialized
+}
+
+/// The bit of `inited` in `monitor_loop_init`.
+proof fn lemma_init_changed_bit(n: u64, l: u64, ep: u64, ei: u64, si: u64, i: u64)
+    requires i < 64,
+    ensures bit(!n & l & ep & !ei & si, i) == (!bit(n, i) && bit(l, i) && bit(ep, i)
+        && !bit(ei, i) && bit(si, i)),
+{
+    assert((((!n & l & ep & !ei & si) >> i) & 1u64 == 1u64) == (!((n >> i) & 1u64 == 1u64)
+        && ((l >> i) & 1u64 == 1u64) && ((ep >> i) & 1u64 == 1u64) && !((ei >> i) & 1u64
+        == 1u64) && ((si >> i) & 1u64 == 1u64))) by (bit_vector) requires i < 64;
+}
+
+/// `monitor_loop_init` decides `loop_init_ok`: a tag is set in `inited` exactly when it is
+/// outside `inits`, alive, protected and not initialized at entry, and initialized in `s`.
+proof fn lemma_loop_init_bits(s: MonitorState, e: MonitorState, inits: u64, inited: u64)
+    requires
+        monitor_wf(&s), monitor_wf(&e), e.count <= s.count,
+        inited == !inits & live_mask(e.count as u64) & e.protected & !e.initialized
+            & s.initialized,
+    ensures
+        (inited == 0) == loop_init_ok(abstraction(&s), abstraction(&e),
+            mask_set(!inits & live_mask(e.count as u64))),
+{
+    let a = abstraction(&s);
+    let b = abstraction(&e);
+    let lm = live_mask(e.count as u64);
+    let f = mask_set(!inits & lm);
+    assert forall|i: u64| i < 64 implies #[trigger] bit(inited, i) == (!bit(inits, i)
+        && i < e.count && bit(e.protected, i) && !bit(e.initialized, i) && bit(s.initialized, i))
+        by {
+        lemma_init_changed_bit(inits, lm, e.protected, e.initialized, s.initialized, i);
+        lemma_bit_live(e.count as u64, i);
+    }
+    lemma_zero_iff(inited);
+    if inited == 0 {
+        assert forall|t: nat| t < b.count && #[trigger] f.contains(t) && b.nodes[t].protected
+            && !b.nodes[t].initialized implies !a.nodes[t].initialized by {
+            let i = t as u64;
+            lemma_bit_not(inits, i);
+            lemma_bit_and(!inits, lm, i);
+            lemma_bit_live(e.count as u64, i);
+            assert(!bit(inited, i));
+            assert(a.nodes[t] == node_of(&s, i));
+            assert(b.nodes[t] == node_of(&e, i));
+        }
+    } else {
+        assert(!(forall|i: u64| i < 64 ==> !bit(inited, i)));
+        assert(exists|i: u64| i < 64 && #[trigger] bit(inited, i));
+        let i = choose|i: u64| i < 64 && #[trigger] bit(inited, i);
+        let t = i as nat;
+        lemma_bit_not(inits, i);
+        lemma_bit_and(!inits, lm, i);
+        lemma_bit_live(e.count as u64, i);
+        assert(bit(inited, i));
+        assert(f.contains(t));
+        assert(a.nodes[t] == node_of(&s, i));
+        assert(b.nodes[t] == node_of(&e, i));
+        assert(b.nodes[t].protected && !b.nodes[t].initialized);
+        assert(a.nodes[t].initialized);
+    }
+}
+
+/// The theorem for the loop head with writers, Reserved tags and initialization: given, besides
+/// the premises of `lemma_loop_head_sound_reserved`, that the protected tags outside `inits`
+/// that are not initialized at entry are not initialized in `s` (which `monitor_loop_init`
+/// checks where each iteration ends), some choice of the nondeterministic values whose valid
+/// bits contain `writers`, whose active bits are in `actives` and whose initialized bits are in
+/// `inits | !protected`, as those `aliasing_loop_head` passes are, makes `monitor_loop_head`
+/// produce, up to the abstraction, `s` without the tags created by earlier iterations, and
+/// accept it.
+pub proof fn lemma_loop_head_sound_inits(e: MonitorState, s: MonitorState, common: u64,
+    writers: u64, actives: u64, inits: u64)
+    requires
+        monitor_wf(&e), monitor_wf(&s), e.count <= s.count,
+        s.tracked_object_id == e.tracked_object_id, s.tracked_offset == e.tracked_offset,
+        e.exposed_values ==> s.exposed_values,
+        loop_rel(abstraction(&e), abstraction(&s), mask_set(common & live_mask(e.count as u64))),
+        loop_valid_ok(abstraction(&s), abstraction(&e),
+            mask_set(writers & live_mask(e.count as u64))),
+        loop_reserved_ok(abstraction(&s), abstraction(&e),
+            mask_set(!actives & live_mask(e.count as u64))),
+        loop_init_ok(abstraction(&s), abstraction(&e),
+            mask_set(!inits & live_mask(e.count as u64))),
+    ensures exists|v: LoopHavoc| {
+        let h = #[trigger] loop_head_spec(e, common, v);
+        &&& (v.valid | writers) == v.valid
+        &&& (v.active & actives) == v.active
+        &&& (v.initialized & (inits | !e.protected)) == v.initialized
+        &&& loop_head_ok(&h, &e)
+        &&& monitor_wf(&h)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    },
+{
+    lemma_loop_head_sound_reserved(e, s, common, writers, actives);
+    let v = choose|v: LoopHavoc| {
+        let h = #[trigger] loop_head_spec(e, common, v);
+        &&& (v.valid | writers) == v.valid
+        &&& (v.active & actives) == v.active
+        &&& loop_head_ok(&h, &e)
+        &&& monitor_wf(&h)
+        &&& same_state(abstraction(&h), abstraction(&project(s, e.count)))
+        &&& forall|t: nat| t < e.count ==> node_eq(#[trigger] abstraction(&h).nodes[t],
+            abstraction(&s).nodes[t])
+    };
+    let h = loop_head_spec(e, common, v);
+    let (ae, as_, ah) = (abstraction(&e), abstraction(&s), abstraction(&h));
+    let lm = live_mask(e.count as u64);
+    let m = inits | !e.protected;
+    let fs = mask_set(!inits & lm);
+    // No live protected tag outside `inits` that is not initialized at entry is initialized in
+    // `h`, which has the initialization of `s`.
+    let (vi0, ep0, ei0) = (v.initialized, e.protected, e.initialized);
+    assert forall|i: u64| i < 64 implies !#[trigger] bit(v.initialized & !m & !e.initialized & lm,
+        i) by {
+        let x = vi0 & !m & !ei0 & lm;
+        assert(m == inits | !ep0);
+        assert((x >> i) & 1u64 == 1u64 ==> ((vi0 >> i) & 1u64 == 1u64 && !((inits >> i) & 1u64
+            == 1u64) && ((ep0 >> i) & 1u64 == 1u64) && !((ei0 >> i) & 1u64 == 1u64) && ((lm >> i)
+            & 1u64 == 1u64))) by (bit_vector)
+            requires
+                i < 64,
+                m == inits | !ep0,
+                x == vi0 & !m & !ei0 & lm,
+        ;
+        if bit(x, i) {
+            lemma_bit_live(e.count as u64, i);
+            let t = i as nat;
+            lemma_bit_not(inits, i);
+            lemma_bit_and(!inits, lm, i);
+            assert(fs.contains(t));
+            assert(ae.nodes[t] == node_of(&e, i));
+            assert(ae.nodes[t].protected && !ae.nodes[t].initialized);
+            assert(!as_.nodes[t].initialized);
+            assert(node_eq(ah.nodes[t], as_.nodes[t]));
+            assert(ah.nodes[t] == node_of(&h, i));
+            assert(!bit(h.initialized, i));
+            assert(h.initialized == (e.initialized | v.initialized) & lm);
+            assert(bit(h.initialized, i)) by {
+                let hi = h.initialized;
+                assert(hi == (ei0 | vi0) & lm);
+                assert(((vi0 >> i) & 1u64 == 1u64 && ((lm >> i) & 1u64 == 1u64)) ==> ((hi >> i)
+                    & 1u64 == 1u64)) by (bit_vector)
+                    requires
+                        i < 64,
+                        hi == (ei0 | vi0) & lm,
+                ;
+            }
+        }
+    }
+    lemma_all_bits_clear(v.initialized & !m & !e.initialized & lm);
+    let v1 = LoopHavoc { initialized: v.initialized & m, ..v };
+    let h1 = loop_head_spec(e, common, v1);
+    let (ei, vi) = (e.initialized, v.initialized);
+    assert((vi & !m & !ei & lm) == 0u64 ==> (ei | (vi & m)) & lm == (ei | vi) & lm)
+        by (bit_vector);
+    assert(h1.initialized == h.initialized);
+    assert(h1 == h);
+    assert(((vi & m) & m) == (vi & m)) by (bit_vector);
+    assert((v1.initialized & (inits | !e.protected)) == v1.initialized);
+}
+
 } // verus!
