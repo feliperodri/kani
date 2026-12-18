@@ -6037,17 +6037,28 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     continue;
                 }
             }
-            let retagged: Vec<(Vec<PathElem>, RetagKind)> = self
-                .flat_paths(caller_ty)
+            let place = match arg {
+                Operand::Copy(place) | Operand::Move(place) => Some(place),
+                Operand::Constant(_) | Operand::RuntimeChecks(_) => None,
+            };
+            // Miri retags the pointers that the tracked paths leave out (past `MAX_PATH_DEPTH` or
+            // `MAX_PATHS_PER_LOCAL`) too: each fails as unsupported where Miri retags it, as at a
+            // function's entry (`entry_retags`, `untracked_retags`). Without its protector, a
+            // write through another pointer while the callee runs would go unchecked.
+            let (paths, untracked) = match place {
+                Some(place) => self.copy_retag_paths(place, caller_ty),
+                None => (self.flat_paths(caller_ty), vec![]),
+            };
+            untracked_copy_retags(untracked, MSG_UNTRACKED_RETAG, before);
+            let retagged: Vec<(Vec<PathElem>, RetagKind)> = paths
                 .into_iter()
                 .filter_map(|path| self.retag_kind(caller_ty, &path).map(|kind| (path, kind)))
                 .collect();
-            if retagged.is_empty() {
-                continue;
-            }
-            let (Operand::Copy(place) | Operand::Move(place)) = arg else {
+            let Some(place) = place else {
                 // A constant holds no pointer whose tag the checks track.
-                before.push(Action::Unsupported { msg: MSG_CALLER_TYPE_RETAG.to_string() });
+                if !retagged.is_empty() || !self.flat_paths_complete(caller_ty) {
+                    before.push(Action::Unsupported { msg: MSG_CALLER_TYPE_RETAG.to_string() });
+                }
                 continue;
             };
             for (path, kind) in retagged {
