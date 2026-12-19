@@ -23,11 +23,26 @@ macro_rules! kani_aliasing_footprint_monitor {
         /// reports. It is
         /// Verus' `loop_le` on the permission fields (the permission is the same or lower, a
         /// conflicted Reserved only becomes Disabled, a newly Frozen node is initialized, an
-        /// initialized node stays initialized, the protector is the same), plus two conditions
-        /// for protected nodes: a node that is not Frozen does not become Frozen, and an
-        /// initialized node that is not Disabled does not become Disabled (both changes are
+        /// initialized protected node stays initialized, the protector is the same), plus two
+        /// conditions for protected nodes: a node that is not Frozen does not become Frozen, and
+        /// an initialized node that is not Disabled does not become Disabled (both changes are
         /// undefined behavior under a protector). Checked exhaustively on the node states of a
         /// Tree Borrows model.
+        ///
+        /// The initialized bit of an unprotected node is not compared: the monitor's transitions
+        /// read it only under a protector (a foreign access to a protected initialized node, the
+        /// deallocation under a strong protector, the implicit access of a protector's end; the
+        /// head of a loop with a contract also requires an Active node to be initialized, which
+        /// every state the monitor reaches meets), and an unprotected
+        /// slot never becomes protected with its bit: only the new borrow that fills a free slot
+        /// sets a protector, and it sets the slot's initialized bit anew from the borrow's range
+        /// (`watched_new_borrow`; the most general caller at a proof's start, `watched_fp_havoc`,
+        /// sets every bit anew); a filled slot stays filled, and a protector's end only clears the
+        /// protector. The two states of such a node lead to the same results from here on, so
+        /// neither reports a violation the other does not. The head of a loop with a contract lets
+        /// an unprotected slot become initialized whatever the loop accesses
+        /// (`watched_loop_head`), which would otherwise fail the proof of a footprint around any
+        /// such loop.
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_dom"))]
         pub fn watched_dom_slots(new: &WatchedState, old: &WatchedState, m: u8) -> bool {
             let a_d = !new.valid;
@@ -53,9 +68,10 @@ macro_rules! kani_aliasing_footprint_monitor {
                 | (b_r1 & (a_r1 | a_a | a_f | a_d));
             // A conflicted Reserved only stays so or becomes Disabled.
             let conflicted = !b_r1 | a_r1 | a_d;
-            // A newly Frozen node is initialized, an initialized node stays initialized.
+            // A newly Frozen node is initialized, an initialized protected node stays initialized
+            // (an unprotected node's initialized bit has no effect, see above).
             let frozen_init = !(a_f & !b_f) | new.initialized;
-            let init = !old.initialized | new.initialized;
+            let init = !(old.protected & old.initialized) | new.initialized;
             // The same protector.
             let protector = !(new.protected ^ old.protected) & !(new.strong ^ old.strong);
             // Under a protector: Frozen only from Frozen, and an initialized node that is not
