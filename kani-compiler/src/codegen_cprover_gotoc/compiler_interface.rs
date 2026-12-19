@@ -54,7 +54,7 @@ use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
 use std::cmp::min;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs::File;
 use std::io::BufWriter;
@@ -121,37 +121,24 @@ impl GotocCodegenBackend {
         if quantified.iter().any(|instance| is_alias_predicate(*instance)) {
             reject_alias_predicates_in_quantifiers(tcx, &items, &call_graph);
         }
-        // The functions that loop invariants reach: the functions that register loop contracts,
-        // whose bodies call the invariants' closures, and the functions those reach. With the
-        // aliasing checks, invariants call copies of them (see `declare_invariant_copies`). An
-        // invariant that calls a predicate of `kani::alias` keeps the program's functions: the
-        // checks instrument its evaluation, which reads the state of the checks.
-        let mut invariant_reached: Vec<Instance> = items
+        // The functions that register loop contracts, whose bodies call the invariants' closures:
+        // with the aliasing checks, invariants call copies of them and of what their copies reach
+        // (see `declare_invariant_copies`). An invariant that may reach a predicate of
+        // `kani::alias`, even through a function pointer or a vtable, keeps the program's
+        // functions: the checks instrument its evaluation, which reads the state of the checks.
+        let mut registers: Vec<Instance> = items
             .iter()
             .filter_map(|item| match item {
                 MonoItem::Fn(instance) if is_loop_contract_register(instance) => Some(*instance),
                 _ => None,
             })
-            .flat_map(|register| {
-                let reached: Vec<Instance> = call_graph
-                    .reachable_from(|item| *item == MonoItem::Fn(register))
-                    .into_iter()
-                    .filter_map(|item| match item {
-                        MonoItem::Fn(instance) => Some(instance),
-                        _ => None,
-                    })
-                    .collect();
-                let keeps_checks = reached.iter().any(|instance| is_alias_predicate(*instance));
-                let copies: Vec<Instance> = if keeps_checks {
-                    vec![]
-                } else {
-                    std::iter::once(register).chain(reached).collect()
-                };
-                copies
+            .filter(|register| {
+                !call_graph.reachable_from(|item| *item == MonoItem::Fn(*register)).into_iter().any(
+                    |item| matches!(item, MonoItem::Fn(instance) if is_alias_predicate(instance)),
+                )
             })
             .collect();
-        invariant_reached.sort_by_key(|instance| instance.mangled_name());
-        invariant_reached.dedup();
+        registers.sort_by_key(|instance| instance.mangled_name());
 
         // The instance of the function under contract verification whose check the harness
         // runs (see `check_contract_instance`).
@@ -190,7 +177,7 @@ impl GotocCodegenBackend {
         }
 
         quantified.retain(|instance| items.contains(&MonoItem::Fn(*instance)));
-        invariant_reached.retain(|instance| items.contains(&MonoItem::Fn(*instance)));
+        registers.retain(|instance| items.contains(&MonoItem::Fn(*instance)));
 
         // Follow rustc naming convention (cx is abbrev for context).
         // https://rustc-dev-guide.rust-lang.org/conventions.html#naming-conventions
@@ -224,7 +211,14 @@ impl GotocCodegenBackend {
                 }
                 // The copies that loop invariants call, which the register functions' hook names
                 // while it codegens the program's functions.
-                gcx.declare_invariant_copies(&invariant_reached);
+                let functions: HashSet<Instance> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MonoItem::Fn(instance) => Some(*instance),
+                        _ => None,
+                    })
+                    .collect();
+                let invariant_copies = gcx.declare_invariant_copies(&registers, &functions);
 
                 // then we move on to codegen
                 for item in &items {
@@ -265,7 +259,7 @@ impl GotocCodegenBackend {
                     );
                 }
 
-                for instance in invariant_reached.iter().copied() {
+                for instance in invariant_copies.iter().copied() {
                     gcx.call_with_panic_debug_info(
                         |ctx| ctx.codegen_invariant_copy(instance),
                         move || format!("codegen_invariant_copy: {}", instance.name()),

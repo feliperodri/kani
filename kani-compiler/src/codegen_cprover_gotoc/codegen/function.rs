@@ -252,10 +252,11 @@ impl GotocCtx<'_, '_> {
         Some(name)
     }
 
-    /// Declare, under other names, the goto functions that loop invariants call for `instances`:
-    /// the functions that register loop contracts, which call the invariants' closures, and the
-    /// functions they reach (see `codegen_items`). A loop invariant is a specification, which the
-    /// program does not run, so its code has no Tree Borrows events: like the copies that
+    /// Declare, under other names, the goto functions that loop invariants call, and return the
+    /// instances that have one: each of `registers`, functions that register loop contracts and
+    /// call the invariants' closures, and the functions among `functions` that its copy reaches
+    /// (`invariant_reach`). A loop invariant is a specification, which the program does not run,
+    /// so its code has no Tree Borrows events: like the copies that
     /// quantifier predicates use (`codegen_quantifier_copy`), these bodies leave out the
     /// instrumentation of the program's executions (the aliasing checks, see
     /// `BodyTransformation::quantifier_body`), while the program's own calls keep the instrumented
@@ -269,38 +270,111 @@ impl GotocCtx<'_, '_> {
     /// function that a hook replaces (other than the register functions themselves), and a body
     /// with a loop contract or a decreases clause; so do calls through function pointers and
     /// vtables.
-    pub fn declare_invariant_copies(&mut self, instances: &[Instance]) {
+    pub fn declare_invariant_copies(
+        &mut self,
+        registers: &[Instance],
+        functions: &HashSet<Instance>,
+    ) -> Vec<Instance> {
+        let mut copies = vec![];
         if !self.queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
-            return;
+            return copies;
         }
-        for instance in instances.iter().copied() {
-            if instance.is_foreign_item()
-                || !instance.has_body()
-                || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
-                || self.is_unsupported_variadic(instance)
-                || (!is_loop_contract_register(&instance)
-                    && self.hooks.hook_applies(self.tcx, instance).is_some())
-            {
-                continue;
+        for register in registers.iter().copied() {
+            for instance in self.invariant_reach(register, functions) {
+                if self.declare_invariant_copy(instance) {
+                    copies.push(instance);
+                }
             }
-            let Some(body) = self.transformer.quantifier_body(self.tcx, instance) else {
-                continue;
-            };
-            if body.var_debug_info.iter().any(|info| info.name == "kani_loop_decreases") {
-                continue;
-            }
-            let original: InternedString = self.goto_function_name(instance).into();
-            let name = format!("{original}::loop_invariant");
-            let readable = format!("{} (in a loop invariant)", readable_name(instance));
-            // Under the copy's name, which also names its parameters in the function's type.
-            self.set_current_fn(instance, &body);
-            self.current_fn_mut().rename_as_invariant_copy(name.clone(), readable.clone());
-            let loc = self.codegen_span_stable(instance.def.span());
-            let typ = self.fn_typ(instance, &body);
-            self.reset_current_fn();
-            self.symbol_table.insert(Symbol::function(&name, typ, None, readable, loc));
-            self.invariant_copies.insert(original, (&name).into());
         }
+        copies
+    }
+
+    /// The body of the copy of `instance` that loop invariants call, if it can have one (see
+    /// `declare_invariant_copies`).
+    fn invariant_copy_body(&mut self, instance: Instance) -> Option<Body> {
+        if instance.is_foreign_item()
+            || !instance.has_body()
+            || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
+            || self.is_unsupported_variadic(instance)
+            || (!is_loop_contract_register(&instance)
+                && self.hooks.hook_applies(self.tcx, instance).is_some())
+        {
+            return None;
+        }
+        let body = self.transformer.quantifier_body(self.tcx, instance)?;
+        (!body.var_debug_info.iter().any(|info| info.name == "kani_loop_decreases")).then_some(body)
+    }
+
+    /// The register function `register` and the functions among `functions` that its copy for
+    /// loop invariants reaches: what the bodies without the aliasing checks call directly or
+    /// drop, from each function that has such a copy, as codegen calls them (no empty drop glue).
+    /// Calls through function pointers and vtables, a `dyn` value's drop among them, reach the
+    /// program's functions, so what they call is not followed; nor is what a function without a
+    /// copy calls.
+    fn invariant_reach(
+        &mut self,
+        register: Instance,
+        functions: &HashSet<Instance>,
+    ) -> Vec<Instance> {
+        let mut reached = vec![register];
+        let mut queue = vec![register];
+        while let Some(instance) = queue.pop() {
+            let Some(body) = self.invariant_copy_body(instance) else { continue };
+            for block in &body.blocks {
+                let callee = match &block.terminator.kind {
+                    TerminatorKind::Call { func, .. } => {
+                        match func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                        {
+                            // As `codegen_funcall`: a call of empty glue runs nothing.
+                            Some(RigidTy::FnDef(def, args)) => Instance::resolve(def, &args)
+                                .ok()
+                                .filter(|callee| !callee.is_empty_shim()),
+                            _ => None,
+                        }
+                    }
+                    // As `codegen_drop`: empty glue runs nothing, and the glue of a `dyn` value
+                    // runs through its vtable, which holds the program's functions.
+                    TerminatorKind::Drop { place, .. } => {
+                        place.ty(body.locals()).ok().and_then(|ty| {
+                            let glue = Instance::resolve_drop_in_place(ty);
+                            let dynamic =
+                                matches!(ty.kind(), TyKind::RigidTy(RigidTy::Dynamic(..)));
+                            (!glue.is_empty_shim() && !dynamic).then_some(glue)
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(callee) = callee
+                    && functions.contains(&callee)
+                    && !reached.contains(&callee)
+                {
+                    reached.push(callee);
+                    queue.push(callee);
+                }
+            }
+        }
+        reached
+    }
+
+    /// Declare the copy of `instance` that loop invariants call, unless it has one or cannot have
+    /// one; whether it declared it.
+    fn declare_invariant_copy(&mut self, instance: Instance) -> bool {
+        let original: InternedString = self.goto_function_name(instance).into();
+        if self.invariant_copies.contains_key(&original) {
+            return false;
+        }
+        let Some(body) = self.invariant_copy_body(instance) else { return false };
+        let name = format!("{original}::loop_invariant");
+        let readable = format!("{} (in a loop invariant)", readable_name(instance));
+        // Under the copy's name, which also names its parameters in the function's type.
+        self.set_current_fn(instance, &body);
+        self.current_fn_mut().rename_as_invariant_copy(name.clone(), readable.clone());
+        let loc = self.codegen_span_stable(instance.def.span());
+        let typ = self.fn_typ(instance, &body);
+        self.reset_current_fn();
+        self.symbol_table.insert(Symbol::function(&name, typ, None, readable, loc));
+        self.invariant_copies.insert(original, (&name).into());
+        true
     }
 
     /// Codegen the body of the copy that loop invariants call for `instance`, if
