@@ -4,5 +4,7 @@ Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no
 Verification failed for - plain_fnptr
 Verification failed for - fnptr
 Verification failed for - direct
+Vacuous harness: the precondition of the function under verification is never satisfied
 Verification failed for - check_f
-Complete - 1 successfully verified harnesses, 4 failures, 5 total.
+Verification failed for - check_g
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

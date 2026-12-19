@@ -8,7 +8,7 @@
 //! pointer derived from a shared reference (undefined behavior in Miri). The control `plain_fnptr`
 //! is a value contract with the same precondition: its replaced call is unsupported. The proof
 //! `check_f` fails closed: the precondition cuts every execution of the check, which then checks
-//! no footprint.
+//! no footprint. The proof `check_g` of the value contract fails as vacuous for the same reason.
 
 #[kani::requires({ kani::assume(false); true })]
 #[kani::footprint(rd(p))]

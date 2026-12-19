@@ -1,4 +1,4 @@
-VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+VERIFICATION:- FAILED (vacuous harness: the contract check was never reached)
 Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: no execution of the harness runs the proof's check of the function
 Verification failed for - proofs::check_clause_then_panic
 Verification failed for - proofs::check_clause_then_callee_panic
