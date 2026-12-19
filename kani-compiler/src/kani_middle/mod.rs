@@ -223,6 +223,18 @@ pub fn body_without_tail_calls(tcx: TyCtxt, instance: Instance) -> Option<Body> 
     instance.body()
 }
 
+/// [body_without_tail_calls] for a function definition, as loaded by `FnDef::body()`.
+pub fn fn_def_body_without_tail_calls(tcx: TyCtxt, def: FnDef) -> Option<Body> {
+    if !def.has_body() {
+        return None;
+    }
+    let def_id = rustc_internal::internal(tcx, def.def_id());
+    if !tail_call_spans(tcx, rustc_middle::ty::InstanceKind::Item(def_id)).is_empty() {
+        return None;
+    }
+    def.body()
+}
+
 /// Whether `instance` has a body containing an explicit tail call (`become`), which
 /// `instance.body()` cannot convert. See [checked_body].
 pub fn has_explicit_tail_call(tcx: TyCtxt, instance: Instance) -> bool {

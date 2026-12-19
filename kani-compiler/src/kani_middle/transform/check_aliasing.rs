@@ -67,6 +67,9 @@ use crate::kani_middle::transform::body::{
 use crate::kani_middle::transform::check_uninit::{is_harness, raw_ptr_arg};
 use crate::kani_middle::transform::rustc_intrinsics::{fmt_derive_helper_model, is_panic_function};
 use crate::kani_middle::transform::{TransformPass, TransformationType};
+use crate::kani_middle::{
+    body_without_tail_calls, fn_def_body_without_tail_calls, has_explicit_tail_call,
+};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
 use rustc_public::abi::{FieldsShape, Scalar, TagEncoding, VariantsShape};
@@ -575,7 +578,7 @@ pub fn check_footprint_stub_starts(
         {
             continue;
         }
-        let Some(body) = instance.body() else { continue };
+        let Some(body) = body_without_tail_calls(tcx, *instance) else { continue };
         if let Err((span, reason)) = stub_start_first(&body) {
             tcx.dcx().span_err(
                 rustc_internal::internal(tcx, span),
@@ -1296,7 +1299,7 @@ impl AliasingPass {
                 owner_recursive: fp_owner_instance(tcx, owner, instance)
                     .is_none_or(|owner| self.reenters(tcx, owner)),
                 owner_loops: fp_owner_instance(tcx, owner, instance)
-                    .is_none_or(may_run_loop_contract),
+                    .is_none_or(|owner| may_run_loop_contract(tcx, owner)),
             });
         }
         fp
@@ -3005,7 +3008,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     && self.pass.watched
                     && self.pass.loop_contracts
                     && let Some((closure, registers)) = self.invariant_captures(body, args)
-                    && invariant_uses_alias(body, closure)
+                    && invariant_uses_alias(self.tcx, body, closure)
                 {
                     before.extend(registers.clone());
                     let state = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut);
@@ -4988,7 +4991,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     && self.retag_kind(ty, &[]).is_some()
                     && params
                         .get_or_insert_with(|| {
-                            instance.body().map_or(vec![], |callee| {
+                            body_without_tail_calls(self.tcx, instance).map_or(vec![], |callee| {
                                 callee.arg_locals().iter().map(|decl| decl.ty).collect()
                             })
                         })
@@ -6069,7 +6072,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // not write (the head forgets the tags stored in the others), whose accesses the
                 // check where the iteration ends covers.
                 let mut reach =
-                    callee_reach(Instance::resolve_drop_in_place(ty), !self.pass.watched);
+                    callee_reach(self.tcx, Instance::resolve_drop_in_place(ty), !self.pass.watched);
                 reach.loads &= reach.all;
                 reach
             }
@@ -6084,7 +6087,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let Ok(instance) = Instance::resolve(def, &args) else {
                     return Reach::everything();
                 };
-                callee_reach(instance, !self.pass.watched)
+                callee_reach(self.tcx, instance, !self.pass.watched)
             }
             _ => Reach::default(),
         }
@@ -11323,8 +11326,9 @@ impl Origins {
 /// one: see `ReachScan`. With `frames`, a write to a function's own frame through a pointer
 /// counts as one through an unknown pointer: the tag-table monitor needs that (its check where
 /// an iteration ends sees the tags of the callees' locals, one object across calls, change).
-fn callee_reach(start: Instance, frames: bool) -> Reach {
-    ReachScan { memo: HashMap::new(), active: HashSet::new(), bodies: 0, frames }.summary(start)
+fn callee_reach(tcx: TyCtxt, start: Instance, frames: bool) -> Reach {
+    ReachScan { tcx, memo: HashMap::new(), active: HashSet::new(), bodies: 0, frames }
+        .summary(start)
 }
 
 /// The scan behind `callee_reach`: a summary per function, with what it may write through each
@@ -11339,7 +11343,8 @@ fn callee_reach(start: Instance, frames: bool) -> Reach {
 /// summary's writes through arguments onto the origins of the operands passed (a spread tuple's
 /// elements onto the tuple); an intrinsic that writes, a deallocation and a drop's glue write
 /// through what they are passed.
-struct ReachScan {
+struct ReachScan<'tcx> {
+    tcx: TyCtxt<'tcx>,
     memo: HashMap<Instance, Reach>,
     /// The functions being scanned: a recursive call answers `everything`.
     active: HashSet<Instance>,
@@ -11348,7 +11353,7 @@ struct ReachScan {
     frames: bool,
 }
 
-impl ReachScan {
+impl ReachScan<'_> {
     fn summary(&mut self, instance: Instance) -> Reach {
         if let Some(known) = self.memo.get(&instance) {
             return known.clone();
@@ -11400,7 +11405,11 @@ impl ReachScan {
         if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) {
             return Reach::everything();
         }
-        let Some(body) = instance.body() else { return Reach::everything() };
+        // A body that rustc_public cannot convert (an explicit tail call) is one the scan cannot
+        // read; codegen reports the tail call.
+        let Some(body) = body_without_tail_calls(self.tcx, instance) else {
+            return Reach::everything();
+        };
         let origins = body_origins(&body);
         let mut visit = Scan {
             reach: Reach {
@@ -12318,7 +12327,7 @@ fn checks_contract_permitting_panics(tcx: TyCtxt, queries: &QueryDb, harness: In
         // No contract, so no check closure: the target runs as written.
         return false;
     };
-    let Some(body) = target.body() else { return true };
+    let Some(body) = fn_def_body_without_tail_calls(tcx, target) else { return true };
     // The check closure is the one the contract macros bind to its name: the binding comes from
     // their expansion (a binding of the same name that user code wrote is not it).
     let check = body.var_debug_info.iter().find_map(|info| {
@@ -12402,7 +12411,7 @@ impl<'a, 'tcx> PanicOnlyCheck<'a, 'tcx> {
             return false;
         }
         self.budget -= 1;
-        let body = instance.body();
+        let body = body_without_tail_calls(self.tcx, instance);
         if body.is_none() {
             trace!(function = ?instance.name(), "panic shortcut check: no body");
         }
@@ -12603,7 +12612,8 @@ impl<'a, 'tcx> ReadOnlyCheck<'a, 'tcx> {
             return false;
         }
         self.budget -= 1;
-        let accepted = instance.body().is_some_and(|body| self.body_reads_only(&body, depth));
+        let accepted = body_without_tail_calls(self.tcx, instance)
+            .is_some_and(|body| self.body_reads_only(&body, depth));
         self.active.remove(&instance);
         debug!(function = ?instance.name(), accepted, "read-only check");
         self.cache.insert(instance, accepted);
@@ -13390,14 +13400,14 @@ fn loop_modifies_temps(body: &MutableBody, bindings: &HashSet<Local>) -> HashSet
 /// Whether the loop invariant `closure`, a local of `body`, calls a predicate of `kani::alias`
 /// itself: only then do the checks evaluate it, with the predicates as clauses. Otherwise a
 /// predicate that a function it calls evaluates fails as unsupported.
-fn invariant_uses_alias(body: &MutableBody, closure: Local) -> bool {
+fn invariant_uses_alias(tcx: TyCtxt, body: &MutableBody, closure: Local) -> bool {
     let TyKind::RigidTy(RigidTy::Closure(def, args)) = body.locals()[closure].ty.kind() else {
         return false;
     };
     let Ok(instance) = Instance::resolve_closure(def, &args, ClosureKind::Fn) else {
         return false;
     };
-    let Some(closure_body) = instance.body() else { return false };
+    let Some(closure_body) = body_without_tail_calls(tcx, instance) else { return false };
     closure_body.blocks.iter().any(|block| {
         let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return false };
         let Ok(ty) = func.ty(closure_body.locals()) else { return false };
@@ -13803,6 +13813,10 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
             if visited.len() > LIMIT {
                 return true;
             }
+            // A body that rustc_public cannot convert (an explicit tail call): codegen reports it.
+            if has_explicit_tail_call(tcx, callee) {
+                return true;
+            }
             if let Some(callee_body) = callee.body() {
                 work.push((callee_body, callee_mask, false));
             }
@@ -13997,7 +14011,7 @@ fn fp_owner_instance(
 /// function pointer or `dyn`) are not followed: in the proof of a footprint they fail as undecided
 /// (the harness chose the callee), so the proof a later version needs to lift the gate fails.
 /// Functions without a body (foreign ones, Kani's hooks and intrinsics) register no loop contract.
-fn may_run_loop_contract(start: Instance) -> bool {
+fn may_run_loop_contract(tcx: TyCtxt, start: Instance) -> bool {
     let mut seen: HashSet<Instance> = HashSet::new();
     let mut work = vec![start];
     while let Some(instance) = work.pop() {
@@ -14014,6 +14028,10 @@ fn may_run_loop_contract(start: Instance) -> bool {
             || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
         {
             continue;
+        }
+        // A body that rustc_public cannot convert (an explicit tail call) may: codegen reports it.
+        if has_explicit_tail_call(tcx, instance) {
+            return true;
         }
         let Some(body) = instance.body() else { continue };
         for block in &body.blocks {
