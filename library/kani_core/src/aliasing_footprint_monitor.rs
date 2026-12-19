@@ -33,14 +33,19 @@ macro_rules! kani_aliasing_footprint_monitor {
         /// read it only under a protector (a foreign access to a protected initialized node, the
         /// deallocation under a strong protector, the implicit access of a protector's end; the
         /// head of a loop with a contract also requires an Active node to be initialized, which
-        /// every state the monitor reaches meets), and an unprotected
-        /// slot never becomes protected with its bit: only the new borrow that fills a free slot
-        /// sets a protector, and it sets the slot's initialized bit anew from the borrow's range
-        /// (`watched_new_borrow`; the most general caller at a proof's start, `watched_fp_havoc`,
-        /// sets every bit anew); a filled slot stays filled, and a protector's end only clears the
-        /// protector. The two states of such a node lead to the same results from here on, so
-        /// neither reports a violation the other does not. The head of a loop with a contract lets
-        /// an unprotected slot become initialized whatever the loop accesses
+        /// every state the monitor reaches meets), and in the bookkeeping of a skipped protector
+        /// end (`watched_end_protector`), where a slot without the bit may become
+        /// `maybe_disabled`, a bit that only makes a wildcard access through an exposed slot
+        /// undecided (`watched_wildcard`). So a node without the bit, the footprint's here, can
+        /// only make more wildcard accesses fail as undecided than the body's node (and after a
+        /// footprint stub or inside a proof, every wildcard access fails as undecided anyway). An
+        /// unprotected slot never becomes protected with its bit: only the new borrow that fills a
+        /// free slot sets a protector, and it sets the slot's initialized bit anew from the
+        /// borrow's range (`watched_new_borrow`; the most general caller at a proof's start,
+        /// `watched_fp_havoc`, sets every bit anew); a filled slot stays filled, and a protector's
+        /// end only clears the protector. Every violation that the body's node leads to, the
+        /// footprint's node leads to as well (or to an undecided result). The head of a loop with
+        /// a contract lets an unprotected slot become initialized whatever the loop accesses
         /// (`watched_loop_head`), which would otherwise fail the proof of a footprint around any
         /// such loop.
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_dom"))]
