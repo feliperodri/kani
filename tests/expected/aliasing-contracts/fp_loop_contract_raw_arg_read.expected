@@ -1,0 +1,2 @@
+Failed Checks: Footprint check failed: in some state of the caller, the body leaves a reference or pointer with less permission than the footprint's accesses do (aliasing checks)
+Verification failed for - check_rd
