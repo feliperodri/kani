@@ -2315,6 +2315,10 @@ struct Instrumenter<'a, 'tcx> {
     /// The instrumented function, if a function pointer can point to it: its address then names
     /// it for calls through function pointers (`own_addr`).
     own_fn_ptr_target: Option<Instance>,
+    /// If the body is the modifies wrapper of a function's contract, the places that hold a shared
+    /// reference to a whole argument of the function (`arg_capture_places`): the roots of its loops
+    /// read through them as through the argument's own local.
+    arg_captures: ArgCaptures,
     /// How the callers of the instrumented function list its argument tags.
     arg_layout: ArgLayout,
     /// Ghost local holding the number of tags in use when the function started, if the
@@ -2441,6 +2445,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             own_id: instance_id(instance),
             own_method: implemented_method_id(tcx, instance).unwrap_or(0),
             own_fn_ptr_target: fn_ptr_target(tcx, body, instance),
+            arg_captures: arg_capture_places(body, whole_argument_captures(tcx, instance)),
             arg_layout: arg_layout(tcx, instance),
             frame_count: None,
             protector_tags: vec![],
@@ -3120,6 +3125,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 &raw_places,
                 &mutated,
                 &RootParts { locals: &self.locals, indices: &constant_indices },
+                &self.arg_captures,
             );
             // What the head forgets of the tags stored in memory. CBMC havocs what the loop may
             // write where it registers the contract, and the shadow memory that holds the stored
@@ -10717,6 +10723,17 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// closure that the body of a loop becomes when its invariant uses `prev` or `on_entry`, which
 /// each iteration calls) then names the local's object, not the root tag of every allocation.
 ///
+/// In the modifies wrapper of a function's contract, which runs the function's body in its proof,
+/// the body reaches an argument through the shared reference to it that the wrapper's environment
+/// holds (`arg_captures`, see `whole_argument_captures`): the argument's local belongs to the
+/// enclosing frame, which does not run while the wrapper does. A tag loaded from it through that
+/// reference is a root as one loaded from the argument's own local is in the function itself: the
+/// reference lets no code write the local, a write through any other pointer to it is a write
+/// root that names the local's object, whose stored tags the head then forgets (or a write through
+/// an unknown tag, after which it forgets every stored tag), and the check where each iteration
+/// ends covers the rest. A mutable capture (an argument the body assigns) is no such field, and a
+/// tag loaded through it keeps the unknown roots.
+///
 /// The tag of a pointer that the loop carries (`carried`, with footprints) is also a root
 /// with the value the head gives it: a use in an iteration may see that value, or one the
 /// iteration defined (the other pointers the loop assigns have the unknown tag at the head). With
@@ -10759,6 +10776,7 @@ fn loop_roots<'w>(
     raw_places: &HashMap<Local, Place>,
     mutated: &HashSet<Local>,
     parts: &RootParts,
+    arg_captures: &ArgCaptures,
 ) -> (Action, Action) {
     enum Def {
         Tag(TagValue, Option<Place>),
@@ -10906,8 +10924,10 @@ fn loop_roots<'w>(
                 _ => root_tag_use(&mut tags, is_write),
             },
             // The tag stored in a local's own memory, outside enum variants and at no index given
-            // by a local, which the loop does not change directly (see above); and, with
-            // `loads_kept`, one loaded from a place that the loop does not move.
+            // by a local, which the loop does not change directly (see above); the same through
+            // the shared reference to a whole argument that a contract's modifies wrapper captures
+            // (`arg_captures`); and, with `loads_kept`, one loaded from a place that the loop does
+            // not move.
             TagValue::Load(ptr)
                 if (!mutated.contains(&ptr.local)
                     && !ptr.projection.iter().any(|e| {
@@ -10918,6 +10938,7 @@ fn loop_roots<'w>(
                                 | ProjectionElem::Index(_)
                         )
                     }))
+                    || through_arg_capture(&ptr, arg_captures, mutated).is_some()
                     || loads_kept.is_some_and(|written| {
                         !written.contains(&ptr.local)
                             && !ptr.projection.iter().any(|elem| {
@@ -10925,6 +10946,9 @@ fn loop_roots<'w>(
                             })
                     }) =>
             {
+                // Through an argument's capture, the place as the environment names it, which the
+                // head can evaluate (a copy of the capture may hold no value there yet).
+                let ptr = through_arg_capture(&ptr, arg_captures, mutated).unwrap_or(ptr);
                 let tag = TagValue::Load(ptr);
                 match tags.iter_mut().find(|(known, ..)| *known == tag) {
                     Some((_, write, all_exact, _)) => {
@@ -12951,6 +12975,175 @@ fn contract_closure(
 /// function's body in its proof, whose statements are the function's own.
 fn is_modifies_wrapper(tcx: TyCtxt, instance: Instance) -> bool {
     contract_closure_named(tcx, instance, true, true).is_some()
+}
+
+/// If `instance` is the modifies wrapper of a function's contract (`is_modifies_wrapper`), the
+/// fields of its environment that hold a shared reference to a whole argument of the function: in
+/// the proof of a footprint, the contract macros make the wrapper capture each argument itself,
+/// through a reference to the local that holds it. A field counts if rustc's capture analysis
+/// records it as an immutable borrow, with no projection, of a parameter binding of the function
+/// whose contract it is (`typeck_root_def_id`); the field's index is the capture's
+/// (`closure_captures`, in the order of the environment's fields). Recognized by construction,
+/// not by a name: the closure and its binding come from the macros' expansion, and the binding
+/// that a field captures is a parameter of the function itself.
+fn whole_argument_captures(tcx: TyCtxt, instance: Instance) -> HashSet<usize> {
+    use rustc_hir::PatKind;
+    use rustc_middle::hir::place::PlaceBase;
+    use rustc_middle::ty::{BorrowKind, UpvarCapture};
+    if !is_modifies_wrapper(tcx, instance) {
+        return HashSet::new();
+    }
+    let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else {
+        return HashSet::new();
+    };
+    let closure = rustc_internal::internal(tcx, closure.def_id());
+    let (Some(closure), Some(item)) =
+        (closure.as_local(), tcx.typeck_root_def_id(closure).as_local())
+    else {
+        return HashSet::new();
+    };
+    let params: HashSet<rustc_hir::HirId> = tcx
+        .hir_body_owned_by(item)
+        .params
+        .iter()
+        .filter_map(|param| match param.pat.kind {
+            PatKind::Binding(_, binding, _, None) => Some(binding),
+            _ => None,
+        })
+        .collect();
+    tcx.closure_captures(closure)
+        .iter()
+        .enumerate()
+        .filter(|(_, capture)| {
+            matches!(capture.info.capture_kind, UpvarCapture::ByRef(BorrowKind::Immutable))
+                && capture.place.projections.is_empty()
+                && matches!(capture.place.base, PlaceBase::Upvar(_))
+                && params.contains(&capture.get_root_variable())
+        })
+        .map(|(field, _)| field)
+        .collect()
+}
+
+/// The places of a contract's modifies wrapper that hold a shared reference to a whole argument of
+/// the function (`arg_capture_places`).
+#[derive(Clone, Default)]
+struct ArgCaptures {
+    /// The fields of the wrapper's environment, its first argument (by value), that hold one
+    /// (`whole_argument_captures`).
+    fields: HashSet<usize>,
+    /// Each local whose every assignment is a copy of one of those fields, with the field's place.
+    copies: HashMap<Local, Place>,
+}
+
+/// The `ArgCaptures` of the modifies wrapper's `body`, from the fields of its environment that
+/// hold a shared reference to a whole argument of the function (`fields`, see
+/// `whole_argument_captures`): those fields, and each local whose every assignment copies one of
+/// them (`deref_copy`, which MIR uses to dereference a capture, or a plain copy) and whose own
+/// memory is never borrowed.
+fn arg_capture_places(body: &MutableBody, fields: HashSet<usize>) -> ArgCaptures {
+    if fields.is_empty() {
+        return ArgCaptures::default();
+    }
+    let env: Local = 1;
+    let is_capture = |place: &Place| {
+        place.local == env
+            && matches!(
+                place.projection.as_slice(),
+                [ProjectionElem::Field(field, _)] if fields.contains(field)
+            )
+    };
+    // For each local written, the capture field it copies, or `None` once some write or borrow
+    // makes it anything else.
+    let mut copies: HashMap<Local, Option<Place>> = HashMap::new();
+    let other = |local: Local, copies: &mut HashMap<Local, Option<Place>>| {
+        copies.insert(local, None);
+    };
+    for block in body.blocks() {
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::Assign(lhs, rvalue) => {
+                    let copied = match rvalue {
+                        Rvalue::CopyForDeref(place) | Rvalue::Use(Operand::Copy(place), _)
+                            if lhs.projection.is_empty() && is_capture(place) =>
+                        {
+                            Some(place.clone())
+                        }
+                        _ => None,
+                    };
+                    match (copied, copies.get(&lhs.local)) {
+                        (Some(place), None) => {
+                            copies.insert(lhs.local, Some(place));
+                        }
+                        (Some(place), Some(Some(known))) if *known == place => {}
+                        _ => other(lhs.local, &mut copies),
+                    }
+                    // A borrow of a local's own memory (not of what it points to).
+                    if let Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place) = rvalue
+                        && !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref))
+                    {
+                        other(place.local, &mut copies);
+                    }
+                }
+                StatementKind::SetDiscriminant { place, .. } => other(place.local, &mut copies),
+                _ => {}
+            }
+        }
+        match &block.terminator.kind {
+            TerminatorKind::Call { destination, .. } => other(destination.local, &mut copies),
+            TerminatorKind::InlineAsm { operands, .. } => {
+                for operand in operands {
+                    if let Some(place) = &operand.out_place {
+                        other(place.local, &mut copies);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // A write or borrow of the environment's own memory (which a closure's body does not make)
+    // rules out its fields.
+    if copies.contains_key(&env) {
+        return ArgCaptures::default();
+    }
+    let copies = copies.into_iter().filter_map(|(local, copy)| Some((local, copy?))).collect();
+    ArgCaptures { fields, copies }
+}
+
+/// If `ptr`, a place a tag is loaded from, is in an argument of a function that a loop of the
+/// function's modifies wrapper reaches through the wrapper's shared reference to it
+/// (`ArgCaptures`): the place as the environment names it, which the loop's head can evaluate. That
+/// is a capture field of the environment, or a copy of one, dereferenced once, and below it no
+/// dereference, enum variant or index; the loop does not change the environment directly (see
+/// `loop_roots`).
+fn through_arg_capture(
+    ptr: &Place,
+    captures: &ArgCaptures,
+    mutated: &HashSet<Local>,
+) -> Option<Place> {
+    let env: Local = 1;
+    if captures.fields.is_empty() || mutated.contains(&env) {
+        return None;
+    }
+    // The capture field, and what is below the argument's local.
+    let (mut projection, rest) = match ptr.projection.as_slice() {
+        [field @ ProjectionElem::Field(index, _), ProjectionElem::Deref, rest @ ..]
+            if ptr.local == env && captures.fields.contains(index) =>
+        {
+            (vec![field.clone()], rest)
+        }
+        [ProjectionElem::Deref, rest @ ..] if ptr.local != env => {
+            (captures.copies.get(&ptr.local)?.projection.clone(), rest)
+        }
+        _ => return None,
+    };
+    if rest.iter().any(|e| {
+        matches!(e, ProjectionElem::Deref | ProjectionElem::Downcast(_) | ProjectionElem::Index(_))
+    }) {
+        return None;
+    }
+    projection.push(ProjectionElem::Deref);
+    projection.extend(rest.iter().cloned());
+    Some(Place { local: env, projection })
 }
 
 /// `contract_closure`, or with `wrapper_only`, only the modifies wrapper.
