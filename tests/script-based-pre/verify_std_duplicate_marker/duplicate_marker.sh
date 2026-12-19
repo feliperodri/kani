@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # When Kani verifies the standard library, `core` holds both the Kani library and the code under
-# verification. A function of `core` that copies the `kanitool::fn_marker` of a Kani function is
-# a compile error: otherwise one of the two functions would lose the hook.
+# verification. A function of `core` that copies the `kanitool::fn_marker` of a Kani hook is not
+# that hook: a marker names a hook or a model only on a function of the Kani library. So
+# `kani::assert` keeps its hook, and the harness that asserts `false` fails.
 
 set +e
 

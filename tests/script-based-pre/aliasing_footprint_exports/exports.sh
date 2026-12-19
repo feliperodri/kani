@@ -20,6 +20,8 @@ import json, sys
 
 PROOF = "kani.aliasing.footprint_proof_unchecked"
 STUB = "kani.aliasing.footprint_stub_vacuous"
+# The proof that calls its target only inside a clause never reaches the contract check either.
+VACUOUS = "kani.contract.vacuous"
 sarif = json.load(open(sys.argv[1]))
 run = sarif["runs"][0]
 found = {(r["properties"]["harness"], r["ruleId"]) for r in run["results"]}
@@ -38,8 +40,11 @@ for name, rule in [("clause_only", PROOF), ("after_call", STUB)]:
     h = harnesses[name]
     assert h["outcome"]["verdict"] == "FAILURE", h
     reasons = h["failure_reasons"]
-    assert reasons and all(r["rule"] == rule for r in reasons), reasons
-    assert all(r["message"].startswith("Kani's aliasing checks cannot check") for r in reasons)
+    ours = [r for r in reasons if r["rule"] == rule]
+    assert ours, reasons
+    assert all(r["message"].startswith("Kani's aliasing checks cannot check") for r in ours)
+    others = {r["rule"] for r in reasons if r["rule"] != rule}
+    assert others == ({VACUOUS} if name == "clause_only" else set()), reasons
     print(f"json: {name} fails with the reason {rule}")
 assert harnesses["clause_only"]["n_failed"] == 0, harnesses["clause_only"]
 h = harnesses["check_get"]
