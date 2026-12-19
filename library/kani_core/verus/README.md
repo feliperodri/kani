@@ -483,7 +483,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3151 verified, 0 errors`, and `3170 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3153 verified, 0 errors`, and `3172 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -499,9 +499,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3151 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3170 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3313
+verus library/kani_core/verus/watched_monitor.rs                                   # 3153 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3172 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3315
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -512,7 +512,13 @@ assumed, admitted or `external_body`.
 **The theorem** (`watched_stub.rs`):
 - Part 1: the order `dom` (UB-dominance: every sequence of events that is undefined behavior from
   the old node is undefined behavior from the new one) is a simulation of local and foreign
-  steps, unprotect and protector end kinds.
+  steps, unprotect and protector end kinds. It compares the initialized flag only under a
+  protector: the transitions read it only there, and none makes an unprotected node protected
+  (`lemma_unprotected_stays`), so the two states of an unprotected node are each at or below the
+  other (`lemma_dom_unprotected_init`) and lead to the same verdicts. The end check Kani runs
+  computes a stronger order (`dom_check`: also, a node that becomes Frozen is initialized, which
+  without a protector constrains only that flag), and `dom` is the transitive order the proof
+  composes.
 - Part 2: the instance model and its reachable-state invariant (`cinv`), kept by every step.
 - Part 3 (`lemma_sim_run`): after the call, when the stub's configuration is related to the
   body's (`rel`), a failure of the program with the body has a failure of the program with the
@@ -548,9 +554,10 @@ first stub's start on (`mharness_fails`).
   for every hint the compiler gives the sites (`theorem_stub_sound_mcode`), through
   `watched_impl_m.rs`.
 - `watched_stub_code.rs` (with both cfgs): the functions of `../src/aliasing_footprint_monitor.rs`
-  compute transcriptions of the model. `watched_dom_slots`, `watched_fp_havoc`,
-  `watched_fp_havoc_tag` and `watched_fp_violation` are the model's end check (for every slot of
-  the mask), a havoc that admits every reachable caller, its argument tags and its violation test.
+  compute transcriptions of the model. `watched_dom_slots` computes `dom_check` on every slot of
+  the mask, which implies the model's end check (`lemma_fdom_slot`); `watched_fp_havoc`,
+  `watched_fp_havoc_tag` and `watched_fp_violation` are a havoc that admits every reachable
+  caller, its argument tags and its violation test.
   `watched_fp_same_wt` and `watched_fp_tag_wt` test whether the havoc chose the harness's own
   state (`lemma_same_wt_view`, `lemma_tag_wt`). `FpAfterCall`, the flags of the harness after the call,
   is a struct changed only by `watched_fp_after_call_enter`, `_event`, `_touch`, `_alloc` and `_leave` and

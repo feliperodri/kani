@@ -29,20 +29,35 @@ verus! {
 
 /// `a` is at or below `b`: every sequence of events that is undefined behavior from `b` is
 /// undefined behavior from `a`, so a state whose nodes are all at or below another's reports
-/// every violation the other one reports. It is the tree crate's `loop_le` on
-/// the permission, the initialized flag and the protector, plus two conditions for protected
-/// nodes: Frozen only from Frozen, and an initialized node that is not Disabled is not Disabled.
+/// every violation the other one reports. It is the tree crate's `loop_le` on the permission and
+/// the protector, with the initialized flag compared only under a protector, plus two conditions
+/// for protected nodes: Frozen only from Frozen, and an initialized node that is not Disabled is
+/// not Disabled. The initialized flag of an unprotected node is not compared: the transitions
+/// read it only under a protector, and none makes an unprotected node protected, so the two
+/// states of such a node lead to the same results (`lemma_dom_unprotected_init`,
+/// `lemma_unprotected_stays`, and the simulation lemmas below). The end check Kani runs
+/// (`watched_dom_slots`) computes the stronger `dom_check`, which also requires a node that
+/// becomes Frozen to be initialized. Under a protector a node becomes Frozen only from Frozen, so
+/// that condition constrains only the initialized flag of an unprotected node; `dom` leaves it
+/// out, which keeps it transitive (`lemma_dom_trans`).
 pub open spec fn dom(a: WNode, b: WNode) -> bool {
     &&& perm_le(a.perm, b.perm)
     &&& (b.perm matches Perm::Reserved { conflicted: true, .. }) ==> (a.perm == b.perm || a.perm
         == Perm::Disabled)
-    &&& (a.perm == Perm::Frozen && b.perm != Perm::Frozen) ==> a.initialized
-    &&& b.initialized ==> a.initialized
+    &&& (b.protected && b.initialized) ==> a.initialized
     &&& a.protected == b.protected
     &&& a.strong == b.strong
     &&& a.cell == b.cell
     &&& (b.protected && a.perm == Perm::Frozen) ==> b.perm == Perm::Frozen
     &&& (b.protected && b.initialized && b.perm != Perm::Disabled) ==> a.perm != Perm::Disabled
+}
+
+/// The order the end check Kani runs computes (`watched_dom_slots`): `dom`, and a node that
+/// becomes Frozen is initialized. It is stronger than `dom`; without a protector, the extra
+/// condition is on an initialized flag no transition reads.
+pub open spec fn dom_check(a: WNode, b: WNode) -> bool {
+    &&& dom(a, b)
+    &&& (a.perm == Perm::Frozen && b.perm != Perm::Frozen) ==> a.initialized
 }
 
 /// A node a slot can hold: Miri's invariants (`wn_ok`), and not a `Cell` (a slot never holds a
@@ -60,6 +75,35 @@ pub proof fn lemma_dom_refl(a: WNode)
 pub proof fn lemma_dom_trans(a: WNode, b: WNode, c: WNode)
     requires dom(a, b), dom(b, c), sn_ok(a), sn_ok(b), sn_ok(c),
     ensures dom(a, c),
+{
+}
+
+/// The two states of an unprotected node, initialized or not, are each at or below the other: by
+/// the simulation lemmas below, every sequence of events gives both the same verdicts.
+pub proof fn lemma_dom_unprotected_init(a: WNode, b: WNode)
+    requires
+        sn_ok(a),
+        sn_ok(b),
+        !a.protected,
+        a.perm == b.perm,
+        a.protected == b.protected,
+        a.strong == b.strong,
+        a.cell == b.cell,
+    ensures
+        dom(a, b),
+        dom(b, a),
+{
+}
+
+/// No transition makes an unprotected node protected: a protector's end only clears it, and an
+/// access keeps it.
+pub proof fn lemma_unprotected_stays(n: WNode, wr: bool)
+    requires
+        !n.protected,
+    ensures
+        w_local(n, wr) is Some ==> !w_local(n, wr)->Some_0.protected,
+        w_foreign(n, wr) is Some ==> !w_foreign(n, wr)->Some_0.protected,
+        !w_unprotect(n).protected,
 {
 }
 

@@ -20,8 +20,8 @@ use crate::watched_impl::{WatchedSlot, check_fn, step_fn};
 use crate::watched_compose::{slot_node, slot_ok, slot_perm, kind_of, lemma_slot_check};
 use crate::watched_kspec::{is_bit, m6};
 use crate::watched_impl_m::*;
-use crate::watched_stub::{SMon, SPtr, Own, SOut2, dom, sn_ok, endcheck, mon_ok, ptr_ok, sapply,
-    sacc, bk, srej, sadv, anc_inv};
+use crate::watched_stub::{SMon, SPtr, Own, SOut2, dom, dom_check, sn_ok, endcheck, mon_ok, ptr_ok,
+    sapply, sacc, bk, srej, sadv, anc_inv};
 
 include!("../src/aliasing_footprint_monitor.rs");
 kani_aliasing_footprint_monitor!();
@@ -52,7 +52,7 @@ pub open spec fn fdom_fn(new: WatchedState, old: WatchedState, m: u8) -> bool {
         | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d));
     let conflicted = !b_r1 | a_r1 | a_d;
     let frozen_init = !(a_f & !b_f) | new.initialized;
-    let init = !old.initialized | new.initialized;
+    let init = !(old.protected & old.initialized) | new.initialized;
     let protector = !(new.protected ^ old.protected) & !(new.strong ^ old.strong);
     let protected_frozen = !(old.protected & a_f & !b_f);
     let protected_disabled = !(old.protected & old.initialized & !b_d & a_d);
@@ -151,7 +151,7 @@ pub open spec fn tview(tag: u8) -> SPtr {
 }
 
 // =============================================================================================
-// The end check: `watched_dom_slots` is `dom` on every slot of the mask
+// The end check: `watched_dom_slots` implies `dom` on every slot of the mask
 // =============================================================================================
 
 /// The order of one slot, on the slot's bits.
@@ -177,7 +177,7 @@ pub open spec fn dom_bits(nv: bool, nf: bool, na: bool, nc: bool, ni: bool, np: 
     &&& le
     &&& !b_r1 || a_r1 || a_d
     &&& !(a_f && !b_f) || nn
-    &&& !on || nn
+    &&& !(op && on) || nn
     &&& np == op && ns == os
     &&& !(op && a_f && !b_f)
     &&& !(op && on && !b_d && a_d)
@@ -204,7 +204,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
         let le = (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim
             | a_a | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f
             | a_d));
-        let ok = le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+        let ok = le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
             ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d);
         &&& (ok & m == m && m & b != 0) ==> ok & b != 0
         &&& (ok & b != 0) == dom_bits(nv & b != 0, nf & b != 0, na & b != 0, nc & b != 0, ni & b
@@ -228,7 +228,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
     let b_r0 = b_r & !oi & !oc;
     let le = (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
         | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d));
-    let ok = le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+    let ok = le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
         ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d);
     assert((ok & m == m && m & b != 0) ==> ok & b != 0) by (bit_vector)
         requires b == 1 || b == 2 || b == 4 || b == 8 || b == 16 || b == 32,
@@ -238,7 +238,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert((le & b != 0) == (((ov & b == 0) && (nv & b == 0)) || ((ov & b != 0 && of & b != 0) && ((nv & b != 0
@@ -259,11 +259,11 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert((ok & b != 0) == ((le & b != 0) && ((!b_r1 | a_r1 | a_d) & b != 0) && ((!(a_f & !b_f)
-        | nn) & b != 0) && ((!on | nn) & b != 0) && ((!(np ^ op) & !(ns ^ os)) & b != 0) && (!(op
+        | nn) & b != 0) && ((!(op & on) | nn) & b != 0) && ((!(np ^ op) & !(ns ^ os)) & b != 0) && (!(op
         & a_f & !b_f) & b != 0) && (!(op & on & !b_d & a_d) & b != 0))) by (bit_vector)
         requires b == 1 || b == 2 || b == 4 || b == 8 || b == 16 || b == 32,
             a_d == !nv, a_f == nv & nf, a_a == nv & !nf & na, a_r == nv & !nf & !na, a_rim == a_r & ni,
@@ -272,7 +272,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert(((!b_r1 | a_r1 | a_d) & b != 0) == (!(ov & b != 0 && of & b == 0 && oa & b == 0 && oi
@@ -285,7 +285,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert(((!(a_f & !b_f) | nn) & b != 0) == (!((nv & b != 0 && nf & b != 0) && !(ov & b != 0 && of
@@ -297,10 +297,10 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
-    assert(((!on | nn) & b != 0) == (on & b == 0 || nn & b != 0)) by (bit_vector)
+    assert(((!(op & on) | nn) & b != 0) == (!(op & b != 0 && on & b != 0) || nn & b != 0)) by (bit_vector)
         requires b == 1 || b == 2 || b == 4 || b == 8 || b == 16 || b == 32,
             a_d == !nv, a_f == nv & nf, a_a == nv & !nf & na, a_r == nv & !nf & !na, a_rim == a_r & ni,
             a_r1 == a_r & !ni & nc, a_r0 == a_r & !ni & !nc, b_d == !ov, b_f == ov & of,
@@ -308,7 +308,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert(((!(np ^ op) & !(ns ^ os)) & b != 0) == ((np & b != 0) == (op & b != 0) && (ns & b != 0)
@@ -320,7 +320,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert((!(op & a_f & !b_f) & b != 0) == !(op & b != 0 && (nv & b != 0 && nf & b != 0) && !(ov
@@ -332,7 +332,7 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
     assert((!(op & on & !b_d & a_d) & b != 0) == !(op & b != 0 && on & b != 0 && ov & b != 0 && nv
@@ -344,18 +344,18 @@ pub proof fn lemma_fdom_bits(nv: u8, nf: u8, na: u8, nc: u8, ni: u8, np: u8, ns:
             b_r0 == b_r & !oi & !oc,
             le == (b_d & a_d) | (b_f & (a_f | a_d)) | (b_a & (a_a | a_f | a_d)) | (b_rim & (a_rim | a_a
                 | a_f | a_d)) | (b_r0 & (a_r0 | a_r1 | a_a | a_f | a_d)) | (b_r1 & (a_r1 | a_a | a_f | a_d)),
-            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!on | nn) & (!(np ^ op) & !(ns
+            ok == le & (!b_r1 | a_r1 | a_d) & (!(a_f & !b_f) | nn) & (!(op & on) | nn) & (!(np ^ op) & !(ns
                 ^ os)) & !(op & a_f & !b_f) & !(op & on & !b_d & a_d),
 ;
 }
 
-/// On the slots' encoding invariants, the bits' order is `dom` of the slots' nodes.
+/// On the slots' encoding invariants, the bits' order is `dom_check` of the slots' nodes.
 pub proof fn lemma_dom_bits_node(x: WatchedSlot, y: WatchedSlot)
     requires slot_ok(x), slot_ok(y),
     ensures
         dom_bits(x.valid, x.frozen, x.active, x.conflicted, x.interior, x.protected, x.strong,
             x.initialized, y.valid, y.frozen, y.active, y.conflicted, y.interior, y.protected,
-            y.strong, y.initialized) == dom(slot_node(x), slot_node(y)),
+            y.strong, y.initialized) == dom_check(slot_node(x), slot_node(y)),
 {
 }
 
