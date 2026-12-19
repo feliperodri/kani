@@ -18,6 +18,13 @@ use super::{
 use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
 use syn::spanned::Spanned;
 
+/// The prefix of the locals in which a replace closure saves its `modifies` targets.
+const INTERNAL_TARGET_PREFIX: &str = "__kani_modifies_target_";
+
+/// The local of the statement that consumes, in a replace closure, the arguments that the
+/// function body consumes (see [`ContractConditionsHandler::consume_like_body`]).
+const INTERNAL_CONSUMED_IDENT: &str = "__kani_consumed_by_body";
+
 impl<'a> ContractConditionsHandler<'a> {
     /// Create initial set of replace statements which is the return havoc.
     fn initial_replace_stmts(&self) -> Vec<syn::Stmt> {
@@ -37,35 +44,75 @@ impl<'a> ContractConditionsHandler<'a> {
         .concat()
     }
 
+    /// The statement that consumes, at the end of the replace closure, the arguments that the
+    /// function body consumes, without dropping them.
+    ///
+    /// The contract describes what happens to an argument that the function consumes (moves):
+    /// the check closure runs the body in the modifies wrapper, which owns such an argument, so
+    /// the body drops it, if at all, inside the frame and before the postcondition is checked.
+    /// The replacement must not drop it again after it assumes the postcondition. An argument
+    /// that the body does not consume is only borrowed by the wrapper, and it is dropped after
+    /// the check, as the function drops it when it returns. The replacement must drop it too.
+    ///
+    /// Which arguments the wrapper owns depends on how the closure captures them, which only
+    /// the compiler knows. So the replacement builds a closure with the same body and the same
+    /// argument redefinitions as the wrapper, never calls it, and forgets it: it captures (and
+    /// so takes out of the replacement) exactly the arguments that the wrapper owns, and
+    /// forgetting it suppresses their destructors. The other arguments are dropped as before,
+    /// when the replace closure, or the function for an owned receiver, returns. The closure is
+    /// never called, so Kani does not generate code for its body.
+    fn consume_like_body(&self) -> Stmt {
+        let consumed = Ident::new(INTERNAL_CONSUMED_IDENT, Span::call_site());
+        let output = &self.annotated_fn.sig.output;
+        let redefs_mut_only = self.arg_redefinitions(true);
+        let stmts = &self.annotated_fn.block.stmts;
+        syn::parse_quote!(
+            #[allow(dead_code, unused_variables, unused_mut, unreachable_code)]
+            let #consumed = kani::internal::forget_captures(|| #output {
+                #redefs_mut_only
+                #(#stmts)*
+            });
+        )
+    }
+
     /// Split an existing replace body of the form
     ///
     /// ```ignore
     /// // multiple preconditions and argument copies like like
     /// kani::assert(.. precondition);
     /// let arg_name = kani::internal::untracked_deref(&arg_value);
+    /// // multiple `modifies` targets, evaluated in the entry state
+    /// let __kani_modifies_target_0 = unsafe { kani::internal::Pointer::assignable(..) };
     /// // single result havoc
     /// let result : ResultType = kani::any();
     ///
-    /// // multiple argument havockings
-    /// *unsafe { kani::internal::Pointer::assignable(argument) } = kani::any();
+    /// // multiple target havocs
+    /// unsafe { kani::internal::write_any(__kani_modifies_target_0) };
+    /// // argument redefinitions
+    /// let arg = arg;
     /// // multiple postconditions
     /// kani::assume(postcond);
     /// // multiple argument copy (used in postconditions) cleanups
     /// std::mem::forget(arg_name);
+    /// // single consumption of the arguments that the body consumes
+    /// let __kani_consumed_by_body = kani::internal::forget_captures(|| { .. });
     /// // single return
     /// result
     /// ```
     ///
-    /// Such that the first vector contains everything up to and including the single result havoc
-    /// and the second one the rest, excluding the return.
+    /// Such that the first vector contains everything up to and including the single result havoc,
+    /// the second one the rest, excluding the consumption and the return, and the third value is
+    /// the consumption, if any. A footprint stub has no consumption: it has the move of its owned
+    /// receiver there, if any (`let self_kani_internal = self;`), and its tail (`stub_tail`),
+    /// which `expand_replace` takes out before this split.
     ///
-    fn split_replace(&self, mut stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<Stmt>) {
+    fn split_replace(&self, mut stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<Stmt>, Option<Stmt>) {
         // Pop the return result since we always re-add it.
         stmts.pop();
-        // Likewise the owned-receiver move (when present); re-added at the tail.
-        if stmts.last().is_some_and(is_replace_receiver_move) {
-            stmts.pop();
-        }
+        // Likewise the consumption of the arguments, or the move of the owned receiver of a
+        // footprint stub; re-added at the tail.
+        let consume =
+            stmts.pop_if(|stmt| is_replace_consumption(stmt) || is_replace_receiver_move(stmt));
 
         let idx = stmts
             .iter()
@@ -77,7 +124,7 @@ impl<'a> ContractConditionsHandler<'a> {
         // We want the result assign statement to end up as the last statement in the first
         // vector, hence the `+1`.
         let (before, after) = stmts.split_at_mut(idx + 1);
-        (before.to_vec(), after.to_vec())
+        (before.to_vec(), after.to_vec(), consume)
     }
 
     /// Create the body of a stub for this contract.
@@ -88,18 +135,20 @@ impl<'a> ContractConditionsHandler<'a> {
     ///
     /// `use_nondet_result` will only be true if this is the first time we are
     /// generating a replace function.
-    fn expand_replace_body(&self, before: &[Stmt], after: &[Stmt]) -> TokenStream {
-        // `self` cannot be re-bound like the arguments in `arg_redefinitions`
-        // (it is a keyword), so the replace closure would only borrow an owned
-        // receiver, leaving the annotated function's own scope to drop it, which
-        // `const fn`s whose receiver type has a destructor reject (E0493). Move
-        // it into the closure at the tail of the body, after every borrow of
-        // `self` (preconditions, remembers, modifies havocs, postconditions), so
-        // any drop lands outside const-checking.
-        let recv_move = self.has_owned_receiver().then(|| {
-            let self_repl = Ident::new(INTERNAL_SELF_IDENT, Span::call_site());
-            quote!(let #self_repl = self;)
-        });
+    ///
+    /// `consume` is the statement that consumes the arguments that the body consumes (see
+    /// [`Self::consume_like_body`]). It stays at the tail, after every use of the arguments
+    /// (preconditions, remembers, modifies targets, postconditions). It also takes an owned
+    /// receiver that the body consumes out of the annotated function's own scope, which
+    /// `const fn`s whose receiver type has a destructor require (E0493): `self` cannot be
+    /// re-bound like the other arguments in `arg_redefinitions`.
+    fn expand_replace_body(
+        &self,
+        before: &[Stmt],
+        after: &[Stmt],
+        consume: Option<&Stmt>,
+    ) -> TokenStream {
+        let consume = quote!(#consume);
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
                 let Self { attr_copy, .. } = self;
@@ -111,7 +160,7 @@ impl<'a> ContractConditionsHandler<'a> {
                     #assert_bracketed
                     #(#before)*
                     #(#after)*
-                    #recv_move
+                    #consume
                     #result
                 })
             }
@@ -134,7 +183,7 @@ impl<'a> ContractConditionsHandler<'a> {
                     }
                     #(#rest_of_before)*
                     #(#after)*
-                    #recv_move
+                    #consume
                     #result
                 })
             }
@@ -155,7 +204,7 @@ impl<'a> ContractConditionsHandler<'a> {
                     }
                     #(#rest_of_before)*
                     #(#after)*
-                    #recv_move
+                    #consume
                     #result
                 })
             }
@@ -172,7 +221,7 @@ impl<'a> ContractConditionsHandler<'a> {
                     #(#rest_of_before)*
                     #(#after)*
                     kani::internal::assume_postcondition(#ensures_bracketed);
-                    #recv_move
+                    #consume
                     #result
                 })
             }
@@ -202,6 +251,15 @@ impl<'a> ContractConditionsHandler<'a> {
                     .then(|| Ident::new(INTERNAL_SELF_IDENT, Span::call_site()));
                 let saves = footprint.frees_saves(&args, receiver.is_some());
                 let tail = footprint.stub_tail(&args, receiver);
+                // The stub's tail forgets the by-value arguments, and drops the `Box` of each
+                // `frees` (`stub_tail`), so the stub leaves out the consumption of the arguments
+                // that the body consumes (`consume_like_body`), which would move them before the
+                // tail. An owned receiver moves to a local of its own after every clause, which
+                // the tail forgets; later clauses keep the move at the tail (`split_replace`).
+                let recv_move = self.has_owned_receiver().then(|| {
+                    let self_repl = Ident::new(INTERNAL_SELF_IDENT, Span::call_site());
+                    quote!(let #self_repl = self;)
+                });
                 quote!({
                     #begin
                     #(#asserts)*
@@ -220,33 +278,61 @@ impl<'a> ContractConditionsHandler<'a> {
                 })
             }
             ContractConditionsData::Modifies { attr } => {
+                // Evaluate every target in the entry state, before any target is havocked, as
+                // the check closure does: a target may depend on another target, such as
+                // `&mut cells[*idx as usize]` and `idx`. The targets are saved in locals before
+                // the result havoc, which every `modifies` attribute keeps in front of the
+                // havocs (see `split_replace`), so this also holds for targets in separate
+                // attributes.
+                //
+                // The havocs go right after the result havoc. On the first expansion, the
+                // statements after it are the argument redefinitions of
+                // `initial_replace_stmts` (`let t = t;`), which move the arguments into new
+                // locals. A target in the storage of an argument passed by value (such as the
+                // `Cell` of a token) points into the old local, so it must be havocked before
+                // the move copies its value into the new one, which the postconditions read
+                // and the replacement drops. On later expansions, `split_replace` puts the
+                // redefinitions in `after`, so the havocs of every attribute precede them.
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let first = before.iter().filter(|stmt| is_replace_target(stmt)).count();
+                let targets: Vec<Ident> = (first..first + attr.len())
+                    .map(|i| Ident::new(&format!("{INTERNAL_TARGET_PREFIX}{i}"), Span::call_site()))
+                    .collect();
                 // The target's raw pointer is computed inside the clause: a reference that the
                 // target expression creates (`&out.ptr`) would otherwise be retagged when it
                 // leaves the clause, an aliasing event of the stub through a tag the clause did
                 // not record.
-                let havoc_stmts: Vec<_> = attr
+                let target_stmts = attr.iter().zip(&targets).map(|(attr, target)| {
+                    // The target is evaluated in this closure, so it is in a region.
+                    let value = clause_region_expr(
+                        ClauseKind::Modifies,
+                        attr.span(),
+                        quote!(unsafe {
+                            kani::internal::Pointer::assignable(kani::internal::untracked_deref(
+                                &#attr,
+                            ))
+                        }),
+                    );
+                    let bracketed = bracket_clause_expr(value);
+                    quote!(let #target = #bracketed;)
+                });
+                let havoc_stmts = targets
                     .iter()
-                    .map(|attr| {
-                        // The target is evaluated in this closure, so it is in a region.
-                        let target = clause_region_expr(
-                            ClauseKind::Modifies,
-                            attr.span(),
-                            quote!(unsafe {
-                                kani::internal::Pointer::assignable(kani::internal::untracked_deref(
-                                    &#attr,
-                                ))
-                            }),
-                        );
-                        let bracketed = bracket_clause_expr(target);
-                        quote!(unsafe { kani::internal::write_any(#bracketed) };)
-                    })
-                    .collect();
+                    .map(|target| quote!(unsafe { kani::internal::write_any(#target) };));
+                let havoc_pos = before
+                    .iter()
+                    .position(is_replace_return_havoc)
+                    .expect("ICE: Could not find result let binding in statement sequence");
+                let (entry, rest) = before.split_at(havoc_pos);
+                let (result_havoc, redefs) = rest.split_at(1);
                 quote!({
-                    #(#before)*
+                    #(#entry)*
+                    #(#target_stmts)*
+                    #(#result_havoc)*
                     #(#havoc_stmts)*
+                    #(#redefs)*
                     #(#after)*
-                    #recv_move
+                    #consume
                     #result
                 })
             }
@@ -262,7 +348,7 @@ impl<'a> ContractConditionsHandler<'a> {
         let sig = &self.annotated_fn.sig;
         let output = &sig.output;
         let before = self.initial_replace_stmts();
-        let body = self.expand_replace_body(&before, &[]);
+        let body = self.expand_replace_body(&before, &[], Some(&self.consume_like_body()));
 
         quote!(
             #[kanitool::is_contract_generated(replace)]
@@ -286,8 +372,8 @@ impl<'a> ContractConditionsHandler<'a> {
         let mut stmts = mem::take(&mut body.block.stmts);
         let start = stmts.iter().position(is_stub_start).map(|index| stmts.remove(index));
         let tail = stmts.iter().position(is_stub_tail).map(|index| stmts.remove(index));
-        let (before, after) = self.split_replace(stmts);
-        let stream = self.expand_replace_body(&before, &after);
+        let (before, after, consume) = self.split_replace(stmts);
+        let stream = self.expand_replace_body(&before, &after, consume.as_ref());
         *body = syn::parse2(stream).unwrap();
         if let Some(tail) = tail {
             let at = body.block.stmts.len().saturating_sub(1);
@@ -299,9 +385,9 @@ impl<'a> ContractConditionsHandler<'a> {
     }
 }
 
-/// Is this the owned-receiver move statement (`let self_kani_internal = self;`)
-/// that [`ContractConditionsHandler::expand_replace_body`] emits at the tail of a
-/// replace body so the receiver drops inside the closure (see that method).
+/// Is this the owned-receiver move statement (`let self_kani_internal = self;`) that the footprint
+/// case of [`ContractConditionsHandler::expand_replace_body`] emits at the tail of a footprint
+/// stub, so that the stub's tail forgets the receiver (see that method).
 fn is_replace_receiver_move(stmt: &syn::Stmt) -> bool {
     let syn::Stmt::Local(syn::Local {
         pat: syn::Pat::Ident(syn::PatIdent { ident, .. }),
@@ -321,6 +407,26 @@ fn is_replace_receiver_move(stmt: &syn::Stmt) -> bool {
                     && p.path.segments.len() == 1
                     && p.path.segments[0].ident == "self"
         )
+}
+
+/// Is this the statement `let __kani_consumed_by_body = ..;` that
+/// [`ContractConditionsHandler::consume_like_body`] emits at the tail of a replace body.
+fn is_replace_consumption(stmt: &syn::Stmt) -> bool {
+    matches!(
+        stmt,
+        syn::Stmt::Local(syn::Local { pat: syn::Pat::Ident(syn::PatIdent { ident, .. }), .. })
+            if ident == INTERNAL_CONSUMED_IDENT
+    )
+}
+
+/// Is this the statement `let __kani_modifies_target_<n> = ..;` that saves a `modifies` target
+/// (see [`ContractConditionsHandler::expand_replace_body`]).
+fn is_replace_target(stmt: &syn::Stmt) -> bool {
+    matches!(
+        stmt,
+        syn::Stmt::Local(syn::Local { pat: syn::Pat::Ident(syn::PatIdent { ident, .. }), .. })
+            if ident.to_string().starts_with(INTERNAL_TARGET_PREFIX)
+    )
 }
 
 /// Is this statement `let result_kani_internal : <...> = kani::any_modifies();`.

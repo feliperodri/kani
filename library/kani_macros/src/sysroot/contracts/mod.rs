@@ -87,8 +87,9 @@
 //! `kani::internal::contract_check_mode`, which picks the mode of each call at
 //! run time: the first call runs the check closure (induction step), and a call
 //! that re-enters the same instance while the check runs uses the replace
-//! closure (application of the induction hypothesis) if the compiler found that
-//! the function may call itself, or the assert closure otherwise. Because the
+//! closure (application of the induction hypothesis) if the compiler found a
+//! call path back to the instance. Otherwise the re-entry fails verification as
+//! an unsupported construct (see `check_modes` in kani-compiler). Because the
 //! replacement only checks the conditions and does not perform other
 //! computation we will only ever go "one recursion level deep", making
 //! inductive verification very efficient.
@@ -180,6 +181,7 @@
 //!                 #[allow(dead_code, unused_variables, unused_mut)]
 //!                 let mut __kani_modifies_div =
 //!                     kani_force_fn_once_with_args(|_wrapper_arg: _| -> u32 { dividend / divisor });
+//!                 kani::internal::contract_precondition_holds();
 //!                 let result_kani_internal: u32 = __kani_modifies_div(_wrapper_arg);
 //!                 kani::assert(
 //!                     kani::internal::apply_closure(
@@ -279,12 +281,11 @@
 //!                 kani::assert(*ptr < 100, stringify!(*ptr < 100));
 //!                 let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
 //!                 let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                 let result_kani_internal: () = kani::any_modifies();
-//!                 unsafe {
-//!                     kani::internal::write_any(kani::internal::Pointer::assignable(
-//!                         kani::internal::untracked_deref(&ptr),
-//!                     ))
+//!                 let __kani_modifies_target_0 = unsafe {
+//!                     kani::internal::Pointer::assignable(kani::internal::untracked_deref(&ptr))
 //!                 };
+//!                 let result_kani_internal: () = kani::any_modifies();
+//!                 unsafe { kani::internal::write_any(__kani_modifies_target_0) };
 //!                 let ptr = ptr;
 //!                 kani::assume(kani::internal::apply_closure(
 //!                     |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,
@@ -311,6 +312,7 @@
 //!                 let mut __kani_modifies_modify = kani_force_fn_once_with_args(|_wrapper_arg: _| {
 //!                     *ptr += 1;
 //!                 });
+//!                 kani::internal::contract_precondition_holds();
 //!                 let result_kani_internal: () = __kani_modifies_modify(_wrapper_arg);
 //!                 kani::assert(
 //!                     kani::internal::apply_closure(
@@ -443,12 +445,11 @@ passthrough!(stub_verified, false);
 pub fn proof_for_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = proc_macro2::TokenStream::from(attr);
     let mut fn_item = parse_macro_input!(item as ItemFn);
+    // Do not reset the contract state of `kani_core` here: a harness is also an
+    // ordinary function, and a call to it while a contract check is in progress
+    // must not change the state of that check. The state is zero-initialized
+    // once, before the harness runs (see `CONTRACT_CLAUSE_DEPTH`).
     fn_item.block.stmts.insert(0, parse_quote!(kani::internal::init_contracts();));
-    // Reset the contract-clause depth counter before anything else: statics
-    // are not reliably zero-initialized, and the counter steers the dispatch
-    // of calls to the function under verification (see `set_mode` in the
-    // Kani compiler).
-    fn_item.block.stmts.insert(0, parse_quote!(kani::internal::reset_contract_clause_depth();));
     quote!(
         #[allow(dead_code)]
         #[kanitool::proof_for_contract = stringify!(#args)]
@@ -563,7 +564,7 @@ impl ContractConditionsData {
 }
 
 /// Enumeration that stores (some of) the contract mode values.
-/// We elide the Original and RecursiveCheck variants because we don't need them for any work in this crate.
+/// We elide the Original variant because we don't need it for any work in this crate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ContractMode {
     SimpleCheck,

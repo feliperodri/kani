@@ -8,7 +8,7 @@ use crate::call_cbmc::{
     ExitStatus, FailedProperties, VerificationStatus, Warning, resolve_unwind_value, solver_flags,
 };
 use crate::cbmc_output_parser::{CheckStatus, Property};
-use crate::cbmc_property_renderer::{VACUITY_RULE, footprint_failures, vacuity_message};
+use crate::cbmc_property_renderer::{footprint_failures, vacuity};
 use crate::harness_runner::HarnessResult;
 use crate::sarif::relativize_path;
 use crate::session::KaniSession;
@@ -514,10 +514,12 @@ struct FailureReason {
 
 impl FailureReason {
     fn from_properties(properties: &[Property]) -> Vec<Self> {
-        let vacuous = properties
-            .iter()
-            .filter_map(vacuity_message)
-            .map(|message| FailureReason { rule: VACUITY_RULE, message });
+        // A vacuous harness: an automatic harness that no generated input runs, or a contract
+        // harness that never reaches the check or never satisfies the precondition.
+        let vacuous = properties.iter().filter_map(vacuity).map(|vacuity| FailureReason {
+            rule: vacuity.sarif_rule().0,
+            message: vacuity.message(),
+        });
         let footprints = footprint_failures(properties)
             .into_iter()
             .map(|failure| FailureReason { rule: failure.rule, message: failure.message });

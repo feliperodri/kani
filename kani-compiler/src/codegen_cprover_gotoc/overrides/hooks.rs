@@ -23,8 +23,9 @@ use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
+use rustc_public::ty::FnDef;
 use rustc_public::ty::RigidTy;
-use rustc_public::ty::Span;
+use rustc_public::{CrateDef, ty::Span};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -121,6 +122,60 @@ impl GotocHook for Cover {
             vec![
                 reach_stmt,
                 gcx.codegen_cover(cond, &msg, span),
+                Stmt::goto(bb_label(target), caller_loc),
+            ],
+            caller_loc,
+        )
+    }
+}
+
+/// A cover of one of Kani's own vacuity checks (`kani::internal_cover`). Kani generates it like
+/// a user cover, but its location has no file, unlike the location of an ordinary user cover:
+/// kani-driver recognizes these covers by that (see `is_internal_cover` in kani-driver), so that
+/// a user cover with the same text does not pass for one. Path remapping to an empty file can
+/// still produce a cover without a file (see `kani::internal_cover`).
+struct InternalCover;
+impl GotocHook for InternalCover {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let cond = fargs.remove(0).cast_to(Type::bool());
+        let msg = fargs.remove(0);
+        let msg = extract_msg_or_err(gcx, &msg, span, "internal_cover");
+        let target = target.unwrap();
+        let caller_loc = gcx.codegen_caller_span_stable(span);
+
+        let (msg, reach_stmt) = gcx.codegen_reachability_check(msg, span);
+        // The location of the cover keeps its function, which names the property, but has an
+        // empty file name, which no source file has.
+        let line = match &caller_loc {
+            Location::Loc { start_line, .. } => *start_line,
+            _ => 0,
+        };
+        let function = gcx.current_fn().readable_name().to_string();
+        let cover_loc = Location::new(String::new(), Some(function), line, None, line, None, &[]);
+
+        Stmt::block(
+            vec![
+                reach_stmt,
+                gcx.codegen_assert(cond.not(), PropertyClass::Cover, &msg, cover_loc),
                 Stmt::goto(bb_label(target), caller_loc),
             ],
             caller_loc,
@@ -594,6 +649,51 @@ impl GotocHook for IsAllocated {
         Stmt::block(
             vec![
                 ret_place.goto_expr.assign(Expr::read_ok(ptr, size).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
+/// Whether the caller is the instance of the function under contract verification whose
+/// `modifies` clause the contract instrumentation enforces (see
+/// `GotocCtx::enforced_contract_instance`). The contract pass inserts the call in the body of
+/// every instance of that function, before Kani picks the enforced instance, so the result is
+/// only known here.
+struct IsEnforcedContractInstance;
+impl GotocHook for IsEnforcedContractInstance {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert!(fargs.is_empty());
+        let enforced = gcx.enforced_contract_instance == Some(gcx.current_fn().instance_stable());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(Expr::bool_constant(enforced).cast_to(ret_type), loc),
                 Stmt::goto(bb_label(target), loc),
             ],
             loc,
@@ -1992,7 +2092,9 @@ fn collect_assignments(stmt: &Stmt, map: &mut HashMap<InternedString, Expr>) {
     }
 }
 
-pub fn fn_hooks() -> GotocHooks {
+/// The hooks of the code generation. `kani_functions` are the functions of the Kani library
+/// (see `find_kani_functions`): a hook of the Kani library only applies to its own function.
+pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
     let kani_lib_hooks = [
         (KaniHook::Assert, Rc::new(Assert) as Rc<dyn GotocHook>),
         (KaniHook::Assume, Rc::new(Assume)),
@@ -2003,6 +2105,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::PanicAssert, Rc::new(PanicAssert)),
         (KaniHook::Check, Rc::new(Check)),
         (KaniHook::Cover, Rc::new(Cover)),
+        (KaniHook::InternalCover, Rc::new(InternalCover)),
         (KaniHook::AnyRaw, Rc::new(Nondet)),
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
@@ -2019,6 +2122,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::AliasingShadowDecl, Rc::new(AliasingShadowDecl)),
         (KaniHook::AliasingShadowGet, Rc::new(AliasingShadowField { is_set: false })),
         (KaniHook::AliasingShadowSet, Rc::new(AliasingShadowField { is_set: true })),
+        (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),
@@ -2026,8 +2130,16 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::InitContracts, Rc::new(InitContracts)),
         (KaniHook::FloatToIntInRange, Rc::new(FloatToIntInRange)),
     ];
+    let kani_lib_hook_defs = kani_functions
+        .iter()
+        .filter_map(|(function, def)| match function {
+            KaniFunction::Hook(hook) => Some((*hook, *def)),
+            _ => None,
+        })
+        .collect();
     GotocHooks {
         kani_lib_hooks: HashMap::from(kani_lib_hooks),
+        kani_lib_hook_defs,
         other_hooks: vec![
             Rc::new(Panic),
             Rc::new(RustAlloc),
@@ -2041,6 +2153,13 @@ pub struct GotocHooks {
     /// Match functions that are unique and defined in the Kani library, which we can prefetch
     /// using `KaniFunctions`.
     kani_lib_hooks: HashMap<KaniHook, Rc<dyn GotocHook>>,
+    /// The function of the Kani library that each of these hooks replaces. A hook applies only
+    /// to that function: a function of another crate that carries the same `kanitool::fn_marker`
+    /// is an ordinary function, so that user code cannot produce, for example, the internal
+    /// covers that kani-driver relies on to detect vacuous harnesses. A second function with the
+    /// marker in the crate of the Kani library, which is `core` when Kani verifies the standard
+    /// library, is a compile error (see `duplicate_kani_functions`).
+    kani_lib_hook_defs: HashMap<KaniHook, FnDef>,
     /// Match functions that are not defined in the Kani library, which we cannot prefetch
     /// beforehand.
     other_hooks: Vec<Rc<dyn GotocHook>>,
@@ -2049,9 +2168,13 @@ pub struct GotocHooks {
 impl GotocHooks {
     pub fn hook_applies(&self, tcx: TyCtxt, instance: Instance) -> Option<Rc<dyn GotocHook>> {
         let fn_attr = attributes::fn_marker(instance.def);
-        // A hook of Kani's library, recognized by its definition (`KaniFunction::try_from`): a
-        // function of another crate with a hook's marker is not that hook.
-        if let Ok(KaniFunction::Hook(hook)) = KaniFunction::try_from(instance) {
+        // A hook of Kani's library, recognized by its definition: a function of another crate with
+        // a hook's marker is not that hook (`KaniFunction::try_from`), and neither is a second
+        // function with the marker in the crate of the Kani library (`kani_lib_hook_defs`).
+        if let Ok(KaniFunction::Hook(hook)) = KaniFunction::try_from(instance)
+            && self.kani_lib_hook_defs.get(&hook).map(|def| def.def_id())
+                == Some(instance.def.def_id())
+        {
             return Some(self.kani_lib_hooks[&hook].clone());
         }
 

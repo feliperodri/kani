@@ -438,7 +438,7 @@ The narrower `INCOMPLETE` marker follows its presence matrix below.
 | `harnesses[].line` | integer | — | 1-based harness-function start line; end line is not exported. |
 | `harnesses[].contract` | object | nullable | `null` when the harness carries no CBMC-level `assigns` contract. |
 | `harnesses[].contract.contracted_function_name` | string | — (when `contract` present) | Internal mangled symbol of the generated closure that carries the CBMC `assigns` contract. For the target function of a contract proof, read `harnesses[].attributes.kind.ProofForContract.target_fn`. |
-| `harnesses[].contract.recursion_tracker` | string | nullable | Non-null only for a `#[kani::recursive]` function. |
+| `harnesses[].contract.recursion_tracker` | string | nullable | Always `null`: Kani no longer uses a recursion tracker. Kept for compatibility. |
 | `harnesses[].is_automatically_generated` | bool | — | True for an autoharness-generated harness; not selectable with `--harness`/`--exact`. |
 | `harnesses[].has_loop_contracts` | bool | — | Whether the harness uses loop contracts. |
 | `harnesses[].is_bounded` | bool | — | Mandatory; see Bounded results under Reading the results. |
@@ -461,7 +461,7 @@ The narrower `INCOMPLETE` marker follows its presence matrix below.
 | `harnesses[].n_failed` | integer | nullable; `null` except on `COMPLETED` | `failed_properties.len()`. |
 | `harnesses[].failure_kind` | `"NONE"` \| `"PANICS_ONLY"` \| `"OTHER"` \| `"ERROR"` | present only on `COMPLETED`, never null there | Raw failure classification, distinct from verdict; see the truth table below. |
 | `harnesses[].failed_properties[]` | array of property objects | never null, may be empty (empty on a non-`COMPLETED` harness) | Full shape below. |
-| `harnesses[].failure_reasons[]` | array of `{rule: string, message: string}` | absent unless non-empty; only on `COMPLETED` | Reasons for a `FAILURE` verdict that the driver derives from the properties as a whole and that no failed property records: a vacuous automatic harness (`kani.autoharness.vacuous`), and the footprint failures of the aliasing checks (`kani.aliasing.footprint_proof_unchecked`, `kani.aliasing.footprint_stub_vacuous`). `rule` is the SARIF rule id; `message` wording is non-contractual. |
+| `harnesses[].failure_reasons[]` | array of `{rule: string, message: string}` | absent unless non-empty; only on `COMPLETED` | Reasons for a `FAILURE` verdict that the driver derives from the properties as a whole and that no failed property records: a vacuous automatic harness (`kani.autoharness.vacuous`), a vacuous contract harness (`kani.contract.vacuous`: no execution reaches the contract check; `kani.contract.vacuous_precondition`: no input satisfies the precondition), and the footprint failures of the aliasing checks (`kani.aliasing.footprint_proof_unchecked`, `kani.aliasing.footprint_stub_vacuous`). `rule` is the SARIF rule id; `message` wording is non-contractual. |
 | `harnesses[].unsupported_constructs[]` | array of property objects, same shape | never null, may be empty | Rust/MIR constructs Kani can't model; a reached one also appears in `failed_properties`. |
 | `harnesses[].warnings[]` | array of `{message: string, truncated: bool, original_chars: integer\|null}` | never null, may be empty | Structural fields are schema-versioned; message contents are not. See warning caps under Rationale. |
 | `harnesses[].warnings_truncated` | integer | — | Count of warnings dropped by the cap; zero if none. |

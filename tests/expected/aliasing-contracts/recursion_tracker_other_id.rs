@@ -14,7 +14,7 @@ fn bad(r: &mut u8) {
 
 #[kani::proof_for_contract(bad)]
 fn check_claim_other_id() {
-    let _ = kani::internal::contract_check_mode(99, 3, 4);
+    let _ = kani::internal::contract_check_mode(99, 3, 4, true);
     let mut x: u8 = kani::any();
     bad(&mut x);
 }

@@ -218,10 +218,6 @@ impl KaniSession {
             args.push("--enforce-contract".into());
             args.push(assigns.contracted_function_name.as_str().into());
 
-            if let Some(tracker) = &assigns.recursion_tracker {
-                args.push("--nondet-static-exclude".into());
-                args.push(tracker.as_str().into());
-            }
             for state in &assigns.checks_state {
                 args.push("--nondet-static-exclude".into());
                 args.push(state.as_str().into());

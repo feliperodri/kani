@@ -498,15 +498,33 @@ call reaches is not reached.
 through `kani::internal::contract_check_mode(instance, reentry, nested)`, which
 the compiler inserts in place of the mode selection of the contract macros. The
 function keeps the state of the check in a verifier-internal variable, so it is
-not havocked by `--nondet-static`, and it is reset at harness entry:
+not havocked by `--nondet-static`. The variable is zero-initialized once, before
+the harness runs, and the harness does not reset it: a harness is also an
+ordinary function, which the code under verification may call while a check is
+in progress.
 
 ```rs
-fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
+fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode, enforced: bool) -> Mode {
     if CONTRACT_CLAUSE_DEPTH > 0 {
-        ORIGINAL              // a call made while evaluating a contract clause
+        // a call made while evaluating a contract clause
+        if CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION {
+            UNDETECTED_RECURSION
+        } else {
+            ORIGINAL
+        }
     } else if CHECKED_INSTANCE == 0 {
         CHECKED_INSTANCE = instance;
-        SIMPLE_CHECK          // the first call: check the contract
+        if CHECK_STARTED {
+            SECOND_CHECK      // a call after the check ended: fail, then check
+        } else {
+            CHECK_STARTED = true;
+            kani::cover!(true, "...");  // the harness reaches the check
+            if enforced {
+                SIMPLE_CHECK  // the first call: check the contract
+            } else {
+                UNENFORCED_CHECK  // a frame that CBMC does not check: fail, then check
+            }
+        }
     } else if CHECKED_INSTANCE == instance {
         reentry               // a recursive call
     } else {
@@ -515,7 +533,9 @@ fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
 }
 ```
 
-The check closure resets `CHECKED_INSTANCE` when it returns. `instance`
+The check closure resets `CHECKED_INSTANCE` when it returns, but not
+`CHECK_STARTED`, so a harness checks the contract of one call, to the instance
+whose frame CBMC checks (see "Polymorphism during contract checking"). `instance`
 identifies the monomorphized instance: a call from `f::<u8>` to `f::<u16>` is
 not a recursive call, so its contract is not assumed. It is asserted around its
 body (`nested` is `ASSERT`), as for any other function with a contract that the
@@ -546,6 +566,31 @@ and compares instances, not definitions.
 
 The run-time check makes a miss of the compile-time search safe: a re-entry
 never reaches the check closure again, which would assume the precondition.
+
+**Calls made while evaluating a contract clause.** A clause may call the
+function under verification, directly or through other functions, for example
+the postcondition of a function that the body calls. Such a call runs the
+original body: it is not part of the behavior that the contract describes, so it
+neither starts a check nor uses the contract. Running the body is exact, so this
+is sound even for a re-entry of the instance under check. There is one
+exception: a re-entry of the instance under check that the compile-time search
+did not find uses `UNDETECTED_RECURSION`, as a re-entry from the body does, so
+that every recursion that Kani misses fails verification.
+
+**Vacuous harnesses.** A harness that never starts a check, for example because
+it only calls the function in a contract clause, checks nothing. The first call
+reaches a cover. If no execution reaches it, the driver reports the harness as
+vacuous and fails it. Otherwise the driver hides the cover, which is internal.
+The check closure reaches a second cover after it assumes the precondition,
+right before it calls the body. A harness that reaches the check but not this
+cover gives no input that satisfies the precondition, so it checks nothing
+either, and the driver reports it as vacuous too. So a contract whose
+precondition is unsatisfiable on purpose, such as `requires(false)` on a
+function that must never be called, cannot have a passing harness, and neither
+can a `should_panic` harness whose precondition panics on every input. When
+the driver keeps one of these covers to report a vacuous harness, it lists it
+in the results, but does not count it in the cover counts. The `--export-json`
+record still lists it under `covers`, and does not give the reason.
 
 **Known limitation.** The search follows a function pointer or a trait object
 from the code that creates it. A recursion through a function pointer or a trait
@@ -733,13 +778,58 @@ Instead of
 ### Polymorphism during contract checking
 
 A current limitation with how contracts are enforced means that if the target of
-a `proof_for_contract` is polymorphic, only one monomorphization is permitted to
-occur in the harness. This does not limit the target to a single occurrence,
+a `proof_for_contract` is polymorphic, the harness may check the contract of only
+one monomorphization. This does not limit the target to a single occurrence,
 *but* to a single instantiation of its generic parameters.
 
 This is because we rely on CBMC for enforcing the `modifies` contract. At the
 GOTO level all monomorphized instances are distinct functions *and* CBMC only
 allows checking one function contract at a time, hence this restriction.
+
+The check starts at the first call to an instance of the target, so the
+instances whose contract a harness may check are the ones that the harness
+reaches without going through an instance of the target. Kani computes them on
+the call graph of the harness and enforces the `modifies` contract of one of
+them, the nearest, then the first by name, so that the choice does not change
+between runs. If the whole call graph reaches more than one, Kani warns. The
+call to the target in the harness itself is usually the nearest. The call graph
+counts every edge of reachability analysis, also in code that does not run. For
+the pick, Kani leaves out most of the code of the functions that the harness
+replaces with `stub_verified`, whose original body never runs and whose clauses
+cannot start a check; the rule is approximate (see `check_contract_instance` and
+the contracts reference). Kani used to report a compile error instead, which
+stopped the whole crate, also for a harness that reaches another instance only
+in a contract clause. A call from the checked instance to another instance runs
+inside the check, so CBMC checks its writes against the frame of the checked
+instance, and Kani asserts the contract of the other instance (see "Recursion").
+
+The pick is static, so it can be wrong: code that does not run, or code of a
+verified stub that the pick leaves out although it runs, can make Kani enforce
+another instance than the one that the harness checks. The harness then fails at
+run time (see below), even if the instance that it checks respects its frame.
+This is a false failure, never a false pass. Running one verification per
+candidate instance, and passing if any run passes, would remove it, and is
+future work ([#5350](https://github.com/model-checking/kani/issues/5350)).
+
+A check of an instance that is not enforced must still fail, and the call graph
+also misses some instances. It has the edge to a function pointer or a trait
+object where the pointer or object is created. If the checked instance creates
+and returns a pointer to code that calls another instance, the harness can call
+it after the first check ended, and start a second check of an instance whose
+frame CBMC does not check. The call graph also does not link an `extern`
+declaration to the `#[no_mangle]` Rust function that defines it, so the harness
+can call another instance through the declaration, before any check, while the
+call graph only reaches it through the checked instance. So Kani checks this at
+run time. The compiler passes `enforced` from the body of every instance: it is
+the result of a hook that codegen resolves once it picked the enforced instance.
+`contract_check_mode` records that a check started. A call outside a contract
+clause that would start a second check, whatever its instance, and a first check
+of an instance that is not enforced, fail an assertion. Then the call checks the
+contract as the first call does. This is what CBMC already does for a second
+top-level call to the checked instance itself. The check ends when the check
+closure returns, before the function drops the arguments that the body does not
+consume. So a call from the `Drop` of such an argument, which is a recursive
+call in the program, is reported as a second check.
 
 ### User supplied harnesses
 

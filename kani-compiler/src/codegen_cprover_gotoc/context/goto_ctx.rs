@@ -21,6 +21,7 @@ use crate::codegen_cprover_gotoc::overrides::{
     GotocHooks, fn_hooks, has_quantifier_safety_check, quantifier_safety_check_error,
 };
 use crate::codegen_cprover_gotoc::utils::full_crate_name;
+use crate::kani_middle::kani_functions::KaniFunction;
 use crate::kani_middle::transform::BodyTransformation;
 use crate::kani_queries::QueryDb;
 use cbmc::goto_program::{
@@ -38,7 +39,7 @@ use rustc_middle::ty::layout::{
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_public::mir::Body;
 use rustc_public::mir::mono::Instance;
-use rustc_public::ty::{Allocation, PolyFnSig};
+use rustc_public::ty::{Allocation, FnDef, PolyFnSig};
 use rustc_span::Span;
 use rustc_span::respan;
 use rustc_span::span_bug;
@@ -119,6 +120,9 @@ pub struct GotocCtx<'tcx, 'r> {
     /// name of the program's function: their bodies lack the instrumentation of the program's
     /// executions, and they only call each other (see `declare_invariant_copies`).
     pub invariant_copies: HashMap<InternedString, InternedString>,
+    /// The instance of the function under contract verification whose `modifies` clause the
+    /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
+    pub enforced_contract_instance: Option<Instance>,
 }
 
 /// Constructor
@@ -128,8 +132,9 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         queries: QueryDb,
         machine_model: &MachineModel,
         transformer: &'r mut BodyTransformation,
+        kani_functions: &HashMap<KaniFunction, FnDef>,
     ) -> GotocCtx<'tcx, 'r> {
-        let fhks = fn_hooks();
+        let fhks = fn_hooks(kani_functions);
         let symbol_table = SymbolTable::new(machine_model.clone());
         let emit_vtable_restrictions = queries.args().emit_vtable_restrictions;
         GotocCtx {
@@ -155,6 +160,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             checked_quantifiers: HashSet::new(),
             quantifier_copies: HashMap::new(),
             invariant_copies: HashMap::new(),
+            enforced_contract_instance: None,
         }
     }
 

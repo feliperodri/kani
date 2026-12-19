@@ -13764,7 +13764,6 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                             KaniModel::EnterContractClause
                             | KaniModel::ExitContractClause
                             | KaniModel::InContractClause
-                            | KaniModel::ResetContractClauseDepth
                             | KaniModel::SetPanicsOnlyIf
                             | KaniModel::SetPanicsIf,
                         )) => continue,
