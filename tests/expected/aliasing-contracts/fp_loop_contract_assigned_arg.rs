@@ -4,24 +4,26 @@
 
 //! The body assigns its argument in a loop with a contract, so the contract's modifies wrapper
 //! captures it through a mutable reference: the loop's roots do not read through such a capture,
-//! and the proof fails closed (Miri: no undefined behavior).
+//! and the proof fails closed (Miri: no undefined behavior; the footprint names both reads).
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 
-#[kani::footprint(rd(v))]
-pub fn walk(mut v: &[u8]) -> usize {
-    let mut n = 0;
-    #[kani::loop_invariant(n <= 4)]
-    while !v.is_empty() && n < 4 {
-        v = &v[1..];
-        n += 1;
+#[kani::footprint(rd(a), rd(b))]
+pub fn pick<'a>(mut a: &'a u8, b: &'a u8) -> u8 {
+    let mut acc = 0u8;
+    let mut i = 0u8;
+    #[kani::loop_invariant(i <= 1)]
+    while i < 1 {
+        acc ^= *a;
+        a = b;
+        i += 1;
     }
-    n
+    acc
 }
 
-#[kani::proof_for_contract(walk)]
-fn check_walk() {
-    let string: [u8; 4] = kani::any();
-    let slice = kani::slice::any_slice_of_array(&string);
-    let _ = walk(slice);
+#[kani::proof_for_contract(pick)]
+fn check_pick() {
+    let x: u8 = kani::any();
+    let y: u8 = kani::any();
+    let _ = pick(&x, &y);
 }

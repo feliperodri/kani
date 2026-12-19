@@ -1,2 +1,2 @@
 Failed Checks: Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access
-Verification failed for - check_walk
+Verification failed for - check_pick
