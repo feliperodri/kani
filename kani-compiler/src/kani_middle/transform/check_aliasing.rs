@@ -201,6 +201,13 @@ const MSG_UNTRACKED_RETURN_RETAG: &str = "Kani's aliasing checks cannot check th
     reference or Box in the returned value is nested too deeply or comes after too many pointers \
     for them to track its tag, so they cannot perform the retag that Miri performs when it \
     copies the value into the caller's place";
+/// A reference or `Box` of a call's result past the pointers whose tags a call passes back to its
+/// caller (`MAX_RET_TAGS`, see `caller_return_retags`).
+const MSG_RETURN_TAG_LIMIT: &str = "Kani's aliasing checks cannot check this return: a reference \
+    or Box in the returned value comes after its first eight pointers, and a call passes back the \
+    tags of only the first eight pointers it returns, so the checks cannot perform the retag that \
+    Miri performs when it copies the value into the caller's place";
+const _: () = assert!(MAX_RET_TAGS == 8, "MSG_RETURN_TAG_LIMIT names the limit");
 /// A transmute whose source type holds references or `Box`es that the checks cannot match with the
 /// destination's pointers (see `source_view_retag`).
 const MSG_UNMODELED_TRANSMUTE: &str = "Kani's aliasing checks cannot check this transmute: Miri \
@@ -6743,7 +6750,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// `tags` are the destination's tags after the call: the tag local of each of its pointers
     /// (by path), which each retag replaces with its new tag. A pointer the tracked paths leave
     /// out, or one without a tag local, fails as unsupported where Miri retags it, as for the
-    /// return retags.
+    /// return retags; so does one past the first `MAX_RET_TAGS` pointers of the value, whose tag
+    /// the call does not pass back (`MSG_RETURN_TAG_LIMIT`).
     fn caller_return_retags(
         &self,
         body: &mut MutableBody,
@@ -6761,8 +6769,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             return;
         }
         let (paths, mut untracked) = self.copy_retag_paths(destination, dest_ty);
-        for path in paths {
+        // A call passes back the tags of the first `MAX_RET_TAGS` pointers it returns, in the
+        // order of `flat_paths`, which is that of `paths`: a reference or `Box` past them has no
+        // tag (the unknown one if the destination is not in memory), and fails closed with a
+        // message that names the limit.
+        let mut past_limit = vec![];
+        for (index, path) in paths.into_iter().enumerate() {
             let Some(kind) = self.retag_kind(dest_ty, &path) else { continue };
+            if index >= MAX_RET_TAGS {
+                match self.path_place_from(destination, dest_ty, &path) {
+                    Some((_, guard)) => past_limit.push(guard),
+                    None => untracked.push(vec![]),
+                }
+                continue;
+            }
             let tag_local =
                 tags.iter().find(|(tag_path, _)| *tag_path == path).map(|(_, local)| *local);
             match (tag_local, self.path_place_from(destination, dest_ty, &path)) {
@@ -6780,6 +6800,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
         }
         untracked_copy_retags(untracked, MSG_UNTRACKED_RETURN_RETAG, after);
+        untracked_copy_retags(past_limit, MSG_RETURN_TAG_LIMIT, after);
     }
 
     /// The retags at the caller's type of the arguments that the callee declares at another type.

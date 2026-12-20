@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this return: a reference or Box in the returned value comes after its first eight pointers, and a call passes back the tags of only the first eight pointers it returns, so the checks cannot perform the retag that Miri performs when it copies the value into the caller's place
+VERIFICATION:- FAILED
