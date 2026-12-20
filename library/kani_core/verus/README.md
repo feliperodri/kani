@@ -18,7 +18,7 @@ With Verus 0.2026.10.04.426d8b0 (Rust 1.98.1):
 verus library/kani_core/verus/aliasing_monitor.rs
 ```
 
-Expected: `verification results:: 198 verified, 0 errors`. Nothing in the proof is assumed, admitted or
+Expected: `verification results:: 207 verified, 0 errors`. Nothing in the proof is assumed, admitted or
 `external_body`.
 
 ## The watched-tag monitor
@@ -708,9 +708,9 @@ compute the sets that Miri's rules give.
 | `monitor_initialize` | one root tag, Active and initialized (`initial_spec`); its body also proves that it tracks the byte it is given (`initial_tracking`, see below) | 0 |
 | `monitor_covers` | `covers_spec`: the access's bytes contain the tracked byte, in integer arithmetic | 0 |
 | `monitor_new_borrow` | `retag_spec`: a child of `parent`, or the root of a wildcard tree, with Miri's `NewPermission` (inside and outside the range; protected references are never interior-mutable) | 0, 1, 7, 8, 9, 11 |
-| `monitor_apply` | `apply_refines`: the transitions of an access, given its local and foreign tags | 2-7, 9 |
-| `monitor_access` | `access_refines`: the access through a tag; from a wildcard tree, also Miri's wildcard access to the other trees | 2-7, 9, 11 |
-| `monitor_wildcard_access` | `wildcard_refines`: Miri's `perform_wildcard_access` on every tree (`wild_access`) | 11 |
+| `monitor_apply` | `apply_refines`: the transitions of an access, given its local and foreign tags; `ACCESS_WRITE_FROZEN` only for a write | 2-7, 9 |
+| `monitor_access` | `access_refines`: the access through a tag; from a wildcard tree, also Miri's wildcard access to the other trees; `ACCESS_WRITE_FROZEN` only for a write | 2-7, 9, 11 |
+| `monitor_wildcard_access` | `wildcard_refines`: Miri's `perform_wildcard_access` on every tree (`wild_access`); `ACCESS_WRITE_FROZEN` only for a write | 11 |
 | `monitor_dealloc` | `dealloc_refines`: a write through the pointer, then `ProtectedDealloc` for strong protectors | 10 |
 | `monitor_end_protector` | `end_protector_refines`: Miri's `perform_protector_end_access`, skipping the wildcard trees that may hang below the tag (`min_exposed_child`) | 9 |
 | `monitor_expose` | `expose_spec`: the pointer's own tag becomes exposed, a `Cell`'s too (Miri's `expose_tag`) | 11 |
@@ -737,10 +737,16 @@ access from the candidates before it, while Miri updates them as it visits the t
 monitor must not decide the other case. These are assertions about the state, not
 postconditions. They protect the guard, but do not constrain the returned code.
 
-Not covered: which undefined behavior code an access returns. `apply_refines` allows any of
+Which undefined behavior code an access returns: `apply_refines` allows any of
 `ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and `ACCESS_PROTECTOR`, and the compiler checks
-`ACCESS_WRITE_FROZEN` only after writes. Fixing the code needs a postcondition of
-`monitor_apply`, a change to its theorem.
+`ACCESS_WRITE_FROZEN` only after writes (`insert_access_checks` in `check_aliasing.rs`), so a
+read that returned it would go unreported. `monitor_apply`, `monitor_access` and
+`monitor_wildcard_access` also ensure that a read never returns `ACCESS_WRITE_FROZEN`, and so do
+the watched-tag monitor's functions whose results the instrumentation checks after an access
+(`watched_apply`, `watched_wildcard`, `watched_access`, `watched_access_hint` and
+`watched_loop_usable` of the mask code, which the footprint replay calls too, and the same
+functions of the other two versions). Which of the other two codes an undefined behavior returns
+is not fixed; the compiler checks both after every access.
 
 ## Loops with contracts
 
@@ -797,11 +803,15 @@ the theorems leave to the instrumentation and to tests:
   Their contracts since (`covers_spec`, the exact range test, and `initial_fields`) rule that
   mutant out. `monitor_initialize`'s contract still does not state the tracked byte or
   `exposed_values`.
-- The theorems do not fix which code an undefined behavior returns. `apply_refines` accepts
+- The theorems did not fix which code an undefined behavior returns. `apply_refines` accepts
   `ACCESS_WRITE_FROZEN` for a read, and the compiler checks that code only after writes
   (`insert_access_checks` in `check_aliasing.rs`). A monitor that reported a read through a
-  Disabled tag with that code passed Verus, and by the check insertion code Kani would
-  not report the read. No Kani build with such a monitor was run.
+  Disabled tag, or a foreign read of a protected Active tag, with that code passed Verus, and by
+  the check insertion code Kani would not report the read. The postcondition that a read never
+  returns `ACCESS_WRITE_FROZEN` now rejects both mutants (`monitor_apply` fails it). In the mask
+  code, the same mutants of the code and of its transcription were already rejected, by the
+  lemmas that tie its results to the `k`-slot code's (`lemma_mapply_code`, `lemma_musable`), and
+  the new postconditions reject them too.
 - No theorem uses `monitor_wildcard_settle`, and its contract restates its code. When an
   otherwise successful wildcard access changes the candidate masks outside the source tree, the
   monitor returns `ACCESS_UNKNOWN_WILDCARD`, which fails as unsupported. A monitor without that
@@ -831,9 +841,11 @@ the theorems leave to the instrumentation and to tests:
   harness entry. `EXPOSED_TAG` must reach the
   monitor only after `monitor_note_exposed`.
 - That the instrumentation checks every code an undefined behavior can return after the access
-  that returns it. The theorems allow any of `ACCESS_INVALIDATED`, `ACCESS_WRITE_FROZEN` and
-  `ACCESS_PROTECTOR` for any access. The compiler checks `ACCESS_WRITE_FROZEN` only after writes;
-  the monitor returns it only for writes.
+  that returns it: `ACCESS_INVALIDATED` and `ACCESS_PROTECTOR` (any of which the theorems allow
+  for any access) after every access, and `ACCESS_WRITE_FROZEN` (which the monitors return only
+  for a write, proved above) after writes; and that the wrappers pass the monitor the same
+  `is_write` as the check uses (in `aliasing.rs`, `aliasing_watched.rs` and the footprint
+  replay, a deallocation is a write, and the other accesses pass the access's own flag).
 - That a wildcard access the monitor decides has Miri's result. The theorems compare it with
   `wild_access`, which computes every tag's relatedness from the candidates before the access,
   while Miri updates the candidates as it traverses a tree. The monitor returns
