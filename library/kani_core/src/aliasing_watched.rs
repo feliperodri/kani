@@ -827,10 +827,18 @@ macro_rules! kani_aliasing_watched {
             tag1: u8,
             tag2: u8,
             tag3: u8,
+            tag4: u8,
+            tag5: u8,
+            tag6: u8,
+            tag7: u8,
             _fresh0: bool,
             _fresh1: bool,
             _fresh2: bool,
             _fresh3: bool,
+            _fresh4: bool,
+            _fresh5: bool,
+            _fresh6: bool,
+            _fresh7: bool,
         ) {
             if wcalls!(spec) != 0 {
                 return;
@@ -839,7 +847,7 @@ macro_rules! kani_aliasing_watched {
             wcalls!(ret_method = method);
             wcalls!(ret_addr = addr);
             wcalls!(ret_sig = sig);
-            wcalls!(ret_tags = [tag0, tag1, tag2, tag3]);
+            wcalls!(ret_tags = [tag0, tag1, tag2, tag3, tag4, tag5, tag6, tag7]);
         }
 
         /// The watched-tag monitor drops no tag.

@@ -1613,8 +1613,11 @@ macro_rules! kani_aliasing_monitor {
                 final(s).tracked_object_id == old(s).tracked_object_id,
                 final(s).tracked_offset == old(s).tracked_offset,
         ))]
+        // Eight returned tags make one long chain of conditions to prove.
+        #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+        #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_return"))]
-        pub fn monitor_return(s: &mut MonitorState, frame_count: u8, kept: [u8; 4]) {
+        pub fn monitor_return(s: &mut MonitorState, frame_count: u8, kept: [u8; 8]) {
             // The function created no tag that is still alive: nothing to drop or unprotect.
             // Most returns are of this kind, and the test is concrete on most paths.
             if s.count <= frame_count {
@@ -1634,18 +1637,40 @@ macro_rules! kani_aliasing_monitor {
             }
             #[cfg(verus_keep_ghost)]
             proof_decl! { let ghost s1 = *s; }
+            // The test against `MAX_TAGS` first, as in `monitor_return_frame`: concrete for the
+            // unknown tag of a missing pointer.
             let mut count = frame_count;
-            if frame_count <= kept[0] && kept[0] < s.count && count <= kept[0] {
+            if kept[0] < MAX_TAGS && frame_count <= kept[0] && kept[0] < s.count && count <= kept[0]
+            {
                 count = kept[0] + 1;
             }
-            if frame_count <= kept[1] && kept[1] < s.count && count <= kept[1] {
+            if kept[1] < MAX_TAGS && frame_count <= kept[1] && kept[1] < s.count && count <= kept[1]
+            {
                 count = kept[1] + 1;
             }
-            if frame_count <= kept[2] && kept[2] < s.count && count <= kept[2] {
+            if kept[2] < MAX_TAGS && frame_count <= kept[2] && kept[2] < s.count && count <= kept[2]
+            {
                 count = kept[2] + 1;
             }
-            if frame_count <= kept[3] && kept[3] < s.count && count <= kept[3] {
+            if kept[3] < MAX_TAGS && frame_count <= kept[3] && kept[3] < s.count && count <= kept[3]
+            {
                 count = kept[3] + 1;
+            }
+            if kept[4] < MAX_TAGS && frame_count <= kept[4] && kept[4] < s.count && count <= kept[4]
+            {
+                count = kept[4] + 1;
+            }
+            if kept[5] < MAX_TAGS && frame_count <= kept[5] && kept[5] < s.count && count <= kept[5]
+            {
+                count = kept[5] + 1;
+            }
+            if kept[6] < MAX_TAGS && frame_count <= kept[6] && kept[6] < s.count && count <= kept[6]
+            {
+                count = kept[6] + 1;
+            }
+            if kept[7] < MAX_TAGS && frame_count <= kept[7] && kept[7] < s.count && count <= kept[7]
+            {
+                count = kept[7] + 1;
             }
             if count < s.count {
                 #[cfg(verus_keep_ghost)]
@@ -1694,8 +1719,11 @@ macro_rules! kani_aliasing_monitor {
                 final(s).tracked_object_id == old(s).tracked_object_id,
                 final(s).tracked_offset == old(s).tracked_offset,
         ))]
+        // Eight returned tags make one long chain of conditions to prove.
+        #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+        #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_return_frame"))]
-        pub fn monitor_return_frame(s: &mut MonitorState, frame_count: u8, kept: [u8; 4]) {
+        pub fn monitor_return_frame(s: &mut MonitorState, frame_count: u8, kept: [u8; 8]) {
             if s.count <= frame_count {
                 // `count == frame_count`: the function created no tag that is still alive.
                 s.count = frame_count;
@@ -1733,6 +1761,22 @@ macro_rules! kani_aliasing_monitor {
             if kept[3] < MAX_TAGS && frame_count <= kept[3] && kept[3] < s.count && count <= kept[3]
             {
                 count = kept[3] + 1;
+            }
+            if kept[4] < MAX_TAGS && frame_count <= kept[4] && kept[4] < s.count && count <= kept[4]
+            {
+                count = kept[4] + 1;
+            }
+            if kept[5] < MAX_TAGS && frame_count <= kept[5] && kept[5] < s.count && count <= kept[5]
+            {
+                count = kept[5] + 1;
+            }
+            if kept[6] < MAX_TAGS && frame_count <= kept[6] && kept[6] < s.count && count <= kept[6]
+            {
+                count = kept[6] + 1;
+            }
+            if kept[7] < MAX_TAGS && frame_count <= kept[7] && kept[7] < s.count && count <= kept[7]
+            {
+                count = kept[7] + 1;
             }
             if count < s.count {
                 #[cfg(verus_keep_ghost)]

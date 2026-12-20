@@ -2442,7 +2442,7 @@ proof fn lemma_end_protector_spec(s0: MonitorState, s: MonitorState, p: u64, d: 
 /// the tags created before it, and the ones up to the last returned tag it created.
 pub open spec fn kept_count(count: nat, frame: nat, kept: Seq<u8>) -> nat {
     let step = |c: nat, k: u8| if frame <= k && (k as nat) < count && c <= k { k as nat + 1 } else { c };
-    let c = step(step(step(step(frame, kept[0]), kept[1]), kept[2]), kept[3]);
+    let c = step(step(step(step(step(step(step(step(frame, kept[0]), kept[1]), kept[2]), kept[3]), kept[4]), kept[5]), kept[6]), kept[7]);
     if c < count { c } else { count }
 }
 
@@ -2472,7 +2472,7 @@ pub open spec fn return_spec(a: AbsState, b: AbsState, frame: nat, kept: Seq<u8>
 }
 
 #[verifier::rlimit(100)]
-proof fn lemma_return(s0: MonitorState, s1: MonitorState, s: MonitorState, frame: u8, kept: [u8; 4],
+proof fn lemma_return(s0: MonitorState, s1: MonitorState, s: MonitorState, frame: u8, kept: [u8; 8],
     count: u8)
     requires
         monitor_wf(&s0),
@@ -2490,7 +2490,8 @@ proof fn lemma_return(s0: MonitorState, s1: MonitorState, s: MonitorState, frame
         },
         count as nat == {
             let step = |c: nat, k: u8| if frame <= k && k < s0.count && c <= k { k as nat + 1 } else { c };
-            step(step(step(step(frame as nat, kept[0]), kept[1]), kept[2]), kept[3])
+            step(step(step(step(step(step(step(step(frame as nat, kept[0]), kept[1]), kept[2]), kept[3]), kept[4]),
+                kept[5]), kept[6]), kept[7])
         },
         // Unreachable tags are dropped, unless one was exposed.
         s == if count < s1.count && (s1.exposed | s1.stored) & !(((1u64 << count) - 1u64) as u64) == 0 {
@@ -2640,8 +2641,8 @@ proof fn lemma_return(s0: MonitorState, s1: MonitorState, s: MonitorState, frame
 pub proof fn lemma_return_not_fresh(a: AbsState, b: AbsState, frame: nat, kept: Seq<u8>,
     passed: Seq<u8>)
     requires
-        kept.len() == 4, passed.len() == 4, a.count <= 64,
-        forall|i: int| 0 <= i < 4 ==> passed[i] == kept[i] || (passed[i] == UNKNOWN_TAG
+        kept.len() == 8, passed.len() == 8, a.count <= 64,
+        forall|i: int| 0 <= i < 8 ==> passed[i] == kept[i] || (passed[i] == UNKNOWN_TAG
             && !(frame <= kept[i] as nat && (kept[i] as nat) < a.count)),
     ensures
         kept_count(a.count, frame, passed) == kept_count(a.count, frame, kept),
@@ -2653,13 +2654,25 @@ pub proof fn lemma_return_not_fresh(a: AbsState, b: AbsState, frame: nat, kept: 
     assert(passed[1] == kept[1] || (passed[1] == UNKNOWN_TAG && !(frame <= kept[1] as nat && (kept[1] as nat) < a.count)));
     assert(passed[2] == kept[2] || (passed[2] == UNKNOWN_TAG && !(frame <= kept[2] as nat && (kept[2] as nat) < a.count)));
     assert(passed[3] == kept[3] || (passed[3] == UNKNOWN_TAG && !(frame <= kept[3] as nat && (kept[3] as nat) < a.count)));
+    assert(passed[4] == kept[4] || (passed[4] == UNKNOWN_TAG && !(frame <= kept[4] as nat && (kept[4] as nat) < a.count)));
+    assert(passed[5] == kept[5] || (passed[5] == UNKNOWN_TAG && !(frame <= kept[5] as nat && (kept[5] as nat) < a.count)));
+    assert(passed[6] == kept[6] || (passed[6] == UNKNOWN_TAG && !(frame <= kept[6] as nat && (kept[6] as nat) < a.count)));
+    assert(passed[7] == kept[7] || (passed[7] == UNKNOWN_TAG && !(frame <= kept[7] as nat && (kept[7] as nat) < a.count)));
     let c0 = step(frame, kept[0]);
     let c1 = step(c0, kept[1]);
     let c2 = step(c1, kept[2]);
+    let c3 = step(c2, kept[3]);
+    let c4 = step(c3, kept[4]);
+    let c5 = step(c4, kept[5]);
+    let c6 = step(c5, kept[6]);
     assert(step(frame, passed[0]) == c0);
     assert(step(c0, passed[1]) == c1);
     assert(step(c1, passed[2]) == c2);
-    assert(step(c2, passed[3]) == step(c2, kept[3]));
+    assert(step(c2, passed[3]) == c3);
+    assert(step(c3, passed[4]) == c4);
+    assert(step(c4, passed[5]) == c5);
+    assert(step(c5, passed[6]) == c6);
+    assert(step(c6, passed[7]) == step(c6, kept[7]));
 }
 
 /// Whether the root tag is stored decides nothing at a return: for a frame that starts at tag 1
@@ -2687,9 +2700,13 @@ pub proof fn lemma_return_root_stored(a: AbsState, b: AbsState, a2: AbsState, fr
     let c1 = step(c0, kept[1]);
     let c2 = step(c1, kept[2]);
     let c3 = step(c2, kept[3]);
-    assert(c3 >= frame);
+    let c4 = step(c3, kept[4]);
+    let c5 = step(c4, kept[5]);
+    let c6 = step(c5, kept[6]);
+    let c7 = step(c6, kept[7]);
+    assert(c7 >= frame);
     let c = kept_count(a.count, frame, kept);
-    assert(c == if c3 < a.count { c3 } else { a.count });
+    assert(c == if c7 < a.count { c7 } else { a.count });
     assert(kept_count(a2.count, frame, kept) == c);
     // The tags that decide whether all are kept are at least `c`, which is at least 1 whenever
     // there are any.
@@ -3615,7 +3632,7 @@ pub proof fn lemma_loop_return(e: AbsState, a: AbsState, b: AbsState, frame: nat
     roots: ISet<nat>)
     requires
         loop_rel(e, a, roots), return_spec(a, b, frame, kept), e.count <= frame <= a.count,
-        frame < 64, kept.len() == 4,
+        frame < 64, kept.len() == 8,
     ensures loop_rel(e, b, roots),
 {
     assert(kept_count(a.count, frame, kept) >= frame);
@@ -3625,18 +3642,22 @@ pub proof fn lemma_loop_return(e: AbsState, a: AbsState, b: AbsState, frame: nat
 }
 
 /// A return when no tag at or above the frame exists changes nothing.
-proof fn lemma_return_nothing(s: MonitorState, frame: u8, kept: [u8; 4])
+proof fn lemma_return_nothing(s: MonitorState, frame: u8, kept: [u8; 8])
     requires monitor_wf(&s), frame >= 1, s.count <= frame,
     ensures return_spec(abstraction(&s), abstraction(&s), frame as nat, kept@),
 {
     let a = abstraction(&s);
     let k = kept@;
-    assert(k.len() == 4);
+    assert(k.len() == 8);
     let step = |c: nat, x: u8| if frame as nat <= x && (x as nat) < a.count && c <= x { x as nat + 1 } else { c };
     assert(step(frame as nat, k[0]) == frame as nat);
     assert(step(step(frame as nat, k[0]), k[1]) == frame as nat);
     assert(step(step(step(frame as nat, k[0]), k[1]), k[2]) == frame as nat);
     assert(step(step(step(step(frame as nat, k[0]), k[1]), k[2]), k[3]) == frame as nat);
+    assert(step(step(step(step(step(frame as nat, k[0]), k[1]), k[2]), k[3]), k[4]) == frame as nat);
+    assert(step(step(step(step(step(step(frame as nat, k[0]), k[1]), k[2]), k[3]), k[4]), k[5]) == frame as nat);
+    assert(step(step(step(step(step(step(step(frame as nat, k[0]), k[1]), k[2]), k[3]), k[4]), k[5]), k[6]) == frame as nat);
+    assert(step(step(step(step(step(step(step(step(frame as nat, k[0]), k[1]), k[2]), k[3]), k[4]), k[5]), k[6]), k[7]) == frame as nat);
     assert(kept_count(a.count, frame as nat, k) == a.count);
     assert forall|t: nat| t < a.count implies node_eq(#[trigger] a.nodes[t],
         if frame < 64 && t >= frame { unprotect(a.nodes[t]) } else { a.nodes[t] }) by {

@@ -352,7 +352,7 @@ The checks give up (the inconclusive failure above) on:
   first 64 bytes of the referent;
 - references and `Box`es they cannot retag: more than 8 levels deep in a value, after its first 16
   pointers, inside a slice or trait object passed by value, or past the first 8 pointers in the
-  arguments of a call (4 in its returned value);
+  arguments of a call or in its returned value;
 - accesses through pointers created from integers into an allocation that has more exposed
   pointers than there are exposure slots (three; `KANI_ALIASING_EXPOSE_SLOTS` sets up to four);
 - references created from integers past the 13 trees (rule 7) that the checks follow per

@@ -129,8 +129,10 @@ const ACCESS_UNKNOWN_MANY_EXPOSED: u8 = 9;
 const MSG_UNKNOWN_MANY_EXPOSED: &str = "Kani's aliasing checks cannot check this access through \
     pointers created from integers: more pointers into this allocation were exposed than the \
     watched-tag monitor follows";
+/// Number of pointers in the arguments, and in the returned value, of a call whose tags are
+/// passed between caller and callee (`MAX_ARG_TAGS`, `MAX_RET_TAGS` in `kani_aliasing!`).
 const MAX_ARG_TAGS: usize = 8;
-const MAX_RET_TAGS: usize = 4;
+const MAX_RET_TAGS: usize = 8;
 
 const MSG_INVALIDATED: &str = "Undefined Behavior: memory accessed through a reference or pointer \
     whose borrow was invalidated by a conflicting access (aliasing checks)";

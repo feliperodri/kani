@@ -30,12 +30,12 @@ macro_rules! kani_aliasing {
         /// Number of pointers in the arguments, and in the returned value, of a direct call
         /// whose tags are passed between caller and callee.
         const MAX_ARG_TAGS: usize = 8;
-        const MAX_RET_TAGS: usize = 4;
+        const MAX_RET_TAGS: usize = 8;
         // The array fields of `CallState` spell these lengths as literals: with
         // `generic_const_exprs`, which the `kani` crate enables, a named constant there makes
         // rustc ICE when another crate computes the layout of `CALL_STATE`
         // (tests/script-based-pre/kani_lib_dep).
-        const _: () = assert!(MAX_ARG_TAGS == 8 && MAX_RET_TAGS == 4);
+        const _: () = assert!(MAX_ARG_TAGS == 8 && MAX_RET_TAGS == 8);
 
         // The failure of an access to, or a reference to, an unsized place whose size the checks
         // cannot compute: its metadata is invalid (the size exceeds `isize::MAX`, which Miri
@@ -87,7 +87,7 @@ macro_rules! kani_aliasing {
             ret_addr: u64,
             /// The key of that function's signature (0 if the checks cannot name it).
             ret_sig: u64,
-            ret_tags: [u8; 4],
+            ret_tags: [u8; 8],
             /// Incremented when memory may have been written without instrumentation: it is
             /// part of every object's epoch.
             generation: u8,
@@ -1189,10 +1189,18 @@ macro_rules! kani_aliasing {
             tag1: u8,
             tag2: u8,
             tag3: u8,
+            tag4: u8,
+            tag5: u8,
+            tag6: u8,
+            tag7: u8,
             fresh0: bool,
             fresh1: bool,
             fresh2: bool,
             fresh3: bool,
+            fresh4: bool,
+            fresh5: bool,
+            fresh6: bool,
+            fresh7: bool,
         ) {
             // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
             if calls!(spec) != 0 {
@@ -1202,7 +1210,7 @@ macro_rules! kani_aliasing {
             calls!(ret_method = method);
             calls!(ret_addr = addr);
             calls!(ret_sig = sig);
-            calls!(ret_tags = [tag0, tag1, tag2, tag3]);
+            calls!(ret_tags = [tag0, tag1, tag2, tag3, tag4, tag5, tag6, tag7]);
             // A function that creates no tags passes `UNKNOWN_TAG` as its frame count: it drops
             // nothing (`monitor_return` keeps every tag then).
             if frame_count > MAX_TAGS {
@@ -1223,12 +1231,18 @@ macro_rules! kani_aliasing {
             // created for the call). Checked rather than assumed: if it did not hold, the
             // checks could not tell which tags the function created. So is each `fresh_i`.
             // Fails as unsupported, never passes: the return is then not checked.
+            // A tag past `MAX_TAGS` is no tag (`count` never exceeds it): tested first, the
+            // test is concrete for the unknown tag that a missing pointer passes.
             if !(frame_count >= 1
                 && frame_count <= s.count
-                && (fresh0 || !(frame_count <= tag0 && tag0 < s.count))
-                && (fresh1 || !(frame_count <= tag1 && tag1 < s.count))
-                && (fresh2 || !(frame_count <= tag2 && tag2 < s.count))
-                && (fresh3 || !(frame_count <= tag3 && tag3 < s.count)))
+                && (fresh0 || tag0 >= MAX_TAGS || !(frame_count <= tag0 && tag0 < s.count))
+                && (fresh1 || tag1 >= MAX_TAGS || !(frame_count <= tag1 && tag1 < s.count))
+                && (fresh2 || tag2 >= MAX_TAGS || !(frame_count <= tag2 && tag2 < s.count))
+                && (fresh3 || tag3 >= MAX_TAGS || !(frame_count <= tag3 && tag3 < s.count))
+                && (fresh4 || tag4 >= MAX_TAGS || !(frame_count <= tag4 && tag4 < s.count))
+                && (fresh5 || tag5 >= MAX_TAGS || !(frame_count <= tag5 && tag5 < s.count))
+                && (fresh6 || tag6 >= MAX_TAGS || !(frame_count <= tag6 && tag6 < s.count))
+                && (fresh7 || tag7 >= MAX_TAGS || !(frame_count <= tag7 && tag7 < s.count)))
             {
                 super::unsupported(
                     "Kani's aliasing checks do not support this return, so they cannot check \
@@ -1242,6 +1256,10 @@ macro_rules! kani_aliasing {
                 if fresh1 { tag1 } else { UNKNOWN_TAG },
                 if fresh2 { tag2 } else { UNKNOWN_TAG },
                 if fresh3 { tag3 } else { UNKNOWN_TAG },
+                if fresh4 { tag4 } else { UNKNOWN_TAG },
+                if fresh5 { tag5 } else { UNKNOWN_TAG },
+                if fresh6 { tag6 } else { UNKNOWN_TAG },
+                if fresh7 { tag7 } else { UNKNOWN_TAG },
             ];
             monitor_return_frame(s, frame_count, kept);
         }
