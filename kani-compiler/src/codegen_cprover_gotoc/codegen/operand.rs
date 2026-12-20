@@ -1,5 +1,6 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
+use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::utils::slice_fat_ptr;
@@ -672,7 +673,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
 
         // The global static variable may not be in the symbol table if we are dealing
         // with a promoted constant.
-        let _var = self.ensure_global_var_init(
+        let aliasing = self.queries.args().ub_check.contains(&ExtraChecks::Aliasing);
+        let var = self.ensure_global_var_init(
             &name,
             false, //TODO is this correct?
             (is_definitely_const || alloc.mutability == Mutability::Not) && !has_interior_mutabity,
@@ -680,6 +682,17 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             loc,
             init_fn,
         );
+        // CBMC gives hidden objects no shadow memory: with the aliasing checks, the pointers in a
+        // constant's memory have their tags there (`AliasingShadowDecl`).
+        if aliasing {
+            var.set_is_hidden(false);
+        }
+        // Memory that rustc interned as immutable (`kani::mem::is_read_only_object`): a
+        // constant's, a promoted value's, a literal's, a static's without interior mutability, and
+        // the memory those point to.
+        if alloc.mutability == Mutability::Not {
+            self.read_only_globals.insert(name.as_str().into());
+        }
     }
 
     /// This is an internal helper function for `codegen_alloc_in_memory`.

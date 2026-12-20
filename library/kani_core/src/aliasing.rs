@@ -150,6 +150,28 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "KaniAliasingCallState"]
         static mut RUN_STARTED: bool = false;
 
+        /// The result of a write to read-only memory that no borrow rule forbids (see
+        /// `read_only_write`), after the monitors' results and the footprints' (10 to 12).
+        const ACCESS_READ_ONLY: u8 = 13;
+
+        /// Whether the tracked byte is in read-only memory (`mem::is_read_only_object` of the
+        /// tracked object, which the initialization of either monitor sets): a write to it is
+        /// undefined behavior whatever the tag (see `read_only_write`).
+        #[kanitool::fn_marker = "KaniAliasingCallState"]
+        static mut TRACKED_READ_ONLY: bool = false;
+
+        /// The result of a write to the tracked byte whose result by the borrow rules is `code`:
+        /// `ACCESS_READ_ONLY` if the tracked byte is in read-only memory and the rules allow the
+        /// write. Miri rejects any write to such memory before its borrow tracker sees it
+        /// ("writing to allocN which is read-only"): through a pointer with the root tag of its
+        /// target, such as one that a constant or a global's initial data holds, or one derived
+        /// from it by a copy or a reborrow, the rules alone allow it. A result that breaks a rule
+        /// or that the rules cannot decide stays.
+        fn read_only_write(code: u8, is_write: bool) -> u8 {
+            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };
+            if is_write & (code == ACCESS_OK) & read_only { ACCESS_READ_ONLY } else { code }
+        }
+
         /// The start of a harness: the checks' state is initialized once per execution, at the
         /// harness that the run verifies. A harness that the run calls as a function would
         /// initialize it again (a new tracked byte, empty slots, the footprint state's flags
@@ -197,7 +219,9 @@ macro_rules! kani_aliasing {
             shadow_decl();
             // `any_raw` is a hook, which the checks do not instrument; `any` is not, and its
             // instrumentation would run the monitor before its state is initialized.
-            monitor_initialize(state!(), super::any_raw(), super::any_raw());
+            let obj: usize = super::any_raw();
+            monitor_initialize(state!(), obj, super::any_raw());
+            unsafe { *(&raw mut TRACKED_READ_ONLY) = super::mem::is_read_only_object(obj) };
             calls!(call_callee = 0);
             calls!(call_sig = 0);
             calls!(ret_callee = 0);
@@ -508,11 +532,12 @@ macro_rules! kani_aliasing {
                 return ACCESS_OK;
             }
             if !s.exposed_values {
-                return if tag < s.count {
+                let code = if tag < s.count {
                     monitor_access(s, tag, is_write)
                 } else {
                     ACCESS_UNKNOWN_TAG
                 };
+                return read_only_write(code, is_write);
             }
             // Pointers created from integers may exist: the access may choose among, or be
             // foreign to, the exposed tags, which must be those of the tracked object only
@@ -527,7 +552,7 @@ macro_rules! kani_aliasing {
                 ACCESS_UNKNOWN_TAG
             };
             s.exposed = all;
-            code
+            read_only_write(code, is_write)
         }
 
         // Tags of pointers stored in memory live in CBMC's shadow memory, through the hooks
@@ -541,7 +566,11 @@ macro_rules! kani_aliasing {
         // intrinsics, and writes of large values, bump the epoch of the object they write, kept
         // on its first word, or the generation if that object starts with a large union (see
         // `aliasing_union_object`). A load accepts the tag only if all of this checks out;
-        // otherwise the tag is unknown.
+        // otherwise the tag is unknown. The words of a global object start with the root tag
+        // recorded at epoch 0 (the compiler declares the fields so, `AliasingShadowDecl`): the
+        // pointers of a global's initial value point to their targets with their roots. A heap
+        // object starts the same way, and its allocation forgets it (the compiler bumps its epoch
+        // after the call); a local starts with no tag.
         //
         // This relies on every write to memory being instrumented. Loop contracts (whose
         // assigns CBMC havocs) and C functions write memory without instrumentation: the
@@ -859,6 +888,25 @@ macro_rules! kani_aliasing {
             let obj = super::mem::pointer_object(thin);
             let offset = super::mem::pointer_offset(thin);
             aliasing_access_bytes(tag, obj, offset, size, is_write)
+        }
+
+        /// The read-only check of an atomic load of a `T` at `ptr` that needs writable memory: one
+        /// whose ordering is not `Relaxed`, or that is wider than a pointer (the compiler calls this
+        /// for those only, `atomic_load_writable`). Miri rejects such a load on read-only memory
+        /// before its borrow tracker sees it ("non-relaxed atomic load operations cannot be
+        /// performed on read-only memory", "large atomic load operations ..."), whatever the tag;
+        /// its Tree Borrows access stays a read. `ACCESS_READ_ONLY` if `ptr` points into read-only
+        /// memory (`mem::is_read_only_object`): the object's answer, which does not depend on the
+        /// tracked byte or on the monitor's state.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingAtomicLoadWritableModel"]
+        fn aliasing_atomic_load_writable<T>(ptr: *const T) -> u8 {
+            // Specifications (loop invariants, contract clauses) are not checked.
+            if calls!(spec) != 0 {
+                return ACCESS_OK;
+            }
+            let obj = super::mem::pointer_object(ptr);
+            if super::mem::is_read_only_object(obj) { ACCESS_READ_ONLY } else { ACCESS_OK }
         }
 
         /// Access `count` values of type `T` at `ptr` through `tag`, as memory intrinsics such as

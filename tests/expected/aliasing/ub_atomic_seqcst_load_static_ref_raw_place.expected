@@ -1,0 +1,2 @@
+Failed Checks: Undefined Behavior: atomic load of read-only memory with an ordering other than `Relaxed` or wider than a pointer, which needs writable memory (aliasing checks)
+VERIFICATION:- FAILED

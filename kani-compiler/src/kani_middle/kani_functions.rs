@@ -82,6 +82,8 @@ pub enum KaniModel {
     AliasingAccessCount,
     #[strum(serialize = "AliasingAccessUnsizedModel")]
     AliasingAccessUnsized,
+    #[strum(serialize = "AliasingAtomicLoadWritableModel")]
+    AliasingAtomicLoadWritable,
     #[strum(serialize = "AliasingCellIndexModel")]
     AliasingCellIndex,
     #[strum(serialize = "AliasingArgTagModel")]
@@ -607,6 +609,8 @@ pub enum KaniHook {
     IdataPointsInto,
     #[strum(serialize = "InertObjectHook")]
     InertObject,
+    #[strum(serialize = "ReadOnlyObjectHook")]
+    ReadOnlyObject,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]

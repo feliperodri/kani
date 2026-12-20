@@ -751,6 +751,54 @@ impl GotocHook for InertObject {
     }
 }
 
+/// The goto function that answers `kani::mem::is_read_only_object`.
+pub const READ_ONLY_OBJECT_FN: &str = "__kani_read_only_object";
+
+/// Whether an object ID is that of a global whose memory is read-only
+/// (`kani::mem::is_read_only_object`): a call of the goto function `READ_ONLY_OBJECT_FN`, which
+/// `GotocCtx::codegen_read_only_object_fn` defines once the whole harness is codegened, when every
+/// global has its symbol.
+struct ReadOnlyObject;
+impl GotocHook for ReadOnlyObject {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let obj = fargs.pop().unwrap().cast_to(Type::size_t());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let function = gcx.declare_read_only_object_fn(loc);
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(function.call(vec![obj]).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
 /// The goto function that answers `kani::mem::idata_points_into`.
 pub const IDATA_POINTS_INTO_FN: &str = "__kani_idata_points_into";
 
@@ -870,6 +918,72 @@ impl GotocCtx<'_, '_> {
         stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
         self.symbol_table
             .update_fn_declaration_with_definition(INERT_OBJECT_FN, Stmt::block(stmts, loc));
+    }
+
+    /// The goto function `READ_ONLY_OBJECT_FN`, declared without a body: the body comes once the
+    /// whole harness is codegened (`codegen_read_only_object_fn`).
+    fn declare_read_only_object_fn(&mut self, loc: Location) -> Expr {
+        self.uses_read_only_object = true;
+        let symbol = self.ensure(READ_ONLY_OBJECT_FN, |gcx, name| {
+            let ident = format!("{name}::obj");
+            let param =
+                GotoSymbol::variable(&ident, "obj", Type::size_t(), loc).with_is_parameter(true);
+            gcx.symbol_table.insert(param);
+            let typ = Type::code(
+                vec![Type::size_t().as_parameter(Some(ident.into()), Some("obj".into()))],
+                Type::c_bool(),
+            );
+            GotoSymbol::function(name, typ, None, name, loc)
+        });
+        Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The body of `READ_ONLY_OBJECT_FN`, if the harness calls it: whether `obj` is the object of
+    /// a global whose allocation rustc interned as immutable (`codegen_alloc_in_memory` records
+    /// them): the memory of a constant, a promoted value or a literal, a static without interior
+    /// mutability, and the memory that such a global's initial data points to. Miri rejects every
+    /// write to it ("writing to allocN which is read-only"); a thread-local of that kind counts
+    /// too, which a program can only name through a shared reference, so every write to it is
+    /// undefined behavior in Miri either way. One test per global, in a flat sequence of
+    /// statements.
+    pub fn codegen_read_only_object_fn(&mut self) {
+        if !self.uses_read_only_object {
+            return;
+        }
+        let symbol = self.symbol_table.lookup(READ_ONLY_OBJECT_FN).unwrap().clone();
+        let loc = symbol.location;
+        let obj = Expr::symbol_expression(format!("{READ_ONLY_OBJECT_FN}::obj"), Type::size_t());
+        let globals: Vec<(InternedString, Type)> = self
+            .read_only_globals
+            .iter()
+            .filter_map(|name| {
+                let sym = self.symbol_table.lookup(*name)?;
+                Some((*name, sym.typ.clone()))
+            })
+            .collect();
+        let mut stmts: Vec<Stmt> = globals
+            .into_iter()
+            .map(|(name, typ)| {
+                // CBMC's linker needs a location on a symbol expression whose symbol the C
+                // library may define too.
+                let object = Expr::pointer_object(
+                    Expr::symbol_expression(name, typ)
+                        .with_location(loc)
+                        .address_of()
+                        .cast_to(Type::void_pointer()),
+                )
+                .cast_to(Type::size_t());
+                Stmt::if_then_else(
+                    obj.clone().eq(object),
+                    Stmt::ret(Some(Expr::c_true()), loc),
+                    None,
+                    loc,
+                )
+            })
+            .collect();
+        stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(READ_ONLY_OBJECT_FN, Stmt::block(stmts, loc));
     }
 
     /// The goto function `IDATA_POINTS_INTO_FN`, declared without a body: the body comes once the
@@ -1189,6 +1303,10 @@ const ALIASING_SHADOW_FIELDS: [&str; 5] = [
     "kani_alias_epoch",
 ];
 const ALIASING_SHADOW_OBJECT_FIELD: usize = 4;
+/// The initial values of `ALIASING_SHADOW_FIELDS` for global (and heap) objects: the root tag
+/// stored at epoch 0 (the tag plus one and its complement, the epoch and its complement, the
+/// object's epoch; see `AliasingShadowDecl`).
+const ALIASING_SHADOW_GLOBAL_INITS: [u8; 5] = [1, !1, 0, !0, 0];
 
 /// A CBMC shadow-memory built-in, declared in the symbol table so that `goto-cc` finds it.
 fn shadow_builtin(gcx: &mut GotocCtx, name: &str, ret: Type, loc: Location) -> Expr {
@@ -1202,7 +1320,15 @@ fn shadow_builtin(gcx: &mut GotocCtx, name: &str, ret: Type, loc: Location) -> E
 }
 
 /// Declares the aliasing checks' shadow-memory fields, for every object
-/// (`__CPROVER_field_decl_global` and `__CPROVER_field_decl_local`), initialized to 0.
+/// (`__CPROVER_field_decl_global` and `__CPROVER_field_decl_local`). A local's are 0: a word no
+/// store wrote holds no tag. A global object's (and a heap object's: CBMC gives both the global
+/// fields) hold the root tag as a store at epoch 0 records it (`watched_tag_record(0, 0)`): the
+/// pointers in a global's initial value point to their targets with the targets' root tags, as
+/// Miri places them (`adjust_alloc_root_pointer`), and no instrumented store wrote them. The
+/// instrumentation forgets the tags of a new heap object where it is allocated, a write without
+/// a tag (a C function, a loop contract's havoc) forgets them, and a load accepts a tag only at
+/// the epoch it was stored at, so the root tag is only found where a global's initial pointer
+/// still is.
 struct AliasingShadowDecl;
 impl GotocHook for AliasingShadowDecl {
     fn hook_applies(
@@ -1230,11 +1356,16 @@ impl GotocHook for AliasingShadowDecl {
         // call to a function without a body fails an unwinding assertion. They go on a branch
         // that no execution reaches.
         let mut stmts = vec![Stmt::assume(Expr::bool_false(), loc)];
-        for scope in ["__CPROVER_field_decl_global", "__CPROVER_field_decl_local"] {
-            for name in ALIASING_SHADOW_FIELDS {
+        for (scope, inits) in [
+            ("__CPROVER_field_decl_global", ALIASING_SHADOW_GLOBAL_INITS),
+            ("__CPROVER_field_decl_local", [0; 5]),
+        ] {
+            for (name, init) in ALIASING_SHADOW_FIELDS.into_iter().zip(inits) {
                 let decl = shadow_builtin(gcx, scope, Type::empty(), loc);
-                let args =
-                    vec![Expr::string_constant(name), Expr::int_constant(0, Type::unsigned_int(8))];
+                let args = vec![
+                    Expr::string_constant(name),
+                    Expr::int_constant(init, Type::unsigned_int(8)),
+                ];
                 stmts.push(Stmt::function_call(None, decl, args, loc));
             }
         }
@@ -2595,6 +2726,7 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         (KaniHook::GlobalObject, Rc::new(GlobalObject)),
         (KaniHook::IdataPointsInto, Rc::new(IdataPointsInto)),
         (KaniHook::InertObject, Rc::new(InertObject)),
+        (KaniHook::ReadOnlyObject, Rc::new(ReadOnlyObject)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),

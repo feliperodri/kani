@@ -50,6 +50,10 @@
 //! where its storage ends in a loop, an exposure of it with the unknown tag is recorded, so
 //! accesses to it through pointers created from integers stop being decided.
 //!
+//! The pointers of a constant, and those a program reads from the initial value of a global
+//! object (a static, a constant's or a promoted value's memory), have the root tag of the
+//! allocation they point to, as Miri places them.
+//!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
 //! memory where no tag was stored, and pointers passed to or returned by calls that the buffer
 //! cannot name (a call through a function pointer to a shim, or at a type whose pointers lie
@@ -100,7 +104,7 @@ use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
 use rustc_public::ty::{
     Abi, AdtKind, Allocation, ClosureKind, ConstantKind, Discr, FnDef, GenericArgKind, GenericArgs,
-    MirConst, Region, RegionKind, RigidTy, Span, Ty, TyKind, UintTy,
+    MirConst, Region, RegionKind, RigidTy, Span, Ty, TyConstKind, TyKind, UintTy,
 };
 use rustc_public::{CrateDef, CrateDefType};
 use rustc_public_bridge::IndexedVal;
@@ -272,6 +276,19 @@ const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a poi
 const ACCESS_UNKNOWN_FOOTPRINT_WILD: u8 = 10;
 const ACCESS_UNKNOWN_FOOTPRINT_FREE: u8 = 11;
 const ACCESS_UNKNOWN_FOOTPRINT_POST: u8 = 12;
+/// A write to read-only memory that no borrow rule forbids (`read_only_write` in
+/// `kani_core::kani_aliasing`): through a pointer with the root tag of a constant, a promoted
+/// value, a literal or a static without interior mutability, as a pointer in a constant or in a
+/// global's initial data has, or through one derived from it.
+const ACCESS_READ_ONLY: u8 = 13;
+const MSG_READ_ONLY: &str = "Undefined Behavior: read-only memory written: the memory of a \
+    constant, a promoted value, a literal or a static without interior mutability (aliasing \
+    checks)";
+/// An atomic load that needs writable memory (an ordering other than `Relaxed`, or wider than a
+/// pointer) of read-only memory (`Action::AtomicLoadWritable`).
+const MSG_READ_ONLY_ATOMIC_LOAD: &str = "Undefined Behavior: atomic load of read-only memory with an \
+    ordering other than `Relaxed` or wider than a pointer, which needs writable memory (aliasing \
+    checks)";
 /// User code entered a contract clause's specification mode.
 const MSG_CLAUSE_GUARD: &str = "Kani's aliasing checks cannot check this program: it calls \
     `kani::internal::enter_contract_clause_guard`, which only the contract macros may call, and \
@@ -2117,6 +2134,9 @@ enum Action {
     /// Check and record an access to `count` values of type `elem` at `ptr`, as memory
     /// intrinsics do.
     AccessCount { ptr: Operand, tag: TagValue, count: Operand, elem: Ty, is_write: bool },
+    /// Check that the atomic load of an `elem` at `ptr`, which needs writable memory, is not of
+    /// read-only memory (`atomic_load_writable`). No event: the load's access is `AccessCount`'s.
+    AtomicLoadWritable { ptr: Operand, elem: Ty },
     /// Check and record an access to the bytes at `ptr`, as many as the value of `count` plus
     /// one: what `strlen` reads, once it returned.
     AccessStrlen { ptr: Operand, tag: TagValue, count: Place },
@@ -6370,8 +6390,56 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.place_ptr_tag(place, path),
-            Operand::Constant(_) | Operand::RuntimeChecks(_) => TagValue::Const(UNKNOWN_TAG),
+            Operand::Constant(constant) => self.const_subtag(constant, path),
+            Operand::RuntimeChecks(_) => TagValue::Const(UNKNOWN_TAG),
         }
+    }
+
+    /// The tag of the pointer at `path` inside the value of the constant `constant`: like a
+    /// constant pointer (`operand_tag`), the root tag of the allocation it points to, which is
+    /// the tag Miri gives every pointer of a constant (`adjust_alloc_root_pointer`), if the
+    /// constant's bytes there hold a pointer with provenance; otherwise (an integer, or an offset
+    /// the checks cannot compute) the unknown tag.
+    fn const_subtag(&self, constant: &ConstOperand, path: &[PathElem]) -> TagValue {
+        let unknown = TagValue::Const(UNKNOWN_TAG);
+        let ConstantKind::Allocated(alloc) = constant.const_.kind() else { return unknown };
+        let Some(offset) = self.path_offset(constant.const_.ty(), path) else { return unknown };
+        if alloc.provenance.ptrs.iter().any(|(at, _)| *at as u64 == offset) {
+            TagValue::Const(ROOT_TAG)
+        } else {
+            unknown
+        }
+    }
+
+    /// The offset of the pointer at `path` inside a value of type `ty`, if its layout is known.
+    fn path_offset(&self, ty: Ty, path: &[PathElem]) -> Option<u64> {
+        let typing_env = TypingEnv::fully_monomorphized();
+        let cx = rustc_middle::ty::layout::LayoutCx::new(self.tcx, typing_env);
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let mut layout = self.tcx.layout_of(typing_env.as_query_input(internal)).ok()?;
+        let mut offset = 0;
+        for elem in path {
+            match elem {
+                PathElem::Field(index) => {
+                    if *index >= layout.fields.count() {
+                        return None;
+                    }
+                    offset += layout.fields.offset(*index).bytes();
+                    layout = layout.field(&cx, *index);
+                }
+                PathElem::Downcast(variant) => {
+                    layout = layout.for_variant(&cx, rustc_abi::VariantIdx::from_usize(*variant));
+                }
+                PathElem::Index(index) => match layout.fields {
+                    rustc_abi::FieldsShape::Array { stride, count } if (*index as u64) < count => {
+                        offset += stride.bytes() * *index as u64;
+                        layout = layout.field(&cx, 0);
+                    }
+                    _ => return None,
+                },
+            }
+        }
+        Some(offset)
     }
 
     /// The tag that the pointer at `suffix` inside the value of `rvalue`, of type `ty`, has.
@@ -6391,6 +6459,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             Rvalue::Use(Operand::Copy(place) | Operand::Move(place), _) => {
                 self.place_ptr_tag(place, suffix)
             }
+            Rvalue::Use(Operand::Constant(constant), _) => self.const_subtag(constant, suffix),
             Rvalue::Aggregate(kind, operands) => {
                 let rest = match (kind, suffix) {
                     (AggregateKind::Adt(def, variant, ..), [PathElem::Downcast(v), rest @ ..])
@@ -6406,7 +6475,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             Operand::Copy(place) | Operand::Move(place) => {
                                 self.place_ptr_tag(place, rest)
                             }
-                            Operand::Constant(_) | Operand::RuntimeChecks(_) => unknown,
+                            Operand::Constant(constant) => self.const_subtag(constant, rest),
+                            Operand::RuntimeChecks(_) => unknown,
                         };
                     }
                     _ => return unknown,
@@ -6415,7 +6485,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 match &operands[*index] {
                     operand if rest.is_empty() => self.operand_tag(operand),
                     Operand::Copy(place) | Operand::Move(place) => self.place_ptr_tag(place, rest),
-                    Operand::Constant(_) | Operand::RuntimeChecks(_) => unknown,
+                    Operand::Constant(constant) => self.const_subtag(constant, rest),
+                    Operand::RuntimeChecks(_) => unknown,
                 }
             }
             Rvalue::Repeat(operand, _) => match suffix {
@@ -7497,6 +7568,48 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// The read-only check of a call to `atomic_load` that needs writable memory. Miri's rule for
+    /// atomics on read-only memory (`atomic_access_check` in its `data_race.rs`, and the standard
+    /// library's "Atomic accesses to read-only memory"): every store and read-modify-write, a
+    /// compare-exchange that fails included, needs writable memory, and so does a load whose
+    /// ordering is not `Relaxed` or that is wider than a pointer; fences access no memory. The
+    /// others are writes (`intrinsic_accesses`), which the read-only check of writes covers; such a
+    /// load reads, so it gets a check of its own, and its access stays a read. An ordering the
+    /// checks cannot read counts as not `Relaxed`.
+    fn atomic_load_writable(
+        &self,
+        body: &MutableBody,
+        func: &Operand,
+        args: &[Operand],
+        actions: &mut Vec<Action>,
+    ) {
+        let Some((def, generic_args)) = fn_def(body, func) else { return };
+        let Some(intrinsic) = def.as_intrinsic() else { return };
+        if !intrinsic.fn_name().starts_with("atomic_load") {
+            return;
+        }
+        // `atomic_load::<T, ORD, VOLATILE>`: `ORD` is an `AtomicOrdering`, `Relaxed` being 0.
+        let Some(GenericArgKind::Type(elem)) = generic_args.0.first() else { return };
+        let relaxed = match generic_args.0.get(1) {
+            Some(GenericArgKind::Const(ordering)) => match ordering.kind() {
+                TyConstKind::Value(_, value) => {
+                    value.read_uint().is_ok_and(|ordering| ordering == 0)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        let pointer = MachineInfo::target_pointer_width().bytes() as u64;
+        let narrow =
+            elem.layout().is_ok_and(|layout| layout.shape().size.bytes() as u64 <= pointer);
+        if relaxed && narrow {
+            return;
+        }
+        if let Some(ptr) = args.first() {
+            actions.push(Action::AtomicLoadWritable { ptr: ptr.clone(), elem: *elem });
+        }
+    }
+
     /// The memory accesses of a call to the intrinsic `name`.
     fn intrinsic_accesses(
         &self,
@@ -8434,6 +8547,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 for arg in args {
                     self.read_operand(body, arg, &mut before);
                 }
+                self.atomic_load_writable(body, func, args, &mut before);
                 if let Some(name) = intrinsic_name(body, func) {
                     self.intrinsic_accesses(body, &name, args, &mut before);
                     match name.as_str() {
@@ -8626,6 +8740,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         tag: self.operand_tag(&args[0]),
                         size: args[1].clone(),
                     });
+                }
+                // A new heap object starts with the shadow memory of global objects, whose words
+                // that no store wrote hold the root tag (a global's initial pointers point to their
+                // targets with their roots, `AliasingShadowDecl`): the allocation forgets it, so that
+                // a pointer read from memory the program never wrote there (or that `realloc`
+                // copied without its tag) has the unknown tag.
+                if let Some(instance) = direct_callee(body, func)
+                    && matches!(
+                        rust_alloc_fn(instance),
+                        Some("__rust_alloc" | "__rust_alloc_zeroed" | "__rust_realloc")
+                    )
+                    && target.is_some()
+                {
+                    after.push(Action::ForgetTags { ptr: Operand::Copy(destination.clone()) });
                 }
                 // Tags go through the call buffer keyed by the callee, by the trait method for a
                 // call through `dyn`, or by the address of the function for a call through a
@@ -9041,6 +9169,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
+                self.insert_read_only_check(body, code, is_write, source, position);
             }
             Action::AccessCount { ptr, tag, count, elem, is_write } => {
                 let ptr = self.raw_ptr_operand(body, ptr, elem, source, position);
@@ -9055,6 +9184,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
+                self.insert_read_only_check(body, code, is_write, source, position);
+            }
+            Action::AtomicLoadWritable { ptr, elem } => {
+                let ptr = self.raw_ptr_operand(body, ptr, elem, source, position);
+                let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                let model = self.model(KaniModel::AliasingAtomicLoadWritable, vec![elem]);
+                body.insert_call(&model, source, position, vec![ptr], Place::from(code));
+                self.insert_ne_check(
+                    body,
+                    code,
+                    ACCESS_READ_ONLY,
+                    MSG_READ_ONLY_ATOMIC_LOAD,
+                    source,
+                    position,
+                );
             }
             Action::AccessStrlen { ptr, tag, count } => {
                 let elem = Ty::unsigned_ty(UintTy::U8);
@@ -9095,6 +9239,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&access, source, position, args, Place::from(code));
                 self.insert_access_checks(body, code, is_write, source, position);
+                self.insert_read_only_check(body, code, is_write, source, position);
             }
             Action::CastPtr { dest, ptr, pointee } => {
                 // A raw pointer with the address and metadata of `ptr` (a reference, or the raw
@@ -11285,6 +11430,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let msg = body.new_str_operand(msg, span);
         let ret = unit_place(body, span);
         body.insert_call(&cover, source, position, vec![cond, msg], ret);
+    }
+
+    /// Assert that a write did not write read-only memory, which the borrow rules may allow
+    /// (`ACCESS_READ_ONLY`): only the accesses whose models return it, those of
+    /// `aliasing_access_bytes`, check it.
+    fn insert_read_only_check(
+        &self,
+        body: &mut MutableBody,
+        code: Local,
+        is_write: bool,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) {
+        if is_write {
+            self.insert_ne_check(body, code, ACCESS_READ_ONLY, MSG_READ_ONLY, source, position);
+        }
     }
 
     /// Assert that the result of an access breaks no rule.
@@ -16808,6 +16969,7 @@ fn clause_hook_pure(hook: KaniHook) -> bool {
         | KaniHook::GlobalObject
         | KaniHook::IdataPointsInto
         | KaniHook::InertObject
+        | KaniHook::ReadOnlyObject
         | KaniHook::Panic
         | KaniHook::PanicAssert
         | KaniHook::AliasingShadowGet

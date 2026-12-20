@@ -140,6 +140,13 @@ pub struct GotocCtx<'tcx, 'r> {
     pub uses_inert_object: bool,
     /// The vtables codegened, by symbol name (`codegen_vtable`), for `codegen_inert_object_fn`.
     pub vtable_objects: BTreeSet<InternedString>,
+    /// Whether the harness calls `kani::mem::is_read_only_object`: its goto function
+    /// (`READ_ONLY_OBJECT_FN`) gets its body once the whole harness is codegened
+    /// (`codegen_read_only_object_fn`).
+    pub uses_read_only_object: bool,
+    /// The globals whose memory is read-only, by symbol name (`codegen_alloc_in_memory`), for
+    /// `codegen_read_only_object_fn`.
+    pub read_only_globals: BTreeSet<InternedString>,
 }
 
 /// Constructor
@@ -183,6 +190,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             idata_pointers: BTreeMap::new(),
             uses_inert_object: false,
             vtable_objects: BTreeSet::new(),
+            uses_read_only_object: false,
+            read_only_globals: BTreeSet::new(),
         }
     }
 

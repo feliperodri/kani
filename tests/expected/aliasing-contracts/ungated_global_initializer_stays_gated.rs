@@ -6,9 +6,9 @@
 //! static `P` points into `Y`, and the caller loads it and passes it. The body names `Y` and
 //! writes only where `p` points there, which no proof's pointer does. The check of globals marks
 //! the tracked object as global when it is chosen, however the program reaches it, and the gate
-//! does not cover the call. The pointer that initial data holds has no tag, so the caller's own
-//! reference to `Y` fails closed too. Miri: the write through `p` disables `s`, and reading `s` is
-//! undefined behavior.
+//! does not cover the call. The pointer that initial data holds has the root tag of `Y`, as in
+//! Miri, so the caller's own reference to `Y` is checked, and only the gate fails. Miri: the write
+//! through `p` disables `s`, and reading `s` is undefined behavior.
 
 static mut Y: u8 = 0;
 

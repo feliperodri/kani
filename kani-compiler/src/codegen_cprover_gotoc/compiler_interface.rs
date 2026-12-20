@@ -273,6 +273,8 @@ impl GotocCodegenBackend {
                 gcx.codegen_idata_points_into_fn();
                 // And its functions and vtables (`kani::mem::is_inert_object`).
                 gcx.codegen_inert_object_fn();
+                // And its read-only memory (`kani::mem::is_read_only_object`).
+                gcx.codegen_read_only_object_fn();
 
                 checked_instance.map(|instance| gcx.handle_check_contract(instance, &items))
             },

@@ -287,6 +287,8 @@ macro_rules! kani_aliasing_watched {
                 watched_k::watched_initialize(wk!(), obj, offset, config & 15),
                 watched_m::watched_initialize(wm!(), obj, offset, config & 15)
             );
+            // Whether the tracked byte is in read-only memory (see `read_only_write`).
+            unsafe { *(&raw mut TRACKED_READ_ONLY) = super::mem::is_read_only_object(obj) };
             // The cost options, constants of the run.
             unsafe { *(&raw mut WATCHED_OPTS) = opts };
             unsafe { *(&raw mut WATCHED_POISON) = false };
@@ -346,6 +348,8 @@ macro_rules! kani_aliasing_watched {
             });
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
+            // A write to read-only memory, which the rules allow (`read_only_write`).
+            let code = read_only_write(code, is_write);
             // `UNMODELED_TAG` (0xFD, never produced by this monitor, an unknown tag to it): the
             // check of a shared reference whose `UnsafeCell` bytes are unknown, whose "cannot
             // check" result does not stop the execution (`Action::UnmodeledRetag`), so it does not
