@@ -10634,7 +10634,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         // The stub's own access: its reports carry the item's label, which names
                         // it by its text in the footprint (where the item's call has its span).
                         let label = self.fp_replay_label(span, unit, is_write);
-                        let label = Some(label.as_str()).filter(|_| alarm_labels_enabled());
+                        let label = alarm_labels_enabled().then_some(label.as_str());
                         self.insert_access_checks_labeled(
                             body,
                             code,
