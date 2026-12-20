@@ -2689,7 +2689,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             drop_reached: HashSet::new(),
             union_locals: HashSet::new(),
             own_id: instance_id(instance),
-            own_method: implemented_method_id(tcx, instance).unwrap_or(0),
+            own_method: implemented_method_id(tcx, instance)
+                .or_else(|| dyn_drop_glue_id(tcx, instance))
+                .unwrap_or(0),
             own_fn_ptr_target: fn_ptr_target(tcx, body, instance),
             arg_captures: arg_capture_places(body, whole_argument_captures(tcx, instance)),
             arg_layout: arg_layout(tcx, instance),
@@ -8859,7 +8861,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 before.push(Action::DropRetag {
                     place: place.clone(),
                     parent,
-                    callee: instance_id(drop_glue),
+                    callee: drop_retag_callee(self.tcx, ty, drop_glue),
                 });
             }
             TerminatorKind::SwitchInt { discr: operand, .. }
@@ -17664,6 +17666,44 @@ fn implemented_method_id(tcx: TyCtxt, instance: Instance) -> Option<u64> {
     let method =
         tcx.trait_item_of(def_id).or_else(|| tcx.trait_of_assoc(def_id).map(|_| def_id))?;
     Some(method_id(tcx, method))
+}
+
+/// The callee under whose identifier a drop of a place of type `ty` passes the new reference's tag
+/// (`Action::DropRetag`): its drop glue `drop_glue`, or, for a trait object, whose drop calls the
+/// glue its vtable names, the key of such drops (`dyn_drop_key`), which that glue answers.
+fn drop_retag_callee(tcx: TyCtxt, ty: Ty, drop_glue: Instance) -> u64 {
+    match ty.kind() {
+        TyKind::RigidTy(RigidTy::Dynamic(..)) => {
+            dyn_drop_key(tcx).unwrap_or_else(|| instance_id(drop_glue))
+        }
+        _ => instance_id(drop_glue),
+    }
+}
+
+/// The identifier under which a drop of a trait object passes the tag of the reference to it to the
+/// drop glue its vtable names (`Action::DropRetag` of a `dyn` place), like a call through `dyn` of
+/// a trait method (`method_id`): that of the `drop_glue` lang item.
+fn dyn_drop_key(tcx: TyCtxt) -> Option<u64> {
+    tcx.lang_items().get(rustc_attr_ir::LangItem::DropGlue).map(|def| method_id(tcx, def))
+}
+
+/// `dyn_drop_key`, if `instance` is the drop glue of a sized type (the entry of the type's
+/// vtables, `resolve_drop_in_place`), which a drop of a trait object calls through the vtable.
+fn dyn_drop_glue_id(tcx: TyCtxt, instance: Instance) -> Option<u64> {
+    let def = rustc_internal::internal(tcx, instance.def.def_id());
+    if !tcx.is_lang_item(def, rustc_attr_ir::LangItem::DropGlue)
+        && !tcx.is_diagnostic_item(rustc_span::sym::ptr_drop_in_place, def)
+    {
+        return None;
+    }
+    let ty = *instance.args().0.first()?.ty()?;
+    let typing_env = TypingEnv::fully_monomorphized();
+    if !rustc_internal::internal(tcx, ty).is_sized(tcx, typing_env)
+        || Instance::resolve_drop_in_place(ty) != instance
+    {
+        return None;
+    }
+    dyn_drop_key(tcx)
 }
 
 /// How the callers of `instance` pass its arguments. rustc builds a closure body with one local
