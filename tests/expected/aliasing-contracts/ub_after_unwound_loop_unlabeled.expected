@@ -1,0 +1,4 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_after_unwound_loop_unlabeled.rs:26:5 in function ub_after_unwound_loop
+VERIFICATION:- FAILED

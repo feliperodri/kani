@@ -418,8 +418,10 @@ impl GotocHook for SafetyCheckNoAssume {
 /// be computed under. The watched-tag monitor holds the one that applies in a static
 /// (`WATCHED_ALARM_LABEL`, 0 for none, `check_aliasing::ALARM_LABELS` for the others); the
 /// assertion for label `k` fails only where the result is undefined behavior and the static holds
-/// `k`, and its message says what the label means. Where no over-approximation can occur (no loop
-/// contracts and no footprints, or no such static) there is only the plain assertion. On every path
+/// `k`, and its message says what the label means. The plain assertion fails where the static holds
+/// any value that no labeled assertion takes, 0 and any other, so that a label without its own
+/// assertion still reports. Where no over-approximation can occur (no loop head and no footprints,
+/// or no such static) there is only the plain assertion. On every path
 /// where the static is a constant, symbolic execution drops the assertions of the other labels,
 /// whose conditions it simplifies to true: a program whose paths never change the label has the
 /// formula it had without them.
@@ -450,21 +452,29 @@ impl GotocHook for AliasingUbCheck {
         let msg = extract_msg_or_err(gcx, &msg, span, "aliasing_ub_check");
         let target = target.unwrap();
         let caller_loc = gcx.codegen_caller_span_stable(span);
-        // The labels the compilation can produce, and one per footprint stub of the unit, which
-        // names the stub's function.
+        // The labels the unit can produce, and one per footprint stub of the unit, which names
+        // the stub's function.
         let mut labels: Vec<(u8, String)> =
-            crate::kani_middle::transform::check_aliasing::alarm_labels(&gcx.queries)
-                .into_iter()
-                .map(|(value, text)| (value, text.to_string()))
-                .collect();
+            crate::kani_middle::transform::check_aliasing::alarm_labels(
+                &gcx.queries,
+                gcx.transformer.alarm_loop_head,
+            )
+            .into_iter()
+            .map(|(value, text)| (value, text.to_string()))
+            .collect();
         labels.extend(gcx.transformer.alarm_stub_labels.iter().map(|(value, name)| {
             (*value, crate::kani_middle::transform::check_aliasing::alarm_stub_label_text(name))
         }));
         let mut stmts = match gcx.alarm_label() {
             Some(label) if !labels.is_empty() => {
                 let typ = label.typ().clone();
-                let unlabeled =
-                    cond.clone().or(label.clone().neq(Expr::int_constant(0, typ.clone())));
+                // Not `label != 0`: a value without its own assertion must not hide a report.
+                let labeled = labels
+                    .iter()
+                    .map(|(value, _)| label.clone().eq(Expr::int_constant(*value, typ.clone())))
+                    .reduce(|any, this| any.or(this))
+                    .unwrap();
+                let unlabeled = cond.clone().or(labeled);
                 let mut stmts = vec![gcx.codegen_assert(
                     unlabeled,
                     PropertyClass::SafetyCheck,

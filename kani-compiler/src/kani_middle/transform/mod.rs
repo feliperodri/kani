@@ -106,6 +106,11 @@ pub struct BodyTransformation {
     /// value of the monitor's `WATCHED_ALARM_LABEL` (`check_aliasing::alarm_stub_labels`), for the
     /// code generation of the checks (`AliasingUbCheck`).
     pub alarm_stub_labels: Vec<(u8, String)>,
+    /// Whether the instrumentation of a body of this unit runs a loop head of the aliasing checks
+    /// (see [TransformPass::take_alarm_loop_head]), whose label the code generation of the checks
+    /// then asserts. The bodies are all transformed (reachability and the global passes) before
+    /// any is code generated.
+    pub alarm_loop_head: bool,
     /// The passes that may change the function body according to harness configuration.
     /// The stubbing passes should be applied before so user stubs take precedence.
     stub_passes: Vec<Box<dyn ClonableTransformPass>>,
@@ -142,6 +147,7 @@ impl BodyTransformation {
             loop_scoped_locals: Default::default(),
             quantifier_cache: Default::default(),
             alarm_stub_labels: vec![],
+            alarm_loop_head: false,
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -201,6 +207,7 @@ impl BodyTransformation {
                     queries.kani_functions().clone(),
                     check_aliasing::watched_monitor(queries),
                 ),
+                alarm_loop_head: Default::default(),
                 loop_ghost_locals: vec![],
                 loop_scoped_locals: vec![],
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
@@ -258,6 +265,7 @@ impl BodyTransformation {
                             .or_default()
                             .extend(locals);
                     }
+                    self.alarm_loop_head |= pass.take_alarm_loop_head();
                     let scoped = pass.take_loop_scoped_locals();
                     if !scoped.is_empty() {
                         self.loop_scoped_locals.entry(instance).or_default().extend(scoped);
@@ -386,6 +394,12 @@ pub(crate) trait TransformPass: Debug {
     /// loop latch calls. See `LoopContractPass::add_generated_loop_modifies`.
     fn take_generated_loop_modifies(&mut self) -> Vec<(Instance, Vec<Local>)> {
         Vec::new()
+    }
+
+    /// Take whether the bodies this pass transformed since the last call run a loop head of the
+    /// aliasing checks (see `AliasingPass::alarm_loop_head`).
+    fn take_alarm_loop_head(&mut self) -> bool {
+        false
     }
 
     /// Take the `kani_loop_modifies` bindings of the loops of the body that this pass last

@@ -356,17 +356,18 @@ pub fn alarm_labels_enabled() -> bool {
     std::env::var("KANI_ALIASING_ALARM_LABELS").map_or(true, |value| value != "0")
 }
 
-/// The labels that the checks of undefined behavior of this compilation can carry
-/// (`ALARM_LABELS`): the loop head's with loop contracts, the footprints' with footprints.
-pub fn alarm_labels(queries: &QueryDb) -> Vec<(u8, &'static str)> {
+/// The labels that the checks of undefined behavior of a unit can carry (`ALARM_LABELS`): the
+/// loop head's where the unit's instrumentation runs a loop head (`loop_head`, see
+/// `AliasingPass::alarm_loop_head`), whether or not `-Z loop-contracts` is on, and the
+/// footprints' with footprints.
+pub fn alarm_labels(queries: &QueryDb, loop_head: bool) -> Vec<(u8, &'static str)> {
     if !alarm_labels_enabled() {
         return vec![];
     }
-    let loops = loop_contracts_enabled(queries);
     let footprints = footprints_enabled(queries);
     ALARM_LABELS
         .iter()
-        .filter(|(value, _)| if *value == 1 { loops } else { footprints })
+        .filter(|(value, _)| if *value == 1 { loop_head } else { footprints })
         .copied()
         .collect()
 }
@@ -641,6 +642,11 @@ pub struct AliasingPass {
     /// a report is computed under (`ALARM_LABELS`).
     pub ub_check_type: CheckType,
     pub kani_functions: HashMap<KaniFunction, FnDef>,
+    /// Whether the instrumentation of a body ran a loop head (`Action::LoopHead`) since the last
+    /// `take_alarm_loop_head`. The head sets the alarm label to 1 (`watched_mark_past_loop_head`),
+    /// so the code generation of the checks of the unit must assert the loop's label
+    /// (`BodyTransformation::alarm_loop_head`).
+    pub alarm_loop_head: std::cell::Cell<bool>,
     /// The ghost locals that the loops of the last instrumented body write (see
     /// `loop_ghost_locals`).
     pub loop_ghost_locals: Vec<(Instance, Vec<Local>)>,
@@ -1243,6 +1249,10 @@ impl TransformPass for AliasingPass {
 
     fn take_loop_scoped_locals(&mut self) -> Vec<Local> {
         std::mem::take(&mut self.loop_scoped_locals)
+    }
+
+    fn take_alarm_loop_head(&mut self) -> bool {
+        self.alarm_loop_head.replace(false)
     }
 
     fn note_loop_modifies_bindings(&mut self, bindings: &[(Local, Instance)]) {
@@ -3762,6 +3772,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     carried: carried.clone(),
                 });
             }
+            // The unit runs a loop head, which sets the loop's label (`alarm_labels`).
+            self.pass.alarm_loop_head.set(true);
             match entry_masks {
                 Some(masks) => actions.push(Action::FpLoopSetMasks { common: masks }),
                 None => actions.push(roots),
