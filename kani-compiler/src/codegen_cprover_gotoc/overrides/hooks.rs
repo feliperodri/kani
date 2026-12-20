@@ -412,6 +412,85 @@ impl GotocHook for SafetyCheckNoAssume {
     }
 }
 
+/// The check of the aliasing checks that an access is not undefined behavior
+/// (`kani::internal::aliasing_ub_check`, `check_aliasing::insert_ub_check`): an assertion without an
+/// assumption, as `SafetyCheckNoAssume`, for each over-approximation that the access's result may
+/// be computed under. The watched-tag monitor holds the one that applies in a static
+/// (`WATCHED_ALARM_LABEL`, 0 for none, `check_aliasing::ALARM_LABELS` for the others); the
+/// assertion for label `k` fails only where the result is undefined behavior and the static holds
+/// `k`, and its message says what the label means. Where no over-approximation can occur (no loop
+/// contracts and no footprints, or no such static) there is only the plain assertion. On every path
+/// where the static is a constant, symbolic execution drops the assertions of the other labels,
+/// whose conditions it simplifies to true: a program whose paths never change the label has the
+/// formula it had without them.
+struct AliasingUbCheck;
+impl GotocHook for AliasingUbCheck {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let msg = fargs.pop().unwrap();
+        let cond = fargs.pop().unwrap().cast_to(Type::bool());
+        let msg = extract_msg_or_err(gcx, &msg, span, "aliasing_ub_check");
+        let target = target.unwrap();
+        let caller_loc = gcx.codegen_caller_span_stable(span);
+        // The labels the compilation can produce, and one per footprint stub of the unit, which
+        // names the stub's function.
+        let mut labels: Vec<(u8, String)> =
+            crate::kani_middle::transform::check_aliasing::alarm_labels(&gcx.queries)
+                .into_iter()
+                .map(|(value, text)| (value, text.to_string()))
+                .collect();
+        labels.extend(gcx.transformer.alarm_stub_labels.iter().map(|(value, name)| {
+            (*value, crate::kani_middle::transform::check_aliasing::alarm_stub_label_text(name))
+        }));
+        let mut stmts = match gcx.alarm_label() {
+            Some(label) if !labels.is_empty() => {
+                let typ = label.typ().clone();
+                let unlabeled =
+                    cond.clone().or(label.clone().neq(Expr::int_constant(0, typ.clone())));
+                let mut stmts = vec![gcx.codegen_assert(
+                    unlabeled,
+                    PropertyClass::SafetyCheck,
+                    &msg,
+                    caller_loc,
+                )];
+                for (value, text) in labels {
+                    let labeled =
+                        cond.clone().or(label.clone().neq(Expr::int_constant(value, typ.clone())));
+                    let msg = format!("{msg}. {text}");
+                    stmts.push(gcx.codegen_assert(
+                        labeled,
+                        PropertyClass::SafetyCheck,
+                        &msg,
+                        caller_loc,
+                    ));
+                }
+                stmts
+            }
+            _ => vec![gcx.codegen_assert(cond, PropertyClass::SafetyCheck, &msg, caller_loc)],
+        };
+        stmts.push(Stmt::goto(bb_label(target), caller_loc));
+        Stmt::block(stmts, caller_loc)
+    }
+}
+
 /// The checks of footprint stubs (`kani::footprint_gate_check` and
 /// `kani::footprint_conditional_check`): an assertion of their own property class, not followed by
 /// an assumption.
@@ -2708,6 +2787,7 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         (KaniHook::AnyRaw, Rc::new(Nondet)),
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
+        (KaniHook::AliasingUbCheck, Rc::new(AliasingUbCheck)),
         (
             KaniHook::FootprintGateCheck,
             Rc::new(FootprintCheck(PropertyClass::AliasingFootprintGate)),

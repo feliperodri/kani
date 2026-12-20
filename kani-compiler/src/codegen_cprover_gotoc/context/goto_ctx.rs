@@ -147,6 +147,9 @@ pub struct GotocCtx<'tcx, 'r> {
     /// The globals whose memory is read-only, by symbol name (`codegen_alloc_in_memory`), for
     /// `codegen_read_only_object_fn`.
     pub read_only_globals: BTreeSet<InternedString>,
+    /// The symbol of the watched-tag monitor's `WATCHED_ALARM_LABEL`, once looked up (see
+    /// `alarm_label`): `None` before, `Some(None)` if the unit has none.
+    pub alarm_label: Option<Option<Expr>>,
 }
 
 /// Constructor
@@ -192,6 +195,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             vtable_objects: BTreeSet::new(),
             uses_read_only_object: false,
             read_only_globals: BTreeSet::new(),
+            alarm_label: None,
         }
     }
 

@@ -206,6 +206,7 @@ impl MutableBody {
         let (assert_fn, args) = match check_type {
             CheckType::SafetyCheck(assert_fn)
             | CheckType::SafetyCheckNoAssume(assert_fn)
+            | CheckType::AliasingUbCheck(assert_fn)
             | CheckType::FootprintCheck(assert_fn) => {
                 assert_eq!(
                     self.locals[value.unwrap()].ty,
@@ -537,6 +538,10 @@ impl MutableBody {
 pub enum CheckType {
     SafetyCheck(Instance),
     SafetyCheckNoAssume(Instance),
+    /// The aliasing checks' check that an access is not undefined behavior: an assertion without
+    /// an assumption, which the code generation repeats for each over-approximation a report may
+    /// be computed under (`KaniHook::AliasingUbCheck`).
+    AliasingUbCheck(Instance),
     UnsupportedCheck(Instance),
     /// A check of a footprint stub, with its own property class (`KaniHook::FootprintGateCheck`
     /// or `KaniHook::FootprintConditionalCheck`), not followed by an assumption.
@@ -557,6 +562,13 @@ impl CheckType {
     pub fn new_safety_check_assert_no_assume(queries: &QueryDb) -> CheckType {
         let fn_def = queries.kani_functions()[&KaniHook::SafetyCheckNoAssume.into()];
         CheckType::SafetyCheckNoAssume(Instance::resolve(fn_def, &GenericArgs(vec![])).unwrap())
+    }
+
+    /// The aliasing checks' check that an access is not undefined behavior
+    /// (`KaniHook::AliasingUbCheck`).
+    pub fn new_aliasing_ub_check(queries: &QueryDb) -> CheckType {
+        let fn_def = queries.kani_functions()[&KaniHook::AliasingUbCheck.into()];
+        CheckType::AliasingUbCheck(Instance::resolve(fn_def, &GenericArgs(vec![])).unwrap())
     }
 
     /// This will create the type of operation-unsupported check that is available in the current

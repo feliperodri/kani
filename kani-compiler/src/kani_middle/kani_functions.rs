@@ -384,6 +384,8 @@ pub enum KaniModel {
     WatchedFpSimEnd,
     #[strum(serialize = "WatchedFpStubBeginModel")]
     WatchedFpStubBegin,
+    #[strum(serialize = "WatchedFpAlarmStubModel")]
+    WatchedFpAlarmStub,
     #[strum(serialize = "FootprintGenModel")]
     FootprintGen,
     #[strum(serialize = "FootprintGenBufferModel")]
@@ -625,6 +627,8 @@ pub enum KaniHook {
     AliasingShadowDecl,
     #[strum(serialize = "AliasingDynCellsHook")]
     AliasingDynCells,
+    #[strum(serialize = "AliasingUbCheckHook")]
+    AliasingUbCheck,
     #[strum(serialize = "AliasingShadowGetHook")]
     AliasingShadowGet,
     #[strum(serialize = "AliasingShadowSetHook")]

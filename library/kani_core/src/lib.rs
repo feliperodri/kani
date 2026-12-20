@@ -724,6 +724,22 @@ macro_rules! kani_intrinsics {
             assert!(cond, "Safety check failed: {msg}");
         }
 
+        /// The check that an access of the aliasing checks is not undefined behavior: an assertion
+        /// without an assumption, like `safety_check_no_assume`. The compiler adds one assertion
+        /// per over-approximation the result may be computed under, which names it in its message
+        /// (`check_aliasing::ALARM_LABELS`).
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "AliasingUbCheckHook"]
+        #[inline(never)]
+        pub(crate) fn aliasing_ub_check(cond: bool, msg: &'static str) {
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            assert!(cond, "Safety check failed: {msg}");
+        }
+
         /// The check that a footprint stub was used (`#[kani::footprint]` with
         /// `-Z aliasing-footprints`): it always fails, without stopping the execution, until
         /// footprint stubs are proved sound.

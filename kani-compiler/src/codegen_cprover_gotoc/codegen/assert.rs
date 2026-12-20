@@ -217,6 +217,35 @@ impl GotocCtx<'_, '_> {
         })
     }
 
+    /// The watched-tag monitor's `WATCHED_ALARM_LABEL`, the over-approximation a result of the
+    /// aliasing checks is computed under (see `AliasingUbCheck` in the hooks), if this unit has the
+    /// static (`__CPROVER_kani_aliasing_alarm_label`, a name CBMC keeps out of the write sets it
+    /// infers for loops): found by its marker in the crate of the Kani library (`kani`, or `core`
+    /// when Kani verifies the standard library), as the contract instrumentation finds the checks'
+    /// other statics (`codegen_modifies_contract`), and looked up once per unit.
+    pub fn alarm_label(&mut self) -> Option<Expr> {
+        if let Some(label) = &self.alarm_label {
+            return label.clone();
+        }
+        let mut crates = rustc_public::find_crates("kani");
+        if crates.is_empty() {
+            crates.extend(rustc_public::find_crates("core"));
+        }
+        let label = crates
+            .into_iter()
+            .flat_map(|krate| krate.statics())
+            .filter(|static_def| {
+                matches!(
+                    crate::kani_middle::attributes::fn_marker(*static_def).as_deref(),
+                    Some("KaniAliasingAlarmLabel")
+                )
+            })
+            .map(|static_def| rustc_public::mir::mono::Instance::from(static_def).mangled_name())
+            .find_map(|name| self.symbol_table.lookup(&name).map(|symbol| symbol.to_expr()));
+        self.alarm_label = Some(label.clone());
+        label
+    }
+
     /// Generate code to cover the given condition at the current location
     pub fn codegen_cover(&self, cond: Expr, msg: &str, span: SpanStable) -> Stmt {
         let loc = self.codegen_caller_span_stable(span);

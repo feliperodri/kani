@@ -59,7 +59,10 @@ impl GotocCtx<'_, '_> {
                 let marker = crate::kani_middle::attributes::fn_marker(*static_item)?;
                 matches!(
                     marker.as_str(),
-                    "KaniAliasingState" | "KaniAliasingCallState" | "KaniAliasingWatchedState"
+                    "KaniAliasingState"
+                        | "KaniAliasingCallState"
+                        | "KaniAliasingWatchedState"
+                        | "KaniAliasingAlarmLabel"
                 )
                 .then(|| {
                     let loc = self.codegen_span_stable(static_item.span());
@@ -145,6 +148,7 @@ impl GotocCtx<'_, '_> {
                                 | "KaniAliasingState"
                                 | "KaniAliasingCallState"
                                 | "KaniAliasingWatchedState"
+                                | "KaniAliasingAlarmLabel"
                         )
                     )
                 })

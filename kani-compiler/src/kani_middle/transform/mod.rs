@@ -102,6 +102,10 @@ mod stubs;
 /// after.
 #[derive(Clone, Debug)]
 pub struct BodyTransformation {
+    /// The labels of the footprint stubs of this unit in the aliasing checks' messages, by their
+    /// value of the monitor's `WATCHED_ALARM_LABEL` (`check_aliasing::alarm_stub_labels`), for the
+    /// code generation of the checks (`AliasingUbCheck`).
+    pub alarm_stub_labels: Vec<(u8, String)>,
     /// The passes that may change the function body according to harness configuration.
     /// The stubbing passes should be applied before so user stubs take precedence.
     stub_passes: Vec<Box<dyn ClonableTransformPass>>,
@@ -137,6 +141,7 @@ impl BodyTransformation {
             loop_modifies_bindings: Default::default(),
             loop_scoped_locals: Default::default(),
             quantifier_cache: Default::default(),
+            alarm_stub_labels: vec![],
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -171,6 +176,11 @@ impl BodyTransformation {
                 mem_init_fn_cache: queries.kani_functions().clone(),
             },
         );
+        // The aliasing checks' footprints of this unit, and the labels of its footprint stubs.
+        let footprints = check_aliasing::footprint_unit(tcx, queries, unit);
+        let stub_labels = check_aliasing::alarm_stub_labels(tcx, footprints.as_ref());
+        transformer.alarm_stub_labels =
+            stub_labels.iter().map(|(value, _, name)| (*value, name.clone())).collect();
         // After `UninitPass`, so that the aliasing instrumentation is not checked for
         // initialization. Like `UninitPass`, it tracks one non-deterministically chosen byte, so
         // its assertions must not be assumed.
@@ -180,6 +190,13 @@ impl BodyTransformation {
                 check_type: CheckType::new_safety_check_assert_no_assume(queries),
                 unsupported_check_type: unsupported_check_type.clone(),
                 unknown_check_type: CheckType::new_safety_check_assert_assume(queries),
+                ub_check_type: if check_aliasing::watched_monitor(queries)
+                    && check_aliasing::alarm_labels_enabled()
+                {
+                    CheckType::new_aliasing_ub_check(queries)
+                } else {
+                    CheckType::new_safety_check_assert_no_assume(queries)
+                },
                 kani_functions: check_aliasing::select_monitor(
                     queries.kani_functions().clone(),
                     check_aliasing::watched_monitor(queries),
@@ -189,7 +206,8 @@ impl BodyTransformation {
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
                 panic_only_cache: HashMap::new(),
                 watched: check_aliasing::watched_monitor(queries),
-                footprints: check_aliasing::footprint_unit(tcx, queries, unit),
+                alarm_stub_labels: stub_labels.clone(),
+                footprints,
                 footprint_unchecked: check_aliasing::footprint_unchecked(tcx, queries, unit),
                 footprints_ungated: check_aliasing::footprints_ungated(queries),
                 footprints_should_panic: check_aliasing::footprints_should_panic(unit),

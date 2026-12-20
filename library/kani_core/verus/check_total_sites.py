@@ -30,7 +30,8 @@ MONITORS = ['aliasing_footprint_monitor.rs', 'aliasing_watched_monitor.rs',
             'aliasing_watched_monitor_k.rs', 'aliasing_watched_monitor_m.rs']
 # The models of a stub's actions and of forgetting, by their markers.
 ROOTS = [
-    'WatchedFpStubBeginModel', 'AliasingReplacedCallModel', 'WatchedFpDepthModel',
+    'WatchedFpAlarmStubModel', 'WatchedFpStubBeginModel', 'AliasingReplacedCallModel',
+    'WatchedFpDepthModel',
     'WatchedFpArgsBeginModel', 'WatchedFpArgModel', 'WatchedFpArgUnknownModel',
     'WatchedFpArgsEndModel', 'WatchedFpExtentBeginModel', 'WatchedFpExtentArgModel',
     'WatchedFpExtentItemModel', 'WatchedFpExtentEndModel', 'WatchedFpEventModel',

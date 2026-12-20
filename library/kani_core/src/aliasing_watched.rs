@@ -109,9 +109,56 @@ macro_rules! kani_aliasing_watched {
         /// A "cannot check" result makes the monitor answer `OK` to everything after it in the
         /// run, instead of the instrumentation assuming that no access is undecided (`poison`).
         const WATCHED_OPT_POISON: u32 = 8;
-        /// With `WATCHED_OPT_POISON`: whether this run had a "cannot check" result.
+        /// Every result that the instrumentation reports does what a "cannot check" result does
+        /// with `WATCHED_OPT_POISON`: the run gives no undefined behavior after its first report
+        /// (`prune`, see `watched_poison`). The proof's no-false-alarm theorem covers a report only
+        /// when every earlier result of the run was `OK`, so a later one is never a report it
+        /// covers. Without `WATCHED_OPT_POISON`, where a "cannot check" result stops the execution,
+        /// only the undefined behavior results after a report become `OK`, so that every execution
+        /// stops where it stopped without this option.
+        const WATCHED_OPT_PRUNE: u32 = 16;
+        /// With `WATCHED_OPT_POISON`: whether this run had a "cannot check" result. With
+        /// `WATCHED_OPT_PRUNE`: whether it had a result that the instrumentation reports.
         #[kanitool::fn_marker = "KaniAliasingWatchedState"]
         static mut WATCHED_POISON: bool = false;
+        /// What `wpoison!` does with the results, from `WATCHED_OPT_POISON` and
+        /// `WATCHED_OPT_PRUNE`, a constant of the run set where the harness starts: one test of it
+        /// per result, which symbolic execution decides.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_RESULT_MODE: u8 = WATCHED_MODE_PLAIN;
+        /// Neither option.
+        const WATCHED_MODE_PLAIN: u8 = 0;
+        /// `WATCHED_OPT_POISON` alone.
+        const WATCHED_MODE_POISON: u8 = 1;
+        /// Both.
+        const WATCHED_MODE_PRUNE_POISON: u8 = 2;
+        /// `WATCHED_OPT_PRUNE` alone.
+        const WATCHED_MODE_PRUNE: u8 = 3;
+        /// The over-approximation that the results of this run are computed under, which the
+        /// instrumentation's checks of undefined behavior name in their messages (the compiler's
+        /// `ALARM_LABELS`, read in their conditions): 0 none, 1 the head of a loop with a contract
+        /// passed (`WATCHED_PAST_LOOP_HEAD`), a footprint stub began (the last one's
+        /// `WATCHED_ALARM_STUB`), 3 a call of the function whose footprint the harness proves runs
+        /// (from the most general caller's state). The
+        /// highest that applies: set at the loop head (`watched_alarm_loop_label`), and by
+        /// `fp_alarm_label` wherever the footprints' two change. It holds a constant on every path
+        /// where none of them changes, so that symbolic execution drops the checks of the other
+        /// labels there.
+        ///
+        /// The checks name it in the program's functions, and the head of a loop with a contract
+        /// writes it. CBMC infers the write set of a loop without a `loop_modifies` clause from the
+        /// targets its function names, except `__CPROVER_` symbols: under another name the label
+        /// would join that write set, which then fails the inclusion check of an enclosing loop's
+        /// clause, and the loop's havoc would make it arbitrary at the head. The prefix also keeps
+        /// `--nondet-static` from havocking it, as for `__CPROVER_kani_panic_permitted`.
+        #[kanitool::fn_marker = "KaniAliasingAlarmLabel"]
+        #[unsafe(export_name = "__CPROVER_kani_aliasing_alarm_label")]
+        static mut WATCHED_ALARM_LABEL: u8 = 0;
+        /// The label of the last footprint stub that began (`watched_fp_alarm_stub`): the
+        /// compiler's number for its function (`alarm_stub_labels`, from 16 on), or 2 for a stub it
+        /// gave none.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_ALARM_STUB: u8 = 2;
         /// Whether this run passed the head of a loop with a contract. CBMC checks such a loop by
         /// running its first iteration from the state where the loop starts, then the checked
         /// iteration from the havocked state, both with the slot choices made before the loop;
@@ -155,6 +202,69 @@ macro_rules! kani_aliasing_watched {
                 unsafe { *(&raw const WATCHED_VERSION) }
             };
         }
+        /// The result `$code` of an event as the instrumentation sees it (`WATCHED_RESULT_MODE`).
+        /// With `WATCHED_OPT_POISON` alone, `OK` once the run had a "cannot check" result
+        /// (`ACCESS_UNKNOWN_TAG`, `_EXPOSED`, `_WILDCARD`, `_MANY_EXPOSED`), and `$code` otherwise:
+        /// the instrumentation then asserts the "cannot check" results without assuming them. The
+        /// same checks fail as with the assumptions: in a run, the first such result fails its
+        /// check either way, and everything after it is cut off by the assumption or answered `OK`
+        /// here, so no later aliasing check of that run fails. Checks that are not the aliasing
+        /// checks' are reached by the same program paths: the monitor never changes the program's
+        /// values, and the run that tracks a byte no access touches has no undecided result on
+        /// any path.
+        ///
+        /// With `WATCHED_OPT_PRUNE`, every result that the instrumentation reports after the event
+        /// poisons the run, undefined behavior too: a run then has at most one report, its first,
+        /// which is the report the no-false-alarm theorem covers. With `WATCHED_OPT_POISON` too,
+        /// everything after it is `OK`. Without it, "cannot check" results keep their value, so
+        /// that the instrumentation's assumption of them stops every execution where it stopped
+        /// before, and only the undefined behavior results after the first report become `OK`.
+        /// Either way the result of each run is unchanged up to its first report, and so is every
+        /// execution, since the instrumentation never assumes a result of undefined behavior:
+        /// every harness fails where it failed, with the same first report on each run.
+        ///
+        /// `$is_write` and `$is_dealloc` say which results the instrumentation reports after the
+        /// event (`insert_access_checks`): `ACCESS_WRITE_FROZEN` only after a write, and
+        /// `ACCESS_PROTECTED_DEALLOC` only after a deallocation. A result it does not report does
+        /// not poison the run, so that it hides nothing that it hid before. A macro, so that the
+        /// wrappers of the accesses, which every access runs, need no call: it reads and writes the
+        /// statics in place, inside functions with the pointer checks off.
+        macro_rules! wpoison {
+            ($code:expr, $is_write:expr, $is_dealloc:expr) => {{
+                let code: u8 = $code;
+                // The mode and the event's kind are constants at each use: symbolic execution keeps
+                // one branch of each test of them (`||` included).
+                match unsafe { WATCHED_RESULT_MODE } {
+                    WATCHED_MODE_PLAIN => code,
+                    WATCHED_MODE_POISON => {
+                        let poisoned = unsafe { WATCHED_POISON };
+                        let out = if poisoned { WATCHED_RESULT_OK } else { code };
+                        let unknown = (out == 5) | (out == 6) | (out == 7) | (out == 9);
+                        unsafe { WATCHED_POISON = poisoned | unknown };
+                        out
+                    }
+                    mode => {
+                        let poisoned = unsafe { WATCHED_POISON };
+                        let masked = if mode == WATCHED_MODE_PRUNE_POISON {
+                            poisoned
+                        } else {
+                            poisoned & watched_is_ub(code)
+                        };
+                        let out = if masked { WATCHED_RESULT_OK } else { code };
+                        // What the instrumentation reports after the event
+                        // (`insert_access_checks`): every result but `OK`, except
+                        // `ACCESS_WRITE_FROZEN` after a read and `ACCESS_PROTECTED_DEALLOC`
+                        // outside a deallocation, which it does not check.
+                        let reported = (out != WATCHED_RESULT_OK)
+                            & ($is_write || (out != 2))
+                            & ($is_dealloc || (out != 8));
+                        unsafe { WATCHED_POISON = poisoned | reported };
+                        out
+                    }
+                }
+            }};
+        }
+
         #[cfg(kani_watched_all)]
         macro_rules! wv1 {
             () => {
@@ -291,8 +401,17 @@ macro_rules! kani_aliasing_watched {
             unsafe { *(&raw mut TRACKED_READ_ONLY) = super::mem::is_read_only_object(obj) };
             // The cost options, constants of the run.
             unsafe { *(&raw mut WATCHED_OPTS) = opts };
+            let mode = match (opts & WATCHED_OPT_POISON != 0, opts & WATCHED_OPT_PRUNE != 0) {
+                (false, false) => WATCHED_MODE_PLAIN,
+                (true, false) => WATCHED_MODE_POISON,
+                (true, true) => WATCHED_MODE_PRUNE_POISON,
+                (false, true) => WATCHED_MODE_PRUNE,
+            };
+            unsafe { WATCHED_RESULT_MODE = mode };
             unsafe { *(&raw mut WATCHED_POISON) = false };
             unsafe { WATCHED_PAST_LOOP_HEAD = false };
+            unsafe { WATCHED_ALARM_LABEL = 0 };
+            unsafe { WATCHED_ALARM_STUB = 2 };
             #[cfg(kani_watched_all)]
             unsafe {
                 *(&raw mut WATCHED_V1_LOST) = false
@@ -353,13 +472,20 @@ macro_rules! kani_aliasing_watched {
             // `UNMODELED_TAG` (0xFD, never produced by this monitor, an unknown tag to it): the
             // check of a shared reference whose `UnsafeCell` bytes are unknown, whose "cannot
             // check" result does not stop the execution (`Action::UnmodeledRetag`), so it does not
-            // poison the run either.
-            if tag == 0xFD {
-                let poisoned = (wopts!() & WATCHED_OPT_POISON != 0)
-                    & unsafe { *(&raw const WATCHED_POISON) };
+            // poison the run either. With `WATCHED_OPT_PRUNE` it is a report, the only result the
+            // instrumentation checks there (`ACCESS_UNKNOWN_TAG`), after which the run gives no
+            // undefined behavior: the monitor's state misses the retag's read.
+            // The mode first: with `WATCHED_OPT_PRUNE` the test of the tag, which symbolic
+            // execution cannot decide for most accesses, is not made. There the result is `OK` or
+            // `ACCESS_UNKNOWN_TAG`, which `wpoison!` treats as the instrumentation does; with
+            // footprints, where only undefined behavior is answered `OK` after a report, also
+            // `FP_UNKNOWN_POST`, after which every event at the byte stops the execution.
+            let mode = unsafe { WATCHED_RESULT_MODE };
+            if (mode <= WATCHED_MODE_POISON) && tag == 0xFD {
+                let poisoned = (mode == WATCHED_MODE_POISON) & unsafe { WATCHED_POISON };
                 return if poisoned { WATCHED_RESULT_OK } else { code };
             }
-            watched_poison(code)
+            wpoison!(code, is_write, false)
         }
 
         /// `code`, or `WATCHED_UNKNOWN` if `watched_v1` runs and lost a protected reference
@@ -373,24 +499,24 @@ macro_rules! kani_aliasing_watched {
             }
         }
 
-        /// With `WATCHED_OPT_POISON`, the result the instrumentation sees: `OK` once the run had a
-        /// "cannot check" result (`ACCESS_UNKNOWN_TAG`, `_EXPOSED`, `_WILDCARD`, `_MANY_EXPOSED`),
-        /// and `code` otherwise. The instrumentation then asserts the "cannot check" results
-        /// without assuming them. The same checks fail as with the assumptions: in a run, the
-        /// first such result fails its check either way, and everything after it is cut off by
-        /// the assumption or answered `OK` here, so no later aliasing check of that run fails.
-        /// Checks that are not the aliasing checks' are reached by the same program paths: the
-        /// monitor never changes the program's values, and the run that tracks a byte no access
-        /// touches has no undecided result on any path.
-        fn watched_poison(code: u8) -> u8 {
-            if wopts!() & WATCHED_OPT_POISON == 0 {
-                return code;
-            }
-            let poisoned = unsafe { *(&raw const WATCHED_POISON) };
-            let out = if poisoned { WATCHED_RESULT_OK } else { code };
-            let unknown = (out == 5) | (out == 6) | (out == 7) | (out == 9);
-            unsafe { *(&raw mut WATCHED_POISON) = poisoned | unknown };
-            out
+        /// `wpoison!`, for the footprints' replay of a stub's accesses.
+        #[kanitool::disable_checks(pointer)]
+        fn watched_poison(code: u8, is_write: bool, is_dealloc: bool) -> u8 {
+            wpoison!(code, is_write, is_dealloc)
+        }
+
+        /// Whether the run had a result that the instrumentation reports, with `WATCHED_OPT_PRUNE`
+        /// (`watched_poison`): a report of undefined behavior after it is not one the
+        /// no-false-alarm theorem covers, and the footprints' own checks of undefined behavior
+        /// pass there, as the instrumentation's do.
+        fn watched_after_report() -> bool {
+            (wopts!() & WATCHED_OPT_PRUNE != 0) & unsafe { *(&raw const WATCHED_POISON) }
+        }
+
+        /// Whether `code` is undefined behavior (`fp_is_ub`, for any run), the write to read-only
+        /// memory that the rules allow (`ACCESS_READ_ONLY`, 13, `read_only_write`) included.
+        fn watched_is_ub(code: u8) -> bool {
+            (code == 1) | (code == 2) | (code == 3) | (code == 4) | (code == 8) | (code == 13)
         }
 
         /// Access the `size_of::<T>()` bytes at `ptr` through `tag`.
@@ -785,7 +911,8 @@ macro_rules! kani_aliasing_watched {
             });
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
-            watched_poison(code)
+            // Deallocating writes through the pointer.
+            wpoison!(code, true, true)
         }
 
         /// Record that the pointer `ptr`, tagged `tag`, was exposed. Only the exposures of
@@ -875,7 +1002,8 @@ macro_rules! kani_aliasing_watched {
             }
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
-            watched_poison(code)
+            // The instrumentation checks a protector end as a write (`Action::EndProtector`).
+            wpoison!(code, true, false)
         }
 
         /// Record `tag` as the tag of the pointer just stored at `slot`, if `enabled`: as
@@ -1125,6 +1253,16 @@ macro_rules! kani_aliasing_watched {
             unsafe { WATCHED_PAST_LOOP_HEAD = true };
         }
 
+        /// After the head of a loop with a contract, an over-approximation, the results name it
+        /// (`WATCHED_ALARM_LABEL`): the loop's label is the weakest, so it replaces none. Written
+        /// in place with the pointer checks off, as `watched_mark_past_loop_head` writes its flag.
+        #[kanitool::disable_checks(pointer)]
+        fn watched_alarm_loop_label() {
+            if unsafe { WATCHED_ALARM_LABEL } == 0 {
+                unsafe { WATCHED_ALARM_LABEL = 1 };
+            }
+        }
+
         /// Set `lost` after a retag into the tracked allocation through a pointer created from
         /// an integer, or through a tag of a wildcard tree, past a loop head (see
         /// `WATCHED_PAST_LOOP_HEAD`): the head copied the snapshot's wildcard trees, so the
@@ -1226,6 +1364,7 @@ macro_rules! kani_aliasing_watched {
             super::assume(ok);
             // The exposure slots are the snapshot's from here on (see `WATCHED_PAST_LOOP_HEAD`).
             watched_mark_past_loop_head();
+            watched_alarm_loop_label();
             // `WATCHED_OPT_POISON`: at the head the flag is what it was where the loop started.
             // CBMC's havoc leaves the checks' state as the iteration before left it (their
             // statics are written only in functions CBMC does not instrument, and a loop's write
@@ -1268,8 +1407,20 @@ macro_rules! kani_aliasing_watched {
                 watched_m::watched_loop_usable(wm!(), &e.m, tag, is_write)
             );
             if check {
-                // `WATCHED_OPT_POISON`: no result after a "cannot check" one.
-                if (wopts!() & WATCHED_OPT_POISON != 0) & unsafe { *(&raw const WATCHED_POISON) } {
+                let opts = wopts!();
+                let poisoned = unsafe { *(&raw const WATCHED_POISON) };
+                if opts & WATCHED_OPT_PRUNE != 0 {
+                    // `WATCHED_OPT_PRUNE`: no result after a report (`watched_poison`); the
+                    // instrumentation reports `ACCESS_INVALIDATED`, `ACCESS_PROTECTOR`, and
+                    // `ACCESS_WRITE_FROZEN` for a write (`Action::LoopUsable`).
+                    let poison = opts & WATCHED_OPT_POISON != 0;
+                    let masked = poisoned & (poison || watched_is_ub(code));
+                    let out = if masked { WATCHED_RESULT_OK } else { code };
+                    let reported = (out == 1) | (out == 3) | (is_write & (out == 2));
+                    unsafe { *(&raw mut WATCHED_POISON) = poisoned | reported };
+                    out
+                } else if (opts & WATCHED_OPT_POISON != 0) & poisoned {
+                    // `WATCHED_OPT_POISON`: no result after a "cannot check" one.
                     WATCHED_RESULT_OK
                 } else {
                     code

@@ -601,6 +601,7 @@ macro_rules! kani_aliasing_footprint {
             f.loop_havocked = false;
             f.e_begun = false;
             f.e_ok = false;
+            fp_alarm_label(f.depth, f.stubbed);
         }
 
         /// The entry of a call of the proof's target, once its argument tags are read. Returns 1
@@ -662,6 +663,8 @@ macro_rules! kani_aliasing_footprint {
             f.depth = 1;
             f.havoc_chosen = s.chosen;
             f.begun = false;
+            // From here on the results are computed from the most general caller's state.
+            fp_alarm_label(f.depth, f.stubbed);
             1
         }
 
@@ -760,6 +763,7 @@ macro_rules! kani_aliasing_footprint {
                 // were computed for the havoc's slots: they are forgotten.
                 aliasing_forget_all();
                 wfp_calls!(ret_tags = [UNKNOWN_TAG; MAX_RET_TAGS]);
+                fp_alarm_label(f.depth, f.stubbed);
             } else if status == 2 {
                 f.depth = core::intrinsics::wrapping_sub(f.depth, 1);
             }
@@ -987,12 +991,14 @@ macro_rules! kani_aliasing_footprint {
             }
             // In the harness's own execution, the footprint's accesses are checked against its
             // state, as a stub checks them against its caller's.
+            // Not after an earlier report of the run (`watched_after_report`).
             if fp_real_choice() {
                 super::assert(
-                    !f.sim_ub,
+                    !f.sim_ub | watched_after_report(),
                     "undefined behavior at the call of the function whose footprint the harness \
                      proves: the footprint's accesses violate the borrow state of the harness's \
-                     own pointers",
+                     own pointers. This report may be a false alarm: the footprint's accesses can \
+                     be more than the function's own",
                 );
             } else {
                 super::assume(!f.sim_ub);
@@ -1051,7 +1057,8 @@ macro_rules! kani_aliasing_footprint {
         }
 
         /// The start of a footprint stub: wildcard accesses fail as undecided from here on (the
-        /// stub's exposure state is not the body's), and the placement check starts.
+        /// stub's exposure state is not the body's), and the placement check starts. The reports
+        /// of undefined behavior after it carry the stub's label (`watched_fp_alarm_stub`).
         #[kanitool::fn_marker = "WatchedFpStubBeginModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_stub_begin")]
         fn watched_fp_stub_begin() {
@@ -1074,6 +1081,22 @@ macro_rules! kani_aliasing_footprint {
             f.p_align = 1;
             f.p_aligned = true;
             f.p_ungenerated = false;
+            // From here on the results are computed after the stub's replay of the footprint
+            // (the label `watched_fp_alarm_stub` recorded just before).
+            fp_alarm_label(f.depth, f.stubbed);
+        }
+
+        /// The label of the footprint stub whose start comes next (`WATCHED_ALARM_STUB`), which
+        /// the start records (`watched_fp_stub_begin`): the compiler calls it just before the
+        /// start (`Action::FpStubStart`), with the number of the stub's function.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpAlarmStubModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_alarm_stub")]
+        fn watched_fp_alarm_stub(label: u8) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            fp_alarm_stub(label);
         }
 
         /// One item of a footprint stub, for the placement check: whether it writes the tracked
@@ -2238,10 +2261,14 @@ macro_rules! kani_aliasing_footprint {
             if watched_m::watched_fp_wild(s, tag, may_wild) {
                 return FP_UNKNOWN_WILD;
             }
-            if unit == FP_UNIT_FREE {
-                return watched_m::watched_dealloc_hint(s, tag, may_wild);
-            }
-            watched_m::watched_access_hint(s, tag, is_write, may_wild)
+            // The instrumentation checks a `frees` item as a deallocation (`Action::FpItem`).
+            let free = unit == FP_UNIT_FREE;
+            let code = if free {
+                watched_m::watched_dealloc_hint(s, tag, may_wild)
+            } else {
+                watched_m::watched_access_hint(s, tag, is_write, may_wild)
+            };
+            watched_poison(code, is_write | free, free)
         }
 
         /// The source of keep `keep` of the proof's footprint (a `returns` or `stores` item), at
@@ -2597,12 +2624,16 @@ macro_rules! kani_aliasing_footprint {
                 if wfp!().pre_unknown {
                     super::unsupported(MSG_FP_PRE_UNKNOWN);
                 }
+                // Not after an earlier report of the run (`watched_after_report`). The result then
+                // reaches the instrumentation's checks, which report it too, with their own label.
                 if fp_real_choice() {
                     super::assert(
-                        !fp_is_ub(code),
+                        !fp_is_ub(code) | watched_after_report(),
                         "undefined behavior at the call of the function whose footprint the \
                          harness proves: its entry retags or protector ends violate the borrow \
-                         state of the harness's own pointers",
+                         state of the harness's own pointers. This report may be a false alarm: \
+                         Kani computed it in the proof of a footprint, from the state of a caller \
+                         that agrees with the harness only at the references its checks watch",
                     );
                 } else {
                     super::assume(!fp_is_ub(code));
@@ -3405,6 +3436,33 @@ macro_rules! kani_aliasing_footprint {
         #[kanitool::disable_checks(pointer)]
         fn fp_past_loop_head() -> bool {
             unsafe { WATCHED_PAST_LOOP_HEAD }
+        }
+
+        /// The label of the stub that begins (`WATCHED_ALARM_STUB`), written in place.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_alarm_stub(label: u8) {
+            unsafe { WATCHED_ALARM_STUB = label };
+        }
+
+        /// Record the over-approximation the run's results are computed under
+        /// (`WATCHED_ALARM_LABEL`), after the footprints' flags of it changed: `depth`, the calls
+        /// of the proof's target that run (label 3, the strongest), and `stubbed`, a stub began
+        /// (the last one's, `WATCHED_ALARM_STUB`); else the loop head's (1,
+        /// `WATCHED_PAST_LOOP_HEAD`). The flags come as values, so
+        /// that only the state's accessors name it; the statics are read and written in place,
+        /// with the pointer checks off, as `fp_expose_stop` reads them.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_alarm_label(depth: u8, stubbed: bool) {
+            let label = if depth != 0 {
+                3
+            } else if stubbed {
+                unsafe { WATCHED_ALARM_STUB }
+            } else if unsafe { WATCHED_PAST_LOOP_HEAD } {
+                1
+            } else {
+                0
+            };
+            unsafe { WATCHED_ALARM_LABEL = label };
         }
 
         /// Whether the state is still idle (`FootprintState::idle`): its fields hold their initial

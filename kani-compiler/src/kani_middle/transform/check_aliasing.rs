@@ -275,6 +275,102 @@ const MSG_WRITE_FROZEN: &str = "Undefined Behavior: memory written through a poi
     read permission, derived from a shared reference or from a mutable reference frozen by a \
     later read through another pointer (aliasing checks)";
 
+/// The over-approximations that a result of the watched-tag monitor may be computed under, by the
+/// value of its `WATCHED_ALARM_LABEL`, with the sentence that the messages of undefined behavior
+/// computed under them end with (`AliasingUbCheck` in the hooks of the code generation, which
+/// asserts each check once per label). The proof's no-false-alarm theorem covers a report only on
+/// a run whose events are the program's own and whose earlier results were all `OK`. After the
+/// head of a loop with a contract, in or after a footprint stub, and inside the call that the
+/// proof of a footprint checks, the monitor's state is not the program's, so a report there may
+/// describe a violation the program does not have. (After an earlier report, the run gives none:
+/// `WATCHED_OPT_PRUNE`.) A report without a label is the first of its run, with none of these
+/// before it.
+pub const ALARM_LABELS: [(u8, &str); 3] = [
+    (
+        1,
+        "This report may be a false alarm: Kani computed it after the head of a loop with a \
+         contract, from a summary of the states that the loop's iterations may reach, which can \
+         include states the program never reaches",
+    ),
+    (
+        2,
+        "This report may be a false alarm: Kani computed it from a state that a footprint stub \
+         summarized, and a footprint can describe more accesses than the function makes",
+    ),
+    (
+        3,
+        "This report may be a false alarm for this harness: Kani computed it in the proof of a \
+         footprint, from the state of any caller that the footprint allows, which this harness \
+         may not create",
+    ),
+];
+
+/// The label of a report computed from a state that the footprint stub of `function` summarized
+/// (the last stub that began before it, `alarm_stub_labels`).
+pub fn alarm_stub_label_text(function: &str) -> String {
+    format!(
+        "This report may be a false alarm: Kani computed it from a state that the footprint stub \
+         of `{function}` summarized, the last stub that began before it, and a footprint can \
+         describe more accesses than the function makes"
+    )
+}
+
+/// The label of a report of the stub's own access, item `item` of the footprint of `function`
+/// (`Action::FpItem`, the replay): the access is the footprint's, not the function's.
+fn alarm_replay_label_text(function: &str, item: &str) -> String {
+    format!(
+        "This report may be a false alarm: Kani computed it from item `{item}` of the footprint \
+         of `{function}`, which the stub replays at this call in place of the function's own \
+         accesses: the call has this undefined behavior only if the function makes this access, \
+         and a footprint can describe more accesses than the function makes"
+    )
+}
+
+/// The labels of the footprint stubs of a unit (`FootprintUnit::stubbed`), by the value the
+/// stub's start records in `WATCHED_ALARM_LABEL` (`watched_fp_alarm_stub`): from 16 on, in the
+/// order of the functions' names, with each function's DefId and name. A stub without one (the
+/// stub of the function a unit proves, at its inner calls) records the generic label 2.
+pub fn alarm_stub_labels(
+    tcx: TyCtxt,
+    footprints: Option<&FootprintUnit>,
+) -> Vec<(u8, rustc_span::def_id::DefId, String)> {
+    let Some(footprints) = footprints.filter(|_| alarm_labels_enabled()) else { return vec![] };
+    let mut stubbed: Vec<(String, rustc_span::def_id::DefId)> = footprints
+        .stubbed
+        .iter()
+        .map(|def_id| (tcx.item_name(*def_id).to_string(), *def_id))
+        .collect();
+    stubbed.sort_by(|(a, x), (b, y)| (a, x.krate, x.index).cmp(&(b, y.krate, y.index)));
+    stubbed
+        .into_iter()
+        .zip(16u8..=u8::MAX)
+        .map(|((name, def_id), value)| (value, def_id, name))
+        .collect()
+}
+
+/// Whether reports of undefined behavior say when they may be false alarms (on unless
+/// `KANI_ALIASING_ALARM_LABELS=0`): the watched-tag monitor gives no report after a run's first
+/// (`WATCHED_OPT_PRUNE`), and its checks of undefined behavior name the over-approximation a
+/// result is computed under (`ALARM_LABELS`).
+pub fn alarm_labels_enabled() -> bool {
+    std::env::var("KANI_ALIASING_ALARM_LABELS").map_or(true, |value| value != "0")
+}
+
+/// The labels that the checks of undefined behavior of this compilation can carry
+/// (`ALARM_LABELS`): the loop head's with loop contracts, the footprints' with footprints.
+pub fn alarm_labels(queries: &QueryDb) -> Vec<(u8, &'static str)> {
+    if !alarm_labels_enabled() {
+        return vec![];
+    }
+    let loops = loop_contracts_enabled(queries);
+    let footprints = footprints_enabled(queries);
+    ALARM_LABELS
+        .iter()
+        .filter(|(value, _)| if *value == 1 { loops } else { footprints })
+        .copied()
+        .collect()
+}
+
 // Footprint contracts (`#[kani::footprint]`, `-Z aliasing-footprints`; `kani_aliasing_footprint!`).
 /// The results of accesses that only footprints give.
 const ACCESS_UNKNOWN_FOOTPRINT_WILD: u8 = 10;
@@ -540,6 +636,10 @@ pub struct AliasingPass {
     /// The check that an access's result is decided: it fails, and stops the execution, at an
     /// access the checks cannot decide.
     pub unknown_check_type: CheckType,
+    /// The check that an access's result is not undefined behavior: `check_type`, or with the
+    /// watched-tag monitor and `alarm_labels_enabled`, the check that names the over-approximation
+    /// a report is computed under (`ALARM_LABELS`).
+    pub ub_check_type: CheckType,
     pub kani_functions: HashMap<KaniFunction, FnDef>,
     /// The ghost locals that the loops of the last instrumented body write (see
     /// `loop_ghost_locals`).
@@ -561,6 +661,8 @@ pub struct AliasingPass {
     /// Footprint contracts (`-Z aliasing-footprints`), if enabled: what this unit's harnesses
     /// prove and what the crate's harnesses prove about each function with a footprint.
     pub footprints: Option<FootprintUnit>,
+    /// The labels of this unit's footprint stubs (`alarm_stub_labels`).
+    pub alarm_stub_labels: Vec<(u8, rustc_span::def_id::DefId, String)>,
     /// The check that a footprint stub was used (its own property class: the gate).
     pub footprint_gate: CheckType,
     /// The check that a footprint stub was used whose proof trusted `#[kani::stub]` replacements.
@@ -912,11 +1014,14 @@ fn loop_usable_enabled() -> bool {
     std::env::var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")
 }
 
-/// The watched-tag monitor's cost options (`WATCHED_OPT_*` of `kani_aliasing_watched!`) that
-/// `KANI_ALIASING_COST_OPTS` turns on: `poison` (8). `WATCHED_OPT_TMUT` (2) is only sound when no
-/// pointer is created from an integer, so only `WatchedUnitPass` sets it.
+/// The watched-tag monitor's options (`WATCHED_OPT_*` of `kani_aliasing_watched!`): the cost
+/// option that `KANI_ALIASING_COST_OPTS` turns on, `poison` (8), and `prune` (16), on with
+/// `alarm_labels_enabled`. `WATCHED_OPT_TMUT` (2) is only sound when no pointer is created from an
+/// integer, so only `WatchedUnitPass` sets it.
 fn watched_opts() -> u32 {
-    [("poison", 8)].iter().filter(|(name, _)| cost_opt(name)).map(|(_, bit)| bit).sum()
+    let cost: u32 =
+        [("poison", 8)].iter().filter(|(name, _)| cost_opt(name)).map(|(_, bit)| bit).sum();
+    cost | if alarm_labels_enabled() { 16 } else { 0 }
 }
 
 /// The cost options the watched-tag monitor runs with unless `KANI_ALIASING_COST_OPTS` says
@@ -1225,6 +1330,10 @@ struct FpStub {
     /// The function, or a function it may call, runs a loop with a contract
     /// (`may_run_loop_contract`): the ungated mode never passes the gate (`FP_EXCLUDE_LOOP`).
     owner_loops: bool,
+    /// The function's name, and the value its stub's start records in `WATCHED_ALARM_LABEL`
+    /// (`alarm_stub_labels`, 2 if it has none), for the labels of the reports after it.
+    owner_name: String,
+    alarm_label: u8,
 }
 
 impl AliasingPass {
@@ -1427,6 +1536,12 @@ impl AliasingPass {
                     .is_none_or(|owner| self.reenters(tcx, owner)),
                 owner_loops: fp_owner_instance(tcx, owner, instance)
                     .is_none_or(|owner| may_run_loop_contract(tcx, owner)),
+                owner_name: tcx.item_name(owner).to_string(),
+                alarm_label: self
+                    .alarm_stub_labels
+                    .iter()
+                    .find(|(_, def_id, _)| *def_id == owner)
+                    .map_or(2, |(value, _, _)| *value),
             });
         }
         fp
@@ -9362,7 +9477,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 let model = self.model(KaniModel::AliasingAtomicLoadWritable, vec![elem]);
                 body.insert_call(&model, source, position, vec![ptr], Place::from(code));
-                self.insert_ne_check(
+                // Its result depends only on the memory loaded from, not on the monitor's state,
+                // and no monitor wrapper returns it, so pruning never drops it.
+                self.insert_ub_check(
                     body,
                     code,
                     ACCESS_READ_ONLY,
@@ -9477,7 +9594,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 body.insert_call(&dealloc, source, position, args, Place::from(code));
                 // Deallocating writes through the pointer.
                 self.insert_access_checks(body, code, true, source, position);
-                self.insert_ne_check(
+                self.insert_ub_check(
                     body,
                     code,
                     ACCESS_PROTECTED_DEALLOC,
@@ -9967,7 +10084,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     Place::from(code),
                 );
                 if check {
-                    self.insert_ne_check(
+                    self.insert_ub_check(
                         body,
                         code,
                         ACCESS_INVALIDATED,
@@ -9975,7 +10092,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         source,
                         position,
                     );
-                    self.insert_ne_check(
+                    self.insert_ub_check(
                         body,
                         code,
                         ACCESS_PROTECTOR,
@@ -9984,7 +10101,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         position,
                     );
                     if is_write {
-                        self.insert_ne_check(
+                        self.insert_ub_check(
                             body,
                             code,
                             ACCESS_WRITE_FROZEN,
@@ -10502,13 +10619,25 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         body.insert_call(&model, source, position, args, Place::from(code));
                         // `frees` (unit 4) is a deallocation: a write, and the protector check.
                         let free = unit == 4;
-                        self.insert_access_checks(body, code, is_write || free, source, position);
+                        // The stub's own access: its reports carry the item's label, which names
+                        // it by its text in the footprint (where the item's call has its span).
+                        let label = self.fp_replay_label(span, unit, is_write);
+                        let label = Some(label.as_str()).filter(|_| alarm_labels_enabled());
+                        self.insert_access_checks_labeled(
+                            body,
+                            code,
+                            is_write || free,
+                            label,
+                            source,
+                            position,
+                        );
                         if free {
-                            self.insert_ne_check(
+                            self.insert_ub_check_labeled(
                                 body,
                                 code,
                                 ACCESS_PROTECTED_DEALLOC,
                                 MSG_DEALLOC_PROTECTED,
+                                label,
                                 source,
                                 position,
                             );
@@ -10701,6 +10830,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         MSG_FP_GATE,
                     );
                 }
+                // The label of the reports after the stub, which its start records.
+                let label_model = self.model(KaniModel::WatchedFpAlarmStub, vec![]);
+                let label = self.fp.stub.as_ref().map_or(2, |stub| stub.alarm_label);
+                let label = body.new_uint_operand(label as u128, UintTy::U8, span);
+                let ret = unit_place(body, span);
+                body.insert_call(&label_model, source, position, vec![label], ret);
                 let model = self.model(KaniModel::WatchedFpStubBegin, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&model, source, position, vec![], ret);
@@ -11635,7 +11770,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         position: InsertPosition,
     ) {
         if is_write {
-            self.insert_ne_check(body, code, ACCESS_READ_ONLY, MSG_READ_ONLY, source, position);
+            self.insert_ub_check(body, code, ACCESS_READ_ONLY, MSG_READ_ONLY, source, position);
         }
     }
 
@@ -11648,19 +11783,30 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         source: &mut SourceInstruction,
         position: InsertPosition,
     ) {
-        self.insert_ne_check(body, code, ACCESS_INVALIDATED, MSG_INVALIDATED, source, position);
-        self.insert_ne_check(body, code, ACCESS_NOT_EXPOSED, MSG_NOT_EXPOSED, source, position);
-        // A read can break a protector too: it disables a protected Active reference.
-        self.insert_ne_check(body, code, ACCESS_PROTECTOR, MSG_PROTECTOR, source, position);
-        if is_write {
-            self.insert_ne_check(
-                body,
-                code,
-                ACCESS_WRITE_FROZEN,
-                MSG_WRITE_FROZEN,
-                source,
-                position,
-            );
+        self.insert_access_checks_labeled(body, code, is_write, None, source, position);
+    }
+
+    /// `insert_access_checks`, with the messages of undefined behavior ending with `label` if
+    /// there is one, a label the access always has (the replay of a footprint stub); otherwise
+    /// with the labels of the over-approximation the run is under (`insert_ub_check`).
+    fn insert_access_checks_labeled(
+        &self,
+        body: &mut MutableBody,
+        code: Local,
+        is_write: bool,
+        label: Option<&str>,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) {
+        let ub = [
+            (ACCESS_INVALIDATED, MSG_INVALIDATED),
+            (ACCESS_NOT_EXPOSED, MSG_NOT_EXPOSED),
+            // A read can break a protector too: it disables a protected Active reference.
+            (ACCESS_PROTECTOR, MSG_PROTECTOR),
+            (ACCESS_WRITE_FROZEN, MSG_WRITE_FROZEN),
+        ];
+        for (bad, msg) in ub.into_iter().take(if is_write { 4 } else { 3 }) {
+            self.insert_ub_check_labeled(body, code, bad, msg, label, source, position);
         }
         let span = source.span(body.blocks());
         // The footprint results only occur with footprints (`kani_aliasing_footprint!`).
@@ -12188,7 +12334,33 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
-    fn insert_ne_check(
+    /// The label of the reports of a footprint stub's replayed item whose call has the span `span`
+    /// (`alarm_replay_label_text`), with the item's `unit` and kind (`Action::FpItem`): the item as
+    /// the footprint writes it, from the text of its source, which the span covers, and the
+    /// function's name.
+    fn fp_replay_label(&self, span: Span, unit: u8, is_write: bool) -> String {
+        let function =
+            self.fp.stub.as_ref().map_or("the function", |stub| stub.owner_name.as_str());
+        let span = rustc_internal::internal(self.tcx, span);
+        let source = self.tcx.sess.source_map().span_to_snippet(span).ok();
+        let source = source.as_deref().filter(|text| !text.is_empty() && text.len() <= 80);
+        let item = source.map(|source| {
+            let kind = if unit == 4 {
+                "frees"
+            } else if is_write {
+                "wr"
+            } else {
+                "rd"
+            };
+            let range = if unit == 1 || unit == 2 { "[..]" } else { "" };
+            format!("{kind}({source}{range})")
+        });
+        alarm_replay_label_text(function, item.as_deref().unwrap_or("this item"))
+    }
+
+    /// Assert that the access result in `value` is not the undefined behavior `bad`, with the
+    /// check that names the over-approximation a report is computed under (`ub_check_type`).
+    fn insert_ub_check(
         &self,
         body: &mut MutableBody,
         value: Local,
@@ -12197,6 +12369,27 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         source: &mut SourceInstruction,
         position: InsertPosition,
     ) {
+        self.insert_ub_check_labeled(body, value, bad, msg, None, source, position);
+    }
+
+    /// `insert_ub_check`, or with a label the access always has: then the message ends with it,
+    /// and the check is a plain one (`check_type`).
+    #[allow(clippy::too_many_arguments)]
+    fn insert_ub_check_labeled(
+        &self,
+        body: &mut MutableBody,
+        value: Local,
+        bad: u8,
+        msg: &str,
+        label: Option<&str>,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) {
+        let (check_type, msg) = match label {
+            Some(label) => (&self.pass.check_type, format!("{msg}. {label}")),
+            None => (&self.pass.ub_check_type, msg.to_string()),
+        };
+        let msg = msg.as_str();
         let span = source.span(body.blocks());
         let bad = body.new_uint_operand(bad as u128, UintTy::U8, span);
         let ok = body.insert_binary_op(
@@ -12206,7 +12399,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             source,
             position,
         );
-        body.insert_check(&self.pass.check_type, source, position, Some(ok), msg);
+        body.insert_check(check_type, source, position, Some(ok), msg);
     }
 
     fn tag_operand(
@@ -17169,6 +17362,7 @@ fn clause_hook_pure(hook: KaniHook) -> bool {
         | KaniHook::PointerOffset
         | KaniHook::SafetyCheck
         | KaniHook::SafetyCheckNoAssume
+        | KaniHook::AliasingUbCheck
         | KaniHook::UnsupportedCheck
         | KaniHook::UntrackedDeref => true,
         KaniHook::Assume
