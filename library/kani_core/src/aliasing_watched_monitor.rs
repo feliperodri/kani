@@ -413,7 +413,7 @@ macro_rules! kani_aliasing_watched_monitor {
             not(verus_keep_ghost),
             unsafe(export_name = "__VERIFIER_kani_watched_slot_check")
         )]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == check_fn(*x, local, foreign, is_write),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == check_fn(*x, local, foreign, is_write), is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_slot_check(
             x: &WatchedSlot,
             local: bool,
@@ -472,7 +472,7 @@ macro_rules! kani_aliasing_watched_monitor {
         /// access changes nothing.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watched_apply"))]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == apply_fn(*old(s), local, foreign, is_write),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == apply_fn(*old(s), local, foreign, is_write), is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_apply(s: &mut WatchedState, local: u8, foreign: u8, is_write: bool) -> u8 {
             let local_w = s.w.chosen & (local & 1 != 0);
             let foreign_w = s.w.chosen & (foreign & 1 != 0);
@@ -533,7 +533,7 @@ macro_rules! kani_aliasing_watched_monitor {
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[allow(clippy::too_many_arguments)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watched_wildcard"))]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == wild_fn(*old(s), is_write, own, older, has_older, local0, foreign0),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == wild_fn(*old(s), is_write, own, older, has_older, local0, foreign0), is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_wildcard(
             s: &mut WatchedState,
             is_write: bool,
@@ -619,7 +619,7 @@ macro_rules! kani_aliasing_watched_monitor {
         /// An access to the tracked byte through the pointer tagged `tag`.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watched_access"))]
-        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == access_fn(*old(s), tag, is_write),))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures (r, *final(s)) == access_fn(*old(s), tag, is_write), is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_access(s: &mut WatchedState, tag: u8, is_write: bool) -> u8 {
             // `exposed_values` first: concrete for symbolic execution, it keeps this test
             // concrete in programs without pointers created from integers.
@@ -1076,6 +1076,7 @@ macro_rules! kani_aliasing_watched_monitor {
         /// does not use.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watched_access_hint"))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_access_hint(s: &mut WatchedState, tag: u8, is_write: bool, _may_wild: bool) -> u8 {
             watched_access(s, tag, is_write)
         }
@@ -1425,6 +1426,7 @@ macro_rules! kani_aliasing_watched_monitor {
         /// access after the loop fails too.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watched_loop_usable"))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures is_write || r != WATCHED_WRITE_FROZEN,))]
         pub fn watched_loop_usable(s: &WatchedState, e: &WatchedState, tag: u8, is_write: bool) -> u8 {
             // A pointer of the allocation's own tree (concrete tests first, as in
             // `watched_access`).

@@ -212,6 +212,7 @@ macro_rules! kani_aliasing_monitor {
                 final(s).tracked_object_id == old(s).tracked_object_id,
                 final(s).tracked_offset == old(s).tracked_offset,
                 failed_unchanged(r, &*old(s), &*final(s)),
+                is_write || r != ACCESS_WRITE_FROZEN,
         ))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_apply"))]
         pub fn monitor_apply(s: &mut MonitorState, local: u64, foreign: u64, is_write: bool) -> u8 {
@@ -1218,6 +1219,7 @@ macro_rules! kani_aliasing_monitor {
                     is_write, r),
                 final(s).tracked_object_id == old(s).tracked_object_id,
                 final(s).tracked_offset == old(s).tracked_offset,
+                is_write || r != ACCESS_WRITE_FROZEN,
         ))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_access"))]
         pub fn monitor_access(s: &mut MonitorState, tag: u8, is_write: bool) -> u8 {
@@ -1308,6 +1310,7 @@ macro_rules! kani_aliasing_monitor {
                 wildcard_refines(abstraction(&*old(s)), abstraction(&*final(s)), is_write, r),
                 final(s).tracked_object_id == old(s).tracked_object_id,
                 final(s).tracked_offset == old(s).tracked_offset,
+                is_write || r != ACCESS_WRITE_FROZEN,
         ))]
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_aliasing_monitor_wildcard_access"))]
         pub fn monitor_wildcard_access(s: &mut MonitorState, is_write: bool) -> u8 {
