@@ -7282,8 +7282,18 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         Some(targets)
     }
 
-    /// Whether `func` is the function that a loop head calls to register the loop's contract.
+    /// Whether `func` is the function that a loop head calls to register the loop's contract, for
+    /// a loop whose contract CBMC checks. Without `-Z loop-contracts` the loop contract pass does
+    /// not run: CBMC unwinds the loop, and the register function is an ordinary call at the start
+    /// of the loop's condition that returns `true` and evaluates nothing. The checks then follow
+    /// every iteration as they follow any code, with no head, no check where an iteration ends and
+    /// no forgotten tags. Instrumented as a loop with a contract, such a loop would check its
+    /// first iteration's end against a snapshot that no entry has recorded yet (the call is not
+    /// the loop's latch there), and fail as undecided.
     fn is_loop_contract_register(&self, body: &MutableBody, func: &Operand) -> bool {
+        if !self.pass.loop_contracts {
+            return false;
+        }
         fn_def(body, func).is_some_and(|(def, _)| {
             KaniAttributes::for_def_id(self.tcx, def.def_id()).fn_marker()
                 == Some(Symbol::intern("kani_register_loop_contract"))
