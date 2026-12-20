@@ -1,0 +1,7 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_before_loop_contract_unlabeled.rs:15:5 in function ub_before_loop_contract_unlabeled
+Status: SUCCESS\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it after the head of a loop with a contract, from a summary of the states that the loop's iterations may reach, which can include states the program never reaches"\
+ub_before_loop_contract_unlabeled.rs:15:5 in function ub_before_loop_contract_unlabeled
+VERIFICATION:- FAILED

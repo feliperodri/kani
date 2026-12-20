@@ -1,0 +1,7 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm for this harness: Kani computed it in the proof of a footprint, from the state of any caller that the footprint allows, which this harness may not create"\
+proof_ub_in_body_labeled.rs:15:5 in function write_through_stale
+Status: SUCCESS\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+proof_ub_in_body_labeled.rs:15:5 in function write_through_stale
+VERIFICATION:- FAILED

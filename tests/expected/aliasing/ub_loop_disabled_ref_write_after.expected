@@ -1,4 +1,4 @@
 - Status: FAILURE\
-- Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+- Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
 ub_loop_disabled_ref_write_after.rs:22:5 in function ub_loop_disabled_ref_write_after
 VERIFICATION:- FAILED

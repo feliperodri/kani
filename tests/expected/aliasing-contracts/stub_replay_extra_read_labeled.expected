@@ -1,0 +1,4 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it from item `rd(q)` of the footprint of `store_maybe`, which the stub replays at this call in place of the function's own accesses: the call has this undefined behavior only if the function makes this access, and a footprint can describe more accesses than the function makes"\
+stub_replay_extra_read_labeled.rs:13:29 in function store_maybe::{closure#0}
+Verification failed for - extra_read

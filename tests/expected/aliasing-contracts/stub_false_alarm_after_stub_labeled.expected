@@ -1,0 +1,7 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it from a state that the footprint stub of `maybe_write` summarized, the last stub that began before it, and a footprint can describe more accesses than the function makes"\
+stub_false_alarm_after_stub_labeled.rs:32:14 in function after_stub
+Status: SUCCESS\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+stub_false_alarm_after_stub_labeled.rs:32:14 in function after_stub
+Verification failed for - after_stub

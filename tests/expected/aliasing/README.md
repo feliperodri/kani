@@ -41,3 +41,10 @@ macros).
 Where Kani cannot follow a pointer's provenance, the `.expected` file records the inconclusive
 "Kani's aliasing checks do not know which reference this pointer was derived from" failure.
 These change as the checks follow more pointers.
+
+A report of undefined behavior after the head of a loop with a contract says that it may be a false
+alarm: it is computed from the loop head's summary of the states the iterations may reach, which
+Kani's proof does not cover. `watched-only/control_ok_loop_contract_false_alarm_labeled` is such a
+false alarm: Miri accepts it, and Kani fails with the labeled report. The tests in `watched-only/`
+whose names end in `_labeled`, `_unlabeled` or `_pruned` check which reports carry the label, and
+that an execution gives no report after its first.

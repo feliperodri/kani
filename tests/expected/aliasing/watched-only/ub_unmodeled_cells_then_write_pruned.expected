@@ -1,0 +1,7 @@
+Status: FAILURE\
+Description: "Kani's aliasing checks cannot check the creation of this shared reference: they do not know which bytes of its referent are inside an `UnsafeCell`\
+ub_unmodeled_cells_then_write_pruned.rs:35:26 in function ub_unmodeled_cells_then_write_pruned
+Status: SUCCESS\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_unmodeled_cells_then_write_pruned.rs:37:5 in function ub_unmodeled_cells_then_write_pruned
+VERIFICATION:- FAILED

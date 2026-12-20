@@ -1,0 +1,13 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory written while a function runs in a way that invalidates a reference passed to that function, or written through such a reference after a conflicting read (aliasing checks)"\
+ub_loop_contract_callee_before_and_after.rs:13:14 in function clobber
+Status: FAILURE\
+Description: "Undefined Behavior: memory written while a function runs in a way that invalidates a reference passed to that function, or written through such a reference after a conflicting read (aliasing checks). This report may be a false alarm: Kani computed it after the head of a loop with a contract, from a summary of the states that the loop's iterations may reach, which can include states the program never reaches"\
+ub_loop_contract_callee_before_and_after.rs:13:14 in function clobber
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_loop_contract_callee_before_and_after.rs:14:5 in function clobber
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it after the head of a loop with a contract, from a summary of the states that the loop's iterations may reach, which can include states the program never reaches"\
+ub_loop_contract_callee_before_and_after.rs:14:5 in function clobber
+VERIFICATION:- FAILED

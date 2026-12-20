@@ -4,7 +4,9 @@
 
 //! The entry retag of the proof's call reads through a reference that the harness disabled:
 //! undefined behavior in the harness's state, which the proof used to assume away with the entry
-//! retags. Now checked in the harness's own execution.
+//! retags. Now checked in the harness's own execution. The harness's reborrow of the argument at
+//! the call reports it first; the proof's own check of the same retag comes after that report on
+//! every run, so it reports nothing (no report after a run's first).
 
 #[kani::footprint(rd(r))]
 fn peek_ref(r: &u8) -> u8 {

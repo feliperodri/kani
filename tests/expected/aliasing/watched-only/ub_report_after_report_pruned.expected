@@ -1,0 +1,7 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_report_after_report_pruned.rs:16:5 in function ub_report_after_report_pruned
+Status: SUCCESS\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+ub_report_after_report_pruned.rs:17:5 in function ub_report_after_report_pruned
+VERIFICATION:- FAILED

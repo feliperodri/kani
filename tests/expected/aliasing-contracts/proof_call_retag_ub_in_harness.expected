@@ -1,2 +1,4 @@
-Failed Checks: undefined behavior at the call of the function whose footprint the harness proves: its entry retags or protector ends violate the borrow state of the harness's own pointers
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
+proof_call_retag_ub_in_harness.rs:23:22 in function check_peek_ref
 VERIFICATION:- FAILED
