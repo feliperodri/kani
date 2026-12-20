@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
 
-// The pointer of a `Box` with a custom allocator keeps the tag of the pointer it was built from,
-// and here the checks do not know that tag: the allocator gets its memory from a closure called
-// through a function pointer, whose shim cannot name the address its callers call. Miri accepts
-// the program, but the accesses through the `Box` must fail as unsupported rather than pass.
+// The pointer of a `Box` with a custom allocator keeps the tag of the pointer it was built from
+// (Miri retags only `Box`es with the global allocator): here the allocator gets its memory from a
+// closure called through a function pointer, whose shim names itself by the coercion's address and
+// returns the tag of the static's address. The accesses through the `Box` verify, as Miri accepts
+// them.
 use std::alloc::{AllocError, Allocator, Layout};
 use std::ptr::{NonNull, slice_from_raw_parts_mut};
 
@@ -21,7 +22,7 @@ unsafe impl Allocator for ViaFnPtr {
 }
 
 #[kani::proof]
-fn unsupported_box_custom_alloc_unknown_tag() {
+fn ok_box_custom_alloc_fn_pointer() {
     let b = Box::new_in(7u64, ViaFnPtr(|| &raw mut MEMORY as *mut u8));
     assert_eq!(*b, 7);
 }

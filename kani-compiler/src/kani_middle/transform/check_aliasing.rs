@@ -93,7 +93,7 @@ use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
 use rustc_public::mir::{
     AggregateKind, BasicBlock, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
     NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
-    SourceInfo, Statement, StatementKind, Terminator, TerminatorKind, UnOp, UnwindAction,
+    Safety, SourceInfo, Statement, StatementKind, Terminator, TerminatorKind, UnOp, UnwindAction,
     VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
@@ -2554,6 +2554,10 @@ struct Instrumenter<'a, 'tcx> {
     /// The instrumented function, if a function pointer can point to it: its address then names
     /// it for calls through function pointers (`own_addr`).
     own_fn_ptr_target: Option<Instance>,
+    /// If the instrumented function is the one a closure coerced to a function pointer runs
+    /// (`closure_fn_ptr_target`): the closure's type and the function pointer type it coerces to,
+    /// whose address and signature name it for calls through function pointers.
+    own_closure_fn_ptr: Option<(Ty, Ty)>,
     /// If the body is the modifies wrapper of a function's contract, the places that hold a shared
     /// reference to a whole argument of the function (`arg_capture_places`): the roots of its loops
     /// read through them as through the argument's own local.
@@ -2680,7 +2684,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // A local that two places passed in place to one call may share is in memory for that
         // call (`in_place_overlapping`), where their protectors see each other's accesses.
         address_taken.extend(in_place_aliased_locals(body));
-        Instrumenter {
+        let mut instrumenter = Instrumenter {
             tcx,
             pass,
             tags: HashMap::new(),
@@ -2693,6 +2697,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .or_else(|| dyn_drop_glue_id(tcx, instance))
                 .unwrap_or(0),
             own_fn_ptr_target: fn_ptr_target(tcx, body, instance),
+            own_closure_fn_ptr: None,
             arg_captures: arg_capture_places(body, whole_argument_captures(tcx, instance)),
             arg_layout: arg_layout(tcx, instance),
             frame_count: None,
@@ -2727,7 +2732,67 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             proof_harness: false,
             automatic_footprint: None,
             stub_start: false,
+        };
+        instrumenter.own_closure_fn_ptr = instrumenter.closure_fn_ptr_target(body, instance);
+        instrumenter
+    }
+
+    /// The closure type and function pointer type, if a function pointer can point to `instance`
+    /// as the function that a closure coerced to a function pointer runs (`ClosureFnPointer`, which
+    /// Kani resolves with `Instance::resolve_closure` at `FnOnce`): its `FnOnce` shim, or its body
+    /// for a closure that is only `FnOnce`. Only a closure without captures coerces. Callers
+    /// through the function pointer pass the tags of the pointers of each argument, while the
+    /// function takes the arguments as one tuple after the closure: the slots of both lists must
+    /// be the same (`flat_paths` gives a pointer nested at the depth limit a path in one and not
+    /// in the other), or callers through function pointers do not name it.
+    fn closure_fn_ptr_target(&self, body: &MutableBody, instance: Instance) -> Option<(Ty, Ty)> {
+        let closure_ty = match instance.kind {
+            InstanceKind::Shim => instance.args().0.first().and_then(|arg| arg.ty()).copied()?,
+            InstanceKind::Item => instance.ty(),
+            _ => return None,
+        };
+        let TyKind::RigidTy(RigidTy::Closure(def, args)) = closure_ty.kind() else { return None };
+        if Instance::resolve_closure(def, &args, ClosureKind::FnOnce).ok()? != instance {
+            return None;
         }
+        let internal = rustc_internal::internal(self.tcx, closure_ty);
+        let rustc_middle::ty::TyKind::Closure(_, internal_args) = internal.kind() else {
+            return None;
+        };
+        let closure_args = internal_args.as_closure();
+        if !closure_args.upvar_tys().is_empty() {
+            return None;
+        }
+        let sig = self.tcx.signature_unclosure(closure_args.sig(), rustc_hir::Safety::Safe);
+        let fn_ptr_ty = rustc_internal::stable(rustc_middle::ty::Ty::new_fn_ptr(self.tcx, sig));
+        // The callee's slots: the closure's, then those of its tuple of arguments.
+        let slots = self.arg_slots(body);
+        let mut callee: Vec<(PathKey, usize)> = slots.into_iter().collect();
+        callee.sort_by_key(|(_, index)| *index);
+        let callee: Vec<PathKey> = callee.into_iter().map(|(key, _)| key).collect();
+        // The callers' slots: the pointers of each argument of the function pointer type, in the
+        // order of the tuple's fields, as the callee names its tuple's (local and field).
+        let TyKind::RigidTy(RigidTy::FnPtr(fn_sig)) = fn_ptr_ty.kind() else { return None };
+        let inputs = fn_sig.skip_binder().inputs().to_vec();
+        let tuple_local = match self.arg_layout {
+            ArgLayout::Locals => 2,
+            ArgLayout::Tupled | ArgLayout::EnvOnly => return None,
+        };
+        if body.arg_count() != 2 || !self.flat_paths(body.locals()[1].ty).is_empty() {
+            return None;
+        }
+        let mut caller: Vec<PathKey> = vec![];
+        for (field, input) in inputs.iter().enumerate() {
+            for path in self.flat_paths(*input) {
+                let mut full = vec![PathElem::Field(field)];
+                full.extend(path);
+                caller.push((tuple_local, full));
+            }
+        }
+        let n = MAX_ARG_TAGS.min(caller.len().max(callee.len()));
+        let prefix = |list: &[PathKey]| list.iter().take(n).cloned().collect::<Vec<_>>();
+        (prefix(&caller) == prefix(&callee) && caller.len() == callee.len())
+            .then_some((closure_ty, fn_ptr_ty))
     }
 
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
@@ -12537,6 +12602,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// can point to it (`own_fn_ptr_target`), or 0: with its address (`own_addr`), how calls
     /// through function pointers name it.
     fn own_sig(&self) -> u64 {
+        if let Some((_, fn_ptr_ty)) = self.own_closure_fn_ptr {
+            return self.fn_sig_key(fn_ptr_ty);
+        }
         self.own_fn_ptr_target.map_or(0, |instance| self.fn_sig_key(instance.ty()))
     }
 
@@ -12550,6 +12618,35 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         position: InsertPosition,
         span: Span,
     ) -> Operand {
+        if let Some((closure_ty, fn_ptr_ty)) = self.own_closure_fn_ptr
+            && let TyKind::RigidTy(RigidTy::Closure(def, args)) = closure_ty.kind()
+        {
+            // The address a coercion of the closure (a value without captures) gives.
+            let closure = body.insert_assignment(
+                Rvalue::Aggregate(AggregateKind::Closure(def, args), vec![]),
+                source,
+                position,
+            );
+            let fn_ptr = body.insert_assignment(
+                Rvalue::Cast(
+                    CastKind::PointerCoercion(PointerCoercion::ClosureFnPointer(Safety::Safe)),
+                    Operand::Move(Place::from(closure)),
+                    fn_ptr_ty,
+                ),
+                source,
+                position,
+            );
+            let addr = body.insert_assignment(
+                Rvalue::Cast(
+                    CastKind::Transmute,
+                    Operand::Copy(Place::from(fn_ptr)),
+                    Ty::unsigned_ty(UintTy::U64),
+                ),
+                source,
+                position,
+            );
+            return Operand::Copy(Place::from(addr));
+        }
         let Some(instance) = self.own_fn_ptr_target else {
             return body.new_uint_operand(0, UintTy::U64, span);
         };
