@@ -1,12 +1,17 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::codegen::place::ProjectedPlace;
 use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type_stable;
+use crate::codegen_cprover_gotoc::codegen::typ::{
+    ALIASING_CELLS_QUERY_INDEX, VTABLE_ALIASING_CELLS_MAGIC,
+};
 use crate::codegen_cprover_gotoc::utils::{cast_bool_for_ordering, dynamic_fat_ptr, slice_fat_ptr};
 use crate::codegen_cprover_gotoc::{GotocCtx, VtableCtx};
 use crate::kani_middle::abi::LayoutOf;
+use crate::kani_middle::cell_layout::{CellLayout, cell_layout};
 use crate::kani_middle::coercion::{
     CoerceUnsizedInfo, CoerceUnsizedIterator, CoercionBaseStable, extract_unsize_casting_stable,
 };
@@ -14,7 +19,7 @@ use crate::unwrap_or_return_codegen_unimplemented;
 use cbmc::MachineModel;
 use cbmc::goto_program::{
     ARITH_OVERFLOW_OVERFLOWED_FIELD, ARITH_OVERFLOW_RESULT_FIELD, BinaryOperator, Expr, Location,
-    Stmt, Type, arithmetic_overflow_result_type,
+    Stmt, Symbol, Type, arithmetic_overflow_result_type,
 };
 use cbmc::{InternString, InternedString, btree_string_map};
 use num::bigint::BigInt;
@@ -1643,6 +1648,68 @@ impl GotocCtx<'_, '_> {
         Stmt::block(vec![decl, size_assert], loc)
     }
 
+    /// The address of the function stored in the vtables that Kani builds for the type `ty` with
+    /// `-Z aliasing-checks` (`VTABLE_ALIASING_CELLS_FIELD`): it maps the index of a byte of a value
+    /// of type `ty` to 1 if that byte is inside an `UnsafeCell`, 0 if not, and 2 if the checks
+    /// cannot tell (`cell_layout`). The aliasing checks call it through a trait object's vtable to
+    /// retag a shared reference to the trait object (`AliasingDynCells`).
+    fn codegen_aliasing_cells_fn(&mut self, ty: Ty, loc: Location) -> Expr {
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let name = format!("{}::kani_aliasing_cells", self.ty_mangled_name(internal));
+        let sym = self.ensure(&name, |gcx, name| {
+            let query_ty = gcx.aliasing_cells_query_type();
+            let param_name = format!("{name}::query");
+            gcx.symbol_table.insert(
+                Symbol::variable(&param_name, "query", query_ty.clone(), loc)
+                    .with_is_parameter(true),
+            );
+            let index = Expr::symbol_expression(param_name.as_str(), query_ty.clone())
+                .member(ALIASING_CELLS_QUERY_INDEX, &gcx.symbol_table);
+            let u8_ty = Type::unsigned_int(8);
+            let size_t = |value: u64| Expr::int_constant(value, Type::size_t());
+            let value = match cell_layout(gcx.tcx, internal) {
+                CellLayout::Freeze => Expr::int_constant(0, u8_ty.clone()),
+                // A type behind a trait object is sized: every run has a count.
+                CellLayout::Runs(runs) if runs.iter().all(|run| run.count.is_some()) => {
+                    let hit = runs
+                        .iter()
+                        .map(|run| {
+                            let count = run.count.unwrap();
+                            let rel = index.clone().sub(size_t(run.start));
+                            let in_bounds = index
+                                .clone()
+                                .ge(size_t(run.start))
+                                .and(rel.clone().lt(size_t(run.stride * count)));
+                            let at = rel.rem(size_t(run.stride));
+                            let inner = run
+                                .inner
+                                .iter()
+                                .map(|(lo, hi)| {
+                                    at.clone().ge(size_t(*lo)).and(at.clone().lt(size_t(*hi)))
+                                })
+                                .reduce(|a, b| a.or(b))
+                                .expect("a run has cells");
+                            in_bounds.and(inner)
+                        })
+                        .reduce(|a, b| a.or(b))
+                        .expect("cells as runs have at least one run");
+                    hit.ternary(
+                        Expr::int_constant(1, u8_ty.clone()),
+                        Expr::int_constant(0, u8_ty.clone()),
+                    )
+                }
+                _ => Expr::int_constant(2, u8_ty.clone()),
+            };
+            let typ = Type::code(
+                vec![query_ty.as_parameter(Some(param_name.as_str().into()), Some("query".into()))],
+                u8_ty,
+            );
+            let body = Stmt::block(vec![Stmt::ret(Some(value), loc)], loc);
+            Symbol::function(name, typ, Some(body), name, loc)
+        });
+        Expr::symbol_expression(sym.name, sym.typ.clone()).address_of()
+    }
+
     fn codegen_vtable(&mut self, src_mir_type: Ty, dst_mir_type: Ty, loc: Location) -> Expr {
         let trait_type = match dst_mir_type.kind() {
             // DST is pointer type
@@ -1683,7 +1750,7 @@ impl GotocCtx<'_, '_> {
                 let (vt_size, vt_align) = ctx.codegen_vtable_size_and_align(src_mir_type);
                 let size_assert = ctx.check_vtable_size(src_mir_type, vt_size.clone(), loc);
 
-                let vtable_fields: Vec<Expr> = vtable_entries
+                let mut vtable_fields: Vec<Expr> = vtable_entries
                     .iter()
                     .enumerate()
                     .filter_map(|(idx, entry)| match entry {
@@ -1732,6 +1799,13 @@ impl GotocCtx<'_, '_> {
                         )),
                     })
                     .collect();
+                if ctx.queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+                    vtable_fields.push(Expr::int_constant(
+                        VTABLE_ALIASING_CELLS_MAGIC,
+                        Type::unsigned_int(64),
+                    ));
+                    vtable_fields.push(ctx.codegen_aliasing_cells_fn(src_mir_type, loc));
+                }
 
                 let vtable = Expr::struct_expr_from_values(
                     Type::struct_tag(vtable_name),

@@ -1,5 +1,6 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
+use crate::args::ExtraChecks;
 use crate::codegen_cprover_gotoc::GotocCtx;
 use cbmc::goto_program::{DatatypeComponent, Expr, Location, Parameter, Symbol, SymbolTable, Type};
 use cbmc::utils::aggr_tag;
@@ -45,6 +46,25 @@ const COMMON_VTABLE_STRUCT_NAME: &str = "Kani::CommonVTable";
 
 const VTABLE_DROP_FIELD: &str = "drop";
 pub const VTABLE_SIZE_FIELD: &str = "size";
+/// The last field of the vtables Kani builds with `-Z aliasing-checks`: a function that tells
+/// whether a byte of a value of the vtable's type is inside an `UnsafeCell`
+/// (`GotocCtx::codegen_aliasing_cells_fn`, read by the hook `AliasingDynCells`).
+pub const VTABLE_ALIASING_CELLS_FIELD: &str = "kani_aliasing_cells";
+/// The field before it, which holds `VTABLE_ALIASING_CELLS_MAGIC`: the hook calls the function only
+/// in a vtable that holds it, not in one that rustc laid out in a constant's memory.
+pub const VTABLE_ALIASING_MAGIC_FIELD: &str = "kani_aliasing_cells_magic";
+pub const VTABLE_ALIASING_CELLS_MAGIC: u64 = 0x6b61_6e69_6365_6c6c;
+/// The struct that the function of `VTABLE_ALIASING_CELLS_FIELD` takes: the byte index
+/// (`ALIASING_CELLS_QUERY_INDEX`) and a fill that gives the struct a size no Rust argument is
+/// likely to have (23 bytes). CBMC resolves a call through a function pointer to every function
+/// whose address is taken and whose parameters are compatible with the call's, and it takes any
+/// integer or pointer for any other, while another type only for one of its size: with a `usize`
+/// parameter, the hook's call would branch to every function of one such parameter, and every
+/// vtable's function would be a target of every call through a pointer to such a function.
+pub const ALIASING_CELLS_QUERY: &str = "KaniAliasingCellsQuery";
+pub const ALIASING_CELLS_QUERY_INDEX: &str = "index";
+const ALIASING_CELLS_QUERY_FILL: &str = "fill";
+const ALIASING_CELLS_QUERY_FILL_BYTES: u64 = 15;
 pub const VTABLE_ALIGN_FIELD: &str = "align";
 
 /// Map the never i.e. `!` type to an empty struct.
@@ -448,6 +468,17 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     .collect();
 
                 vtable_base.append(&mut flds);
+            }
+            if self.queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+                vtable_base.push(DatatypeComponent::field(
+                    VTABLE_ALIASING_MAGIC_FIELD,
+                    Type::unsigned_int(64),
+                ));
+                let cells_fn = self.aliasing_cells_fn_type();
+                vtable_base.push(DatatypeComponent::field(
+                    VTABLE_ALIASING_CELLS_FIELD,
+                    cells_fn.to_pointer(),
+                ));
             }
             debug!(ty=?t, ?vtable_base, "trait_vtable_field_types");
             vtable_base
@@ -2080,5 +2111,37 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Check if the mir type already is a vtable fat pointer.
     pub fn is_vtable_fat_pointer(&self, mir_type: Ty<'tcx>) -> bool {
         pointee_type(mir_type).is_some_and(|pointee_ty| self.use_vtable_fat_pointer(pointee_ty))
+    }
+}
+
+impl GotocCtx<'_, '_> {
+    /// The struct `ALIASING_CELLS_QUERY` that the function of a vtable's
+    /// `VTABLE_ALIASING_CELLS_FIELD` takes.
+    pub fn aliasing_cells_query_type(&mut self) -> Type {
+        self.ensure_struct(ALIASING_CELLS_QUERY, ALIASING_CELLS_QUERY, |_, _| {
+            vec![
+                DatatypeComponent::field(ALIASING_CELLS_QUERY_INDEX, Type::size_t()),
+                DatatypeComponent::field(
+                    ALIASING_CELLS_QUERY_FILL,
+                    Type::unsigned_int(8).array_of(ALIASING_CELLS_QUERY_FILL_BYTES),
+                ),
+            ]
+        })
+    }
+
+    /// A value of `ALIASING_CELLS_QUERY` for the byte `index`.
+    pub fn aliasing_cells_query(&mut self, index: Expr) -> Expr {
+        let typ = self.aliasing_cells_query_type();
+        let fill = Expr::int_constant(0, Type::unsigned_int(8))
+            .array_constant(ALIASING_CELLS_QUERY_FILL_BYTES);
+        Expr::struct_expr_from_values(typ, vec![index, fill], &self.symbol_table)
+    }
+
+    /// The type of the function in a vtable's `VTABLE_ALIASING_CELLS_FIELD`: from a query for a
+    /// byte index (`aliasing_cells_query`) to 1 if that byte of a value of the vtable's type is
+    /// inside an `UnsafeCell`, 0 if not, 2 if the checks cannot tell.
+    pub fn aliasing_cells_fn_type(&mut self) -> Type {
+        let query = self.aliasing_cells_query_type();
+        Type::code_with_unnamed_parameters(vec![query], Type::unsigned_int(8))
     }
 }

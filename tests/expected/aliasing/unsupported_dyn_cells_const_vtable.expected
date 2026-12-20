@@ -1,0 +1,2 @@
+Failed Checks: constant fat pointer to unsized type dyn Tr is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/new/choose
+VERIFICATION:- FAILED

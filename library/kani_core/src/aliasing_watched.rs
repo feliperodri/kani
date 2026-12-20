@@ -474,7 +474,9 @@ macro_rules! kani_aliasing_watched {
 
         /// Create a reference to `size` bytes at offset `offset` of object `obj` from a pointer
         /// tagged `parent`, and return its tag. The slot the new tag fills, if any, is chosen
-        /// here.
+        /// here. The tracked byte is inside an `UnsafeCell` of the referent if `cell_mask` says
+        /// so (bit `i` is byte `i`) or if `cell_here` is set and the reference covers it (see
+        /// `watched_aliasing_new_borrow_cell`).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedNewBorrowBytesModel"]
         #[allow(clippy::too_many_arguments)]
@@ -485,6 +487,7 @@ macro_rules! kani_aliasing_watched {
             offset: usize,
             size: usize,
             cell_mask: u64,
+            cell_here: bool,
             freeze: bool,
             is_shared: bool,
             is_protected: bool,
@@ -503,7 +506,8 @@ macro_rules! kani_aliasing_watched {
             if wversion!() == WATCHED_VERSION_V1 {
                 let s = wv1!();
                 let covers = watched_v1::watched_covers(s, obj, offset, size);
-                let in_cell = win_cell!(watched_v1, s, obj, offset, size, cell_mask);
+                let in_cell =
+                    win_cell!(watched_v1, s, obj, offset, size, cell_mask) | (cell_here & covers);
                 let is_cell = is_shared & (if covers { in_cell } else { !freeze });
                 let tree_full = s.exposed_values
                     & (parent == watched_v1::WATCHED_EXPOSED_TAG)
@@ -518,7 +522,7 @@ macro_rules! kani_aliasing_watched {
             let fp = !fp_idle();
             let (tag, wild) = wrun!(m, s, {
                 let covers = m::watched_covers(s, obj, offset, size);
-                let cell = win_cell!(m, s, obj, offset, size, cell_mask);
+                let cell = win_cell!(m, s, obj, offset, size, cell_mask) | (cell_here & covers);
                 let in_object = s.tracked_object_id == obj;
                 // Footprints: after a proof's call that touched the tracked byte, the bits of a new
                 // reference into the tracked object are not known. (A retag changes no
@@ -600,6 +604,7 @@ macro_rules! kani_aliasing_watched {
                 offset,
                 const { size_of::<T>() },
                 cell_mask,
+                false,
                 freeze,
                 is_shared,
                 is_protected,
@@ -641,12 +646,104 @@ macro_rules! kani_aliasing_watched {
                 offset,
                 size,
                 0,
+                false,
                 freeze,
                 is_shared,
                 is_protected,
                 is_strong,
                 may_wild,
             )
+        }
+
+        /// The index of the tracked byte in the memory that starts at `ptr`, or `usize::MAX` if the
+        /// tracked byte is not in `ptr`'s object or lies before `ptr` (`aliasing_cell_index`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedCellIndexModel"]
+        fn watched_aliasing_cell_index<T: MetaSized>(ptr: *const T) -> usize {
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            wrun!(m, s, {
+                if s.tracked_object_id == obj && s.tracked_offset >= offset {
+                    core::intrinsics::wrapping_sub(s.tracked_offset, offset)
+                } else {
+                    usize::MAX
+                }
+            })
+        }
+
+        /// `watched_aliasing_new_borrow_bytes` for a reference to the `size_of_val(ptr)` bytes at
+        /// `ptr`, whose `UnsafeCell` bytes the compiler located: `cell_here` is whether the
+        /// tracked byte is inside one, if the reference covers it (`aliasing_new_borrow_cell`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedNewBorrowCellModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn watched_aliasing_new_borrow_cell<T: MetaSized>(
+            enabled: bool,
+            parent: u8,
+            ptr: *const T,
+            cell_here: bool,
+            freeze: bool,
+            is_shared: bool,
+            is_protected: bool,
+            is_strong: bool,
+            may_wild: bool,
+        ) -> u8 {
+            // The pointer is in an enum variant that is not the active one, or the referent's
+            // `UnsafeCell` bytes are unknown (a vtable the checks cannot read).
+            if !enabled {
+                return WATCHED_UNKNOWN;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if wcalls!(spec) != 0 => return WATCHED_UNKNOWN,
+                None => wunknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            watched_aliasing_new_borrow_bytes(
+                parent,
+                obj,
+                offset,
+                size,
+                0,
+                cell_here,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+                may_wild,
+            )
+        }
+
+        /// Read the `size_of_val(ptr)` bytes at `ptr` through `tag`, except the tracked byte if it
+        /// is inside an `UnsafeCell` (`cell_here`, as for `watched_aliasing_new_borrow_cell`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedReadOutsideCellModel"]
+        fn watched_aliasing_read_outside_cell<T: MetaSized>(
+            enabled: bool,
+            tag: u8,
+            ptr: *const T,
+            cell_here: bool,
+            may_wild: bool,
+        ) -> u8 {
+            if !enabled {
+                return WATCHED_RESULT_OK;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if wcalls!(spec) != 0 => return WATCHED_RESULT_OK,
+                None => wunknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            let in_cell = wrun!(m, s, { cell_here & m::watched_covers(s, obj, offset, size) });
+            if in_cell {
+                return WATCHED_RESULT_OK;
+            }
+            watched_aliasing_access_bytes(tag, obj, offset, size, false, may_wild)
         }
 
         /// Deallocate `size` bytes at `ptr`, tagged `tag`.

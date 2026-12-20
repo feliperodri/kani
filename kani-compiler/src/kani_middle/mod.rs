@@ -79,6 +79,7 @@ pub fn strip_local_crate_prefix(name: String) -> String {
 pub mod abi;
 pub mod analysis;
 pub mod attributes;
+pub mod cell_layout;
 mod clause_exits;
 pub mod codegen_order;
 pub mod codegen_units;

@@ -66,11 +66,13 @@
 //! ungated mode (`-Z aliasing-footprints-ungated`) passes, where the stub soundness proof covers
 //! the call.
 //!
-//! Not modelled yet: `UnsafeCell` in unsized types, and the tags of pointers that memory
-//! intrinsics copy.
+//! Not modelled yet: the `UnsafeCell` bytes of a value that ends in a trait object, of a trait
+//! object whose vtable Kani did not build (one in a constant's memory) and of a value whose cells
+//! form more than 64 ranges (see `Cells`), and the tags of pointers that memory intrinsics copy.
 
 use crate::args::{ExtraChecks, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
+use crate::kani_middle::cell_layout::{CellLayout, CellRun, cell_layout};
 use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
@@ -166,10 +168,12 @@ const MSG_REPLACED_CALL: &str = "Kani's aliasing checks cannot check a call that
     contract replaces: the contract does not describe the function's reads, retags and \
     protectors, so the checks cannot know how its body would change what the program may access";
 /// A shared reference whose referent's `UnsafeCell` bytes are unknown is created over the tracked
-/// byte (see `reborrow`).
+/// byte (see `reborrow` and `Cells`).
 const MSG_UNMODELED_CELLS: &str = "Kani's aliasing checks cannot check the creation of this shared \
-    reference: they do not know which bytes of its referent are inside an `UnsafeCell` (an \
-    unsized referent, a single-variant enum containing one, or one past the first 64 bytes)";
+    reference: they do not know which bytes of its referent are inside an `UnsafeCell` (a trait \
+    object whose vtable Kani did not build, such as one in a constant, a value that ends in a \
+    trait object, an `UnsafeCell` whose padding depends on its length, or cells in more ranges \
+    than the checks compare)";
 /// A function's reference argument is retagged with more than 64 tags alive (see
 /// `aliasing_new_borrow_bytes`).
 const MSG_UNMODELED_PROTECTOR: &str = "Kani's aliasing checks cannot check the protector of this \
@@ -918,11 +922,12 @@ pub fn cost_opt(name: &str) -> bool {
 
 /// The models of the watched-tag monitor that replace the tag-table monitor's
 /// (`kani_core::kani_aliasing_watched!`). The others are shared.
-const WATCHED_MODELS: [(KaniModel, KaniModel); 26] = [
+const WATCHED_MODELS: [(KaniModel, KaniModel); 29] = [
     (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
     (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
     (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
     (KaniModel::AliasingAccessUnsized, KaniModel::WatchedAccessUnsized),
+    (KaniModel::AliasingCellIndex, KaniModel::WatchedCellIndex),
     (KaniModel::AliasingDealloc, KaniModel::WatchedDealloc),
     (KaniModel::AliasingDropTag, KaniModel::WatchedDropTag),
     (KaniModel::AliasingEndProtector, KaniModel::WatchedEndProtector),
@@ -941,9 +946,11 @@ const WATCHED_MODELS: [(KaniModel, KaniModel); 26] = [
     (KaniModel::AliasingLoopRoots, KaniModel::WatchedLoopRoots),
     (KaniModel::AliasingNewBorrow, KaniModel::WatchedNewBorrow),
     (KaniModel::AliasingNewBorrowBytes, KaniModel::WatchedNewBorrowBytes),
+    (KaniModel::AliasingNewBorrowCell, KaniModel::WatchedNewBorrowCell),
     (KaniModel::AliasingNewBorrowUnsized, KaniModel::WatchedNewBorrowUnsized),
     (KaniModel::AliasingNoteExposed, KaniModel::WatchedNoteExposed),
     (KaniModel::AliasingReadOutsideCells, KaniModel::WatchedReadOutsideCells),
+    (KaniModel::AliasingReadOutsideCell, KaniModel::WatchedReadOutsideCell),
     (KaniModel::AliasingReturn, KaniModel::WatchedReturn),
     (KaniModel::AliasingStoreTag, KaniModel::WatchedStoreTag),
 ];
@@ -2076,6 +2083,32 @@ struct RootPart {
 /// the pointee those uses are at, if known.
 type LoopRootTag = (TagValue, bool, Option<Place>, bool, Option<Vec<RootPart>>);
 
+/// Where the bytes of a retagged reference's referent that are inside an `UnsafeCell` are, which
+/// decides both the bytes that creating a shared reference reads and the new tag's permission
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cells {
+    /// Bit `i` is byte `i` of the referent, which has no cell past its first 64 bytes.
+    Mask(u64),
+    /// From the referent's type (`cell_layout`): cells past its first 64 bytes, in a slice (up to
+    /// its length, from the reference's metadata), or in a single-variant enum. The
+    /// instrumentation finds whether the tracked byte is in one from its index in the referent
+    /// (`AliasingCellIndex`).
+    Runs(Vec<CellRun>),
+    /// The referent is a trait object: whether the tracked byte is in a cell depends on the type
+    /// its vtable names, which the vtables Kani builds answer (`AliasingDynCells`). For any other
+    /// vtable, creating the reference is unsupported where it covers the tracked byte, as for an
+    /// unknown referent (`UnmodeledRetag`), and the reference gets the unknown tag.
+    Dyn,
+}
+
+impl Cells {
+    /// Whether no byte is inside a cell for sure: the mask without cells.
+    fn is_none(&self) -> bool {
+        *self == Cells::Mask(0)
+    }
+}
+
 /// One piece of instrumentation for an instruction.
 #[derive(Debug, Clone)]
 enum Action {
@@ -2123,15 +2156,15 @@ enum Action {
         tag_local: Local,
         place: Place,
         parent: TagValue,
-        cell_mask: u64,
+        cells: Cells,
         is_shared: bool,
         is_protected: bool,
         is_strong: bool,
         guard: Guard,
     },
-    /// The read that creating a shared reference to `place` performs, except at the bytes in
-    /// `cell_mask`.
-    ReadOutsideCells { place: Place, tag: TagValue, cell_mask: u64, guard: Guard },
+    /// The read that creating a shared reference to `place` performs, except at the bytes inside
+    /// an `UnsafeCell` (`cells`).
+    ReadOutsideCells { place: Place, tag: TagValue, cells: Cells, guard: Guard },
     /// A shared reference to `place` is created, whose referent's `UnsafeCell` bytes are
     /// unknown: unsupported if it covers the tracked byte (see `reborrow`).
     UnmodeledRetag { place: Place, guard: Guard },
@@ -4496,7 +4529,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             return false;
         }
         let is_shared = matches!(kind, BorrowKind::Shared);
-        !is_shared || self.is_freeze(ty) || (self.is_sized(ty) && self.cell_mask(ty).is_some())
+        !is_shared || self.cells(ty).is_some()
     }
 
     /// Whether a borrow of kind `kind` of a place of type `ty` gives its destination the tag of
@@ -6115,6 +6148,26 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         self.cell_bytes(ty, 0, &mut mask).then_some(mask)
     }
 
+    /// Where the `UnsafeCell` bytes of a shared reference's referent of type `ty` are, or `None`
+    /// if the checks cannot tell: the mask of `cell_mask` where it describes them (every cell in
+    /// the first 64 bytes of a sized referent), else the referent's type's runs or its vtable
+    /// (`cell_layout`).
+    fn cells(&self, ty: Ty) -> Option<Cells> {
+        if self.is_freeze(ty) {
+            return Some(Cells::Mask(0));
+        }
+        if let Some(mask) = self.is_sized(ty).then(|| self.cell_mask(ty)).flatten() {
+            return Some(Cells::Mask(mask));
+        }
+        match cell_layout(self.tcx, rustc_internal::internal(self.tcx, ty)) {
+            // Cells with no bytes (`Cell<()>`): nothing to skip, but the type is not `Freeze`.
+            CellLayout::Freeze => Some(Cells::Mask(0)),
+            CellLayout::Runs(runs) => Some(Cells::Runs(runs)),
+            CellLayout::Dyn => Some(Cells::Dyn),
+            CellLayout::Unknown => None,
+        }
+    }
+
     fn cell_bytes(&self, ty: Ty, base: usize, mask: &mut u64) -> bool {
         if self.is_freeze(ty) {
             return true;
@@ -6586,11 +6639,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     ) -> Vec<Action> {
         let ty = place.ty(body.locals()).unwrap();
         let mut actions = vec![];
-        let cell_mask = if self.is_freeze(ty) {
-            0
-        } else if let Some(mask) = self.is_sized(ty).then(|| self.cell_mask(ty)).flatten() {
-            mask
-        } else if is_shared {
+        let cells = if !is_shared {
+            // A mutable reference or `Box` whose cells are not a mask: treating the cell's bytes
+            // like the others only rejects more programs.
+            match self.is_sized(ty).then(|| self.cell_mask(ty)).flatten() {
+                Some(mask) if !self.is_freeze(ty) => Cells::Mask(mask),
+                _ => Cells::Mask(0),
+            }
+        } else if let Some(cells) = self.cells(ty) {
+            cells
+        } else {
             // Whether the tracked byte is inside an `UnsafeCell` decides both whether creating
             // the reference reads it and the new tag's permission (and protector) there, and the
             // checks do not know the layout of the cells. If the reference covers the tracked
@@ -6602,16 +6660,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 actions.push(Action::SetTag { tag_local, value: TagValue::Const(UNKNOWN_TAG) });
             }
             return actions;
-        } else {
-            // Treating the cell's bytes like the others only rejects more programs.
-            0
         };
         // Creating a reference reads the referenced memory, except a shared reference's cells.
-        if is_shared && cell_mask != 0 {
+        if is_shared && !cells.is_none() {
             actions.push(Action::ReadOutsideCells {
                 place: place.clone(),
                 tag: parent.clone(),
-                cell_mask,
+                cells: cells.clone(),
                 guard: guard.clone(),
             });
         } else {
@@ -6626,7 +6681,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tag_local,
                 place: place.clone(),
                 parent,
-                cell_mask,
+                cells,
                 is_shared,
                 is_protected,
                 is_strong,
@@ -9657,7 +9712,52 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tag_local,
                 place,
                 parent,
-                cell_mask,
+                cells: cells @ (Cells::Runs(_) | Cells::Dyn),
+                is_shared,
+                is_protected,
+                is_strong,
+                guard,
+            } => {
+                // The referent's cells are found here: whether the tracked byte is in one, from
+                // its index in the referent. A trait object whose vtable does not tell gets the
+                // unknown tag, without a retag (the read before it fails where it covers the
+                // tracked byte: `ReadOutsideCells`).
+                let ty = place.ty(body.locals()).unwrap();
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let ptr = self.address_of(body, place, source, position);
+                let (cell_here, known) =
+                    self.cell_here(body, &cells, &enabled, ptr, ty, source, position);
+                let enabled = self.and_known(body, enabled, known, source, position);
+                let new_borrow = self.model(KaniModel::AliasingNewBorrowCell, vec![ty]);
+                let mut args = vec![
+                    enabled,
+                    self.tag_operand(body, parent.clone(), source, position),
+                    Operand::Move(Place::from(ptr)),
+                    Operand::Copy(Place::from(cell_here)),
+                    bool_operand(self.is_freeze(ty), span),
+                    bool_operand(is_shared, span),
+                    bool_operand(is_protected, span),
+                    bool_operand(is_strong, span),
+                ];
+                self.push_wild_hint(&mut args, &parent, span);
+                body.insert_call(&new_borrow, source, position, args, Place::from(tag_local));
+                if is_protected && !self.pass.watched {
+                    self.insert_decided_check(
+                        body,
+                        tag_local,
+                        UNMODELED_TAG,
+                        MSG_UNMODELED_PROTECTOR,
+                        true,
+                        source,
+                        position,
+                    );
+                }
+            }
+            Action::NewBorrow {
+                tag_local,
+                place,
+                parent,
+                cells: Cells::Mask(cell_mask),
                 is_shared,
                 is_protected,
                 is_strong,
@@ -9743,7 +9843,75 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     position,
                 );
             }
-            Action::ReadOutsideCells { place, tag, cell_mask, guard } => {
+            Action::ReadOutsideCells {
+                place,
+                tag,
+                cells: cells @ (Cells::Runs(_) | Cells::Dyn),
+                guard,
+            } => {
+                let ty = place.ty(body.locals()).unwrap();
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let ptr = self.address_of(body, place, source, position);
+                let (cell_here, known) =
+                    self.cell_here(body, &cells, &enabled, ptr, ty, source, position);
+                if let Some(known) = known {
+                    // A vtable that does not tell: as for a referent whose cells are unknown
+                    // (`Action::UnmodeledRetag`), an access through the unknown tag, which changes
+                    // nothing and fails as unsupported where the reference covers the tracked
+                    // byte.
+                    let unknown = body.insert_binary_op(
+                        BinOp::Eq,
+                        Operand::Copy(Place::from(known)),
+                        bool_operand(false, span),
+                        source,
+                        position,
+                    );
+                    let unknown_enabled = body.insert_binary_op(
+                        BinOp::BitAnd,
+                        enabled.clone(),
+                        Operand::Copy(Place::from(unknown)),
+                        source,
+                        position,
+                    );
+                    let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                    let access = self.model(KaniModel::AliasingAccessUnsized, vec![ty]);
+                    let tag = if self.pass.watched && cost_opt("poison") {
+                        UNMODELED_TAG
+                    } else {
+                        UNKNOWN_TAG
+                    };
+                    let mut args = vec![
+                        Operand::Copy(Place::from(unknown_enabled)),
+                        body.new_uint_operand(tag as u128, UintTy::U8, span),
+                        Operand::Copy(Place::from(ptr)),
+                        bool_operand(false, span),
+                    ];
+                    self.push_wild_hint(&mut args, &TagValue::Const(UNKNOWN_TAG), span);
+                    body.insert_call(&access, source, position, args, Place::from(code));
+                    self.insert_decided_check(
+                        body,
+                        code,
+                        ACCESS_UNKNOWN_TAG,
+                        MSG_UNMODELED_CELLS,
+                        false,
+                        source,
+                        position,
+                    );
+                }
+                let enabled = self.and_known(body, enabled, known, source, position);
+                let code = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                let read = self.model(KaniModel::AliasingReadOutsideCell, vec![ty]);
+                let mut args = vec![
+                    enabled,
+                    self.tag_operand(body, tag.clone(), source, position),
+                    Operand::Move(Place::from(ptr)),
+                    Operand::Copy(Place::from(cell_here)),
+                ];
+                self.push_wild_hint(&mut args, &tag, span);
+                body.insert_call(&read, source, position, args, Place::from(code));
+                self.insert_access_checks(body, code, false, source, position);
+            }
+            Action::ReadOutsideCells { place, tag, cells: Cells::Mask(cell_mask), guard } => {
                 let ty = place.ty(body.locals()).unwrap();
                 let enabled = self.guard_operand(body, &guard, source, position);
                 let ptr = self.address_of(body, place, source, position);
@@ -9767,7 +9935,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         tag_local,
                         place,
                         parent,
-                        cell_mask: 0,
+                        cells: Cells::Mask(0),
                         is_shared: false,
                         is_protected: false,
                         is_strong: true,
@@ -11172,6 +11340,243 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         );
         let check_type = if stop { &self.pass.unknown_check_type } else { &self.pass.check_type };
         body.insert_check(check_type, source, position, Some(decided), msg);
+    }
+
+    /// Whether the tracked byte is inside an `UnsafeCell` of the referent `ptr` points to (a raw
+    /// pointer to `ty`), for cells that are not a mask: from the byte's index in the referent
+    /// (`AliasingCellIndex`), compared with the runs of `Cells::Runs`, or given by the referent's
+    /// vtable for `Cells::Dyn` (`AliasingDynCells`). A `bool` local, and for a trait object a
+    /// `bool` local that is false where the vtable does not tell. Where the tracked byte is not in
+    /// the referent the answer does not matter: the models use it only where the reference covers
+    /// the tracked byte.
+    #[allow(clippy::too_many_arguments)]
+    fn cell_here(
+        &self,
+        body: &mut MutableBody,
+        cells: &Cells,
+        enabled: &Operand,
+        ptr: Local,
+        ty: Ty,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) -> (Local, Option<Local>) {
+        let span = source.span(body.blocks());
+        let index = body.new_local(Ty::usize_ty(), span, Mutability::Not);
+        let cell_index = self.model(KaniModel::AliasingCellIndex, vec![ty]);
+        body.insert_call(
+            &cell_index,
+            source,
+            position,
+            vec![Operand::Copy(Place::from(ptr))],
+            Place::from(index),
+        );
+        match cells {
+            Cells::Runs(runs) => (self.in_runs(body, runs, index, ptr, source, position), None),
+            Cells::Dyn => {
+                let def = self.pass.kani_functions[&KaniFunction::Hook(KaniHook::AliasingDynCells)];
+                let args = GenericArgs(vec![GenericArgKind::Type(ty)]);
+                let hook = Instance::resolve(def, &args).unwrap();
+                let status = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
+                // Only a pointer in the active variant has a vtable to read.
+                body.insert_call(
+                    &hook,
+                    source,
+                    position,
+                    vec![
+                        enabled.clone(),
+                        Operand::Copy(Place::from(ptr)),
+                        Operand::Copy(Place::from(index)),
+                    ],
+                    Place::from(status),
+                );
+                let one = body.new_uint_operand(1, UintTy::U8, span);
+                let cell = body.insert_binary_op(
+                    BinOp::Eq,
+                    Operand::Copy(Place::from(status)),
+                    one,
+                    source,
+                    position,
+                );
+                let two = body.new_uint_operand(2, UintTy::U8, span);
+                let known = body.insert_binary_op(
+                    BinOp::Ne,
+                    Operand::Copy(Place::from(status)),
+                    two,
+                    source,
+                    position,
+                );
+                (cell, Some(known))
+            }
+            Cells::Mask(_) => unreachable!("a mask is passed to the models as it is"),
+        }
+    }
+
+    /// Whether the byte at `index` of the referent `ptr` points to is in one of `runs`
+    /// (`cell_layout`): a `bool` local. A run without a count is the slice at the referent's tail:
+    /// it has as many copies as the slice has elements, the metadata of `ptr`, and the bytes
+    /// after them (the referent's trailing padding) are in no run.
+    fn in_runs(
+        &self,
+        body: &mut MutableBody,
+        runs: &[CellRun],
+        index: Local,
+        ptr: Local,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) -> Local {
+        let span = source.span(body.blocks());
+        let idx = || Operand::Copy(Place::from(index));
+        let mut hits: Vec<Local> = vec![];
+        // `value` in `[lo, hi)`, the bound 0 left out.
+        let in_range = |body: &mut MutableBody,
+                        value: Operand,
+                        lo: u64,
+                        hi: u64,
+                        source: &mut SourceInstruction|
+         -> Local {
+            let lo_op = body.new_uint_operand(lo as u128, UintTy::Usize, span);
+            let hi_op = body.new_uint_operand(hi as u128, UintTy::Usize, span);
+            let below = body.insert_binary_op(BinOp::Lt, value.clone(), hi_op, source, position);
+            if lo == 0 {
+                return below;
+            }
+            let above = body.insert_binary_op(BinOp::Ge, value, lo_op, source, position);
+            body.insert_binary_op(
+                BinOp::BitAnd,
+                Operand::Copy(Place::from(above)),
+                Operand::Copy(Place::from(below)),
+                source,
+                position,
+            )
+        };
+        for run in runs {
+            if let Some((lo, hi)) = run.as_range() {
+                hits.push(in_range(body, idx(), lo, hi, source));
+                continue;
+            }
+            let start = body.new_uint_operand(run.start as u128, UintTy::Usize, span);
+            // Wraps where the byte is before the run, which the bound below then excludes.
+            let rel = body.insert_binary_op(BinOp::Sub, idx(), start.clone(), source, position);
+            let in_bounds = match run.count {
+                Some(count) => {
+                    let end =
+                        body.new_uint_operand((run.stride * count) as u128, UintTy::Usize, span);
+                    body.insert_binary_op(
+                        BinOp::Lt,
+                        Operand::Copy(Place::from(rel)),
+                        end,
+                        source,
+                        position,
+                    )
+                }
+                None => {
+                    // The slice's length times the stride. A product that wraps (a length no
+                    // reference can have) only makes the run shorter; the byte must also be at
+                    // or past the run's start, which a wrapped `rel` does not say.
+                    let len = body.insert_assignment(
+                        Rvalue::UnaryOp(UnOp::PtrMetadata, Operand::Copy(Place::from(ptr))),
+                        source,
+                        position,
+                    );
+                    let stride = body.new_uint_operand(run.stride as u128, UintTy::Usize, span);
+                    let end = body.insert_binary_op(
+                        BinOp::Mul,
+                        Operand::Copy(Place::from(len)),
+                        stride,
+                        source,
+                        position,
+                    );
+                    let below = body.insert_binary_op(
+                        BinOp::Lt,
+                        Operand::Copy(Place::from(rel)),
+                        Operand::Copy(Place::from(end)),
+                        source,
+                        position,
+                    );
+                    let after = body.insert_binary_op(BinOp::Ge, idx(), start, source, position);
+                    body.insert_binary_op(
+                        BinOp::BitAnd,
+                        Operand::Copy(Place::from(after)),
+                        Operand::Copy(Place::from(below)),
+                        source,
+                        position,
+                    )
+                }
+            };
+            let at = if run.stride.is_power_of_two() {
+                let mask = body.new_uint_operand((run.stride - 1) as u128, UintTy::Usize, span);
+                body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(rel)),
+                    mask,
+                    source,
+                    position,
+                )
+            } else {
+                let stride = body.new_uint_operand(run.stride as u128, UintTy::Usize, span);
+                body.insert_binary_op(
+                    BinOp::Rem,
+                    Operand::Copy(Place::from(rel)),
+                    stride,
+                    source,
+                    position,
+                )
+            };
+            let mut inner_hit: Option<Local> = None;
+            for (lo, hi) in &run.inner {
+                let hit = in_range(body, Operand::Copy(Place::from(at)), *lo, *hi, source);
+                inner_hit = Some(match inner_hit {
+                    None => hit,
+                    Some(previous) => body.insert_binary_op(
+                        BinOp::BitOr,
+                        Operand::Copy(Place::from(previous)),
+                        Operand::Copy(Place::from(hit)),
+                        source,
+                        position,
+                    ),
+                });
+            }
+            let inner_hit = inner_hit.expect("a run has cells");
+            hits.push(body.insert_binary_op(
+                BinOp::BitAnd,
+                Operand::Copy(Place::from(in_bounds)),
+                Operand::Copy(Place::from(inner_hit)),
+                source,
+                position,
+            ));
+        }
+        let mut hits = hits.into_iter();
+        let first = hits.next().expect("cells as runs have at least one run");
+        hits.fold(first, |acc, hit| {
+            body.insert_binary_op(
+                BinOp::BitOr,
+                Operand::Copy(Place::from(acc)),
+                Operand::Copy(Place::from(hit)),
+                source,
+                position,
+            )
+        })
+    }
+
+    /// `enabled`, and `known` if there is one (a vtable that tells the referent's cells).
+    fn and_known(
+        &self,
+        body: &mut MutableBody,
+        enabled: Operand,
+        known: Option<Local>,
+        source: &mut SourceInstruction,
+        position: InsertPosition,
+    ) -> Operand {
+        match known {
+            None => enabled,
+            Some(known) => Operand::Copy(Place::from(body.insert_binary_op(
+                BinOp::BitAnd,
+                enabled,
+                Operand::Copy(Place::from(known)),
+                source,
+                position,
+            ))),
+        }
     }
 
     /// A `bool` operand that is true if every place of `guard` has its variant. The discriminant
@@ -16307,6 +16712,7 @@ fn clause_hook_pure(hook: KaniHook) -> bool {
         | KaniHook::Panic
         | KaniHook::PanicAssert
         | KaniHook::AliasingShadowGet
+        | KaniHook::AliasingDynCells
         | KaniHook::PointerObject
         | KaniHook::PointerOffset
         | KaniHook::SafetyCheck

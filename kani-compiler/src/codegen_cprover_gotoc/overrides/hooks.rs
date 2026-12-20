@@ -9,6 +9,7 @@
 //! this module addresses this issue.
 
 use crate::args::ExtraChecks;
+use crate::codegen_cprover_gotoc::codegen::typ::{TypeExt, VTABLE_ALIASING_CELLS_MAGIC};
 use crate::codegen_cprover_gotoc::codegen::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook};
@@ -1341,6 +1342,92 @@ impl GotocHook for AliasingShadowField {
     }
 }
 
+/// `aliasing_dyn_cells(enabled, ptr, index)`: whether byte `index` of the value that the trait object
+/// `ptr` points to is inside an `UnsafeCell`, from the function that the vtables Kani builds
+/// with `-Z aliasing-checks` hold (`VTABLE_ALIASING_CELLS_FIELD`): 1 if it is, 0 if it is not, 2
+/// if the checks cannot tell. The two fields are the last of every such vtable, after the magic
+/// number `VTABLE_ALIASING_CELLS_MAGIC`, and are read from the end of the object the vtable
+/// pointer points to: after an upcast to the first supertrait, the pointer still points to the
+/// subtrait's vtable (a vtable starts with its first supertrait's), whose type the pointer's does
+/// not name. A vtable that Kani did not build as such a struct (one in a constant's memory, which
+/// has rustc's layout and no such fields), or a pointer that is no vtable's start, answers 2: the
+/// function is called only where the pointer points to the start of an object whose last two
+/// words are the magic number and a function.
+struct AliasingDynCells;
+impl GotocHook for AliasingDynCells {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 3);
+        let loc = gcx.codegen_caller_span_stable(span);
+        let index = fargs.pop().unwrap().cast_to(Type::size_t());
+        let ptr = fargs.pop().unwrap();
+        let enabled = fargs.pop().unwrap().cast_to(Type::bool());
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let unknown = Expr::int_constant(2, ret_type.clone());
+        let mut stmts = vec![];
+        if ptr.typ().is_rust_trait_fat_ptr(&gcx.symbol_table) {
+            let word = Type::unsigned_int(64);
+            let word_bytes = word.sizeof(&gcx.symbol_table);
+            let size_t = |value: u64| Expr::int_constant(value, Type::size_t());
+            let bytes =
+                ptr.member("vtable", &gcx.symbol_table).cast_to(Type::unsigned_int(8).to_pointer());
+            let size = bytes.clone().object_size();
+            let magic = bytes
+                .clone()
+                .plus(size.clone().sub(size_t(2 * word_bytes)))
+                .cast_to(word.clone().to_pointer())
+                .dereference()
+                .eq(Expr::int_constant(VTABLE_ALIASING_CELLS_MAGIC, word));
+            // `and` evaluates its operands in order: the magic number is read only from a
+            // readable object that holds the three common entries and the two words, and only
+            // for a pointer in its enum's active variant.
+            let is_vtable = enabled
+                .and(bytes.clone().r_ok(size.clone()))
+                .and(bytes.clone().pointer_offset().eq(Expr::int_constant(0, Type::ssize_t())))
+                .and(size.clone().ge(size_t(5 * word_bytes)))
+                .and(magic);
+            let cells_fn = gcx.aliasing_cells_fn_type();
+            let cells = bytes
+                .plus(size.sub(size_t(word_bytes)))
+                .cast_to(cells_fn.to_pointer().to_pointer())
+                .dereference();
+            let query = gcx.aliasing_cells_query(index);
+            let call = cells.dereference().call(vec![query]).cast_to(ret_type);
+            stmts.push(Stmt::if_then_else(
+                is_vtable,
+                ret_place.goto_expr.clone().assign(call, loc),
+                Some(ret_place.goto_expr.assign(unknown, loc)),
+                loc,
+            ));
+        } else {
+            stmts.push(ret_place.goto_expr.assign(unknown, loc));
+        }
+        stmts.push(Stmt::goto(bb_label(target.unwrap()), loc));
+        Stmt::block(stmts, loc)
+    }
+}
+
 /// Encodes __CPROVER_pointer_offset(ptr)
 struct PointerOffset;
 impl GotocHook for PointerOffset {
@@ -2501,6 +2588,7 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         ),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
         (KaniHook::AliasingShadowDecl, Rc::new(AliasingShadowDecl)),
+        (KaniHook::AliasingDynCells, Rc::new(AliasingDynCells)),
         (KaniHook::AliasingShadowGet, Rc::new(AliasingShadowField { is_set: false })),
         (KaniHook::AliasingShadowSet, Rc::new(AliasingShadowField { is_set: true })),
         (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),

@@ -893,7 +893,9 @@ macro_rules! kani_aliasing {
 
         /// Create a reference to `size` bytes at offset `offset` of object `obj` from a pointer
         /// tagged `parent`, and return its tag. A protected reference is the retag of a reference
-        /// argument when a function starts; it stays protected until the function returns.
+        /// argument when a function starts; it stays protected until the function returns. The
+        /// tracked byte is inside an `UnsafeCell` of the referent if `cell_mask` says so (bit `i` is
+        /// byte `i`) or if `cell_here` is set and the reference covers it.
         ///
         /// The read access that creating a reference performs is checked separately, before.
         #[kanitool::disable_checks(pointer)]
@@ -906,6 +908,7 @@ macro_rules! kani_aliasing {
             offset: usize,
             size: usize,
             cell_mask: u64,
+            cell_here: bool,
             freeze: bool,
             is_shared: bool,
             is_protected: bool,
@@ -917,7 +920,9 @@ macro_rules! kani_aliasing {
             }
             let s = state!();
             let covers = monitor_covers(s, obj, offset, size);
-            let cell = in_cell(s, obj, offset, size, cell_mask);
+            // The tracked byte is in a cell if the mask says so, or if the compiler found it in one
+            // (`cell_here`, from `aliasing_cell_index`; see `aliasing_new_borrow_cell`).
+            let cell = in_cell(s, obj, offset, size, cell_mask) | (cell_here & covers);
             // Out of tags, the monitor gives the new reference the unknown tag, which makes every
             // access through it fail as unsupported. A protector also restricts the accesses
             // through other pointers, though, and the monitor could not check those: when the
@@ -970,6 +975,7 @@ macro_rules! kani_aliasing {
                 offset,
                 size,
                 cell_mask,
+                false,
                 freeze,
                 is_shared,
                 is_protected,
@@ -1008,11 +1014,119 @@ macro_rules! kani_aliasing {
                 offset,
                 size,
                 0,
+                false,
                 freeze,
                 is_shared,
                 is_protected,
                 is_strong,
             )
+        }
+
+        // The `UnsafeCell` bytes of a referent that a 64-byte mask cannot describe: past its first
+        // 64 bytes, in a slice, or in the value behind a trait object, whose type only its vtable
+        // names. The compiler reads the tracked byte's index in the referent
+        // (`aliasing_cell_index`), computes from the referent's type (or, for a trait object, from
+        // its vtable: `aliasing_dyn_cells`) whether that byte is inside an `UnsafeCell`, and passes
+        // the answer (`cell_here`) to the retag and to its read, which use it only where the
+        // reference covers the tracked byte.
+
+        /// The index of the tracked byte in the memory that starts at `ptr`, or `usize::MAX` if the
+        /// tracked byte is not in `ptr`'s object or lies before `ptr`.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingCellIndexModel"]
+        fn aliasing_cell_index<T: MetaSized>(ptr: *const T) -> usize {
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            let s = state!();
+            if s.tracked_object_id == obj && s.tracked_offset >= offset {
+                core::intrinsics::wrapping_sub(s.tracked_offset, offset)
+            } else {
+                usize::MAX
+            }
+        }
+
+        /// `aliasing_new_borrow_bytes` for a reference to the `size_of_val(ptr)` bytes at `ptr`,
+        /// whose `UnsafeCell` bytes the compiler located: `cell_here` is whether the tracked byte
+        /// is inside one, if the reference covers it.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingNewBorrowCellModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn aliasing_new_borrow_cell<T: MetaSized>(
+            enabled: bool,
+            parent: u8,
+            ptr: *const T,
+            cell_here: bool,
+            freeze: bool,
+            is_shared: bool,
+            is_protected: bool,
+            is_strong: bool,
+        ) -> u8 {
+            // The pointer is in an enum variant that is not the active one, or the referent's
+            // `UnsafeCell` bytes are unknown (a vtable the checks cannot read).
+            if !enabled {
+                return UNKNOWN_TAG;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if calls!(spec) != 0 => return UNKNOWN_TAG,
+                None => unknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            aliasing_new_borrow_bytes(
+                parent,
+                obj,
+                offset,
+                size,
+                0,
+                cell_here,
+                freeze,
+                is_shared,
+                is_protected,
+                is_strong,
+            )
+        }
+
+        /// Read the `size_of_val(ptr)` bytes at `ptr` through `tag`, except the tracked byte if
+        /// it is inside an `UnsafeCell` (`cell_here`, as for `aliasing_new_borrow_cell`): the
+        /// read that creating a shared reference performs.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingReadOutsideCellModel"]
+        fn aliasing_read_outside_cell<T: MetaSized>(
+            enabled: bool,
+            tag: u8,
+            ptr: *const T,
+            cell_here: bool,
+        ) -> u8 {
+            if !enabled {
+                return ACCESS_OK;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None if calls!(spec) != 0 => return ACCESS_OK,
+                None => unknown_size!(),
+            };
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let offset = super::mem::pointer_offset(thin);
+            if cell_here & monitor_covers(state!(), obj, offset, size) {
+                return ACCESS_OK;
+            }
+            aliasing_access_bytes(tag, obj, offset, size, false)
+        }
+
+        /// Whether byte `index` of the value that the trait object `ptr` points to is inside an
+        /// `UnsafeCell` of the value's type, which its vtable names: 1 if it is, 0 if it is not,
+        /// 2 if the checks cannot tell (not `enabled`: the pointer is in an enum variant that is
+        /// not the active one; a vtable they did not build; or a type whose cells they cannot
+        /// describe). The compiler replaces calls to it with a call of the function it stores in
+        /// each vtable it builds (`AliasingDynCellsHook`); this body is never used.
+        #[kanitool::fn_marker = "AliasingDynCellsHook"]
+        #[inline(never)]
+        fn aliasing_dyn_cells<T: ?Sized>(_enabled: bool, _ptr: *const T, _index: usize) -> u8 {
+            2
         }
 
         /// Deallocate `size` bytes at `ptr`, tagged `tag`.

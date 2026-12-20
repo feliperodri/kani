@@ -82,6 +82,8 @@ pub enum KaniModel {
     AliasingAccessCount,
     #[strum(serialize = "AliasingAccessUnsizedModel")]
     AliasingAccessUnsized,
+    #[strum(serialize = "AliasingCellIndexModel")]
+    AliasingCellIndex,
     #[strum(serialize = "AliasingArgTagModel")]
     AliasingArgTag,
     #[strum(serialize = "AliasingClearTagsModel")]
@@ -138,6 +140,8 @@ pub enum KaniModel {
     AliasingNewBorrow,
     #[strum(serialize = "AliasingNewBorrowBytesModel")]
     AliasingNewBorrowBytes,
+    #[strum(serialize = "AliasingNewBorrowCellModel")]
+    AliasingNewBorrowCell,
     #[strum(serialize = "AliasingNewBorrowUnsizedModel")]
     AliasingNewBorrowUnsized,
     #[strum(serialize = "AliasingNoteExposedModel")]
@@ -146,6 +150,8 @@ pub enum KaniModel {
     AliasingPushCall,
     #[strum(serialize = "AliasingReadOutsideCellsModel")]
     AliasingReadOutsideCells,
+    #[strum(serialize = "AliasingReadOutsideCellModel")]
+    AliasingReadOutsideCell,
     #[strum(serialize = "AliasingReplacedCallModel")]
     AliasingReplacedCall,
     #[strum(serialize = "AliasingSpecDepthModel")]
@@ -166,6 +172,8 @@ pub enum KaniModel {
     WatchedAccessCount,
     #[strum(serialize = "WatchedAccessUnsizedModel")]
     WatchedAccessUnsized,
+    #[strum(serialize = "WatchedCellIndexModel")]
+    WatchedCellIndex,
     #[strum(serialize = "WatchedDeallocModel")]
     WatchedDealloc,
     #[strum(serialize = "WatchedDropTagModel")]
@@ -200,12 +208,16 @@ pub enum KaniModel {
     WatchedNewBorrow,
     #[strum(serialize = "WatchedNewBorrowBytesModel")]
     WatchedNewBorrowBytes,
+    #[strum(serialize = "WatchedNewBorrowCellModel")]
+    WatchedNewBorrowCell,
     #[strum(serialize = "WatchedNewBorrowUnsizedModel")]
     WatchedNewBorrowUnsized,
     #[strum(serialize = "WatchedNoteExposedModel")]
     WatchedNoteExposed,
     #[strum(serialize = "WatchedReadOutsideCellsModel")]
     WatchedReadOutsideCells,
+    #[strum(serialize = "WatchedReadOutsideCellModel")]
+    WatchedReadOutsideCell,
     #[strum(serialize = "WatchedReturnModel")]
     WatchedReturn,
     #[strum(serialize = "WatchedStoreTagModel")]
@@ -601,6 +613,8 @@ pub enum KaniHook {
     PanicAssert,
     #[strum(serialize = "AliasingShadowDeclHook")]
     AliasingShadowDecl,
+    #[strum(serialize = "AliasingDynCellsHook")]
+    AliasingDynCells,
     #[strum(serialize = "AliasingShadowGetHook")]
     AliasingShadowGet,
     #[strum(serialize = "AliasingShadowSetHook")]
