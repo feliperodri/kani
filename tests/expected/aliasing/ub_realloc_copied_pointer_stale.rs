@@ -1,10 +1,10 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! `realloc` copies a pointer that a heap buffer holds without the checks seeing its tag: a pointer
-//! read from the new buffer has the unknown tag, so the write through it after its tag was
-//! disabled fails as unsupported (it is undefined behavior). A new heap object never gives a
-//! pointer the root tag of a global's initial value.
+//! `realloc` moves the pointer a heap buffer holds, with its provenance, to the new buffer: the
+//! write through its parent disables it, so the write through the pointer read from the new buffer
+//! is undefined behavior. A new heap object never gives a pointer the root tag of a global's
+//! initial value.
 use std::alloc::{Layout, alloc, dealloc, realloc};
 
 #[kani::proof]

@@ -34,8 +34,11 @@
 //! - A pointer written to memory (through a dereference, or to a local whose address is taken or
 //!   that holds pointers in an array) has its tag stored in CBMC's shadow memory, and a pointer
 //!   read from memory gets the tag stored there. Every other write to memory forgets the tags in
-//!   the words it overwrites; memory intrinsics, which copy bytes without their tags, forget the
-//!   tags of the object they write.
+//!   the words it overwrites. A memory intrinsic that copies values, and `realloc`, keep the tags
+//!   of the pointers in the bytes they copy: by the pointers' paths for one value of a type whose
+//!   pointers the paths list, otherwise in the first 8 words where the source and the
+//!   destination both start at a word; the other words they write, and the whole object a large
+//!   copy writes, forget their tags.
 //!
 //! C functions write memory without instrumentation: a call of one forgets every stored tag. The
 //! head of a loop with a contract (`Action::LoopHead`, checked where each iteration ends by
@@ -72,7 +75,8 @@
 //!
 //! Not modelled yet: the `UnsafeCell` bytes of a value that ends in a trait object, of a trait
 //! object whose vtable Kani did not build (one in a constant's memory) and of a value whose cells
-//! form more than 64 ranges (see `Cells`), and the tags of pointers that memory intrinsics copy.
+//! form more than 64 ranges (see `Cells`), and the tags of pointers that a copy moves past its
+//! first 8 words, between words that do not line up, or byte by byte.
 
 use crate::args::{ExtraChecks, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
@@ -939,7 +943,7 @@ pub fn cost_opt(name: &str) -> bool {
 
 /// The models of the watched-tag monitor that replace the tag-table monitor's
 /// (`kani_core::kani_aliasing_watched!`). The others are shared.
-const WATCHED_MODELS: [(KaniModel, KaniModel); 29] = [
+const WATCHED_MODELS: [(KaniModel, KaniModel); 30] = [
     (KaniModel::AliasingAccess, KaniModel::WatchedAccess),
     (KaniModel::AliasingAccessBytes, KaniModel::WatchedAccessBytes),
     (KaniModel::AliasingAccessCount, KaniModel::WatchedAccessCount),
@@ -970,6 +974,7 @@ const WATCHED_MODELS: [(KaniModel, KaniModel); 29] = [
     (KaniModel::AliasingReadOutsideCell, KaniModel::WatchedReadOutsideCell),
     (KaniModel::AliasingReturn, KaniModel::WatchedReturn),
     (KaniModel::AliasingStoreTag, KaniModel::WatchedStoreTag),
+    (KaniModel::AliasingWriteTags, KaniModel::WatchedWriteTags),
 ];
 
 /// The Kani functions the instrumentation calls: with `watched`, each model of the tag-table
@@ -2261,6 +2266,20 @@ enum Action {
     FpEscapeAtCall,
     /// Memory at `ptr` is written without tags: forget every tag stored in its object.
     ForgetTags { ptr: Operand },
+    /// Read the tags stored in the first words of the `count` values of type `elem` at `ptr` into
+    /// `tags_local` (`aliasing_read_tags`), before a copy or a `realloc` overwrites them.
+    ReadTags { ptr: Operand, count: Operand, elem: Ty, tags_local: Local },
+    /// Store the tags that `ReadTags` read in the words at `dst` (`aliasing_write_tags`), after a
+    /// copy of the `count` values of type `elem` at `src` (`from_copy`), or after a `realloc` that
+    /// moved the first `count` bytes of a block to `dst` (`elem` is `u8`; `src` is not used).
+    WriteTags {
+        src: Operand,
+        dst: Operand,
+        count: Operand,
+        elem: Ty,
+        tags_local: Local,
+        from_copy: bool,
+    },
     /// Memory may be written without instrumentation: forget every stored tag.
     ForgetAll,
     /// The call that registers a loop's contract, after which CBMC havocs what the loop may
@@ -7140,7 +7159,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// A memory intrinsic that copies one value of a sized type from each `src` to its `dst`
     /// (`count` is one or absent) moves the tags of the pointers in it, as copying bytes keeps
     /// their provenance: instead of forgetting the tags of the objects it writes, read the tags
-    /// at each `src` before the call and store them at each `dst` after it.
+    /// at each `src` before the call and store them at each `dst` after it. A copy by a count that
+    /// may not be one, or of values without the pointer paths the checks list, moves the tags of
+    /// whole words instead (`copy_word_tags`).
     fn transfer_tags(
         &self,
         body: &mut MutableBody,
@@ -7149,10 +7170,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         before: &mut Vec<Action>,
         after: &mut Vec<Action>,
     ) {
+        let word_copy = |body: &mut MutableBody, before: &mut Vec<Action>| {
+            if let (Some(count), [(src, dst)]) = (count, pairs) {
+                self.copy_word_tags(body, src, dst, count, before);
+            }
+        };
         if let Some(count) = count {
-            let Operand::Constant(constant) = count else { return };
+            let Operand::Constant(constant) = count else { return word_copy(body, before) };
             if constant.const_.eval_target_usize() != Ok(1) {
-                return;
+                return word_copy(body, before);
             }
         }
         let referent = |operand: &Operand| -> Option<(Place, Ty)> {
@@ -7163,16 +7189,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             referent.projection.push(ProjectionElem::Deref);
             Some((referent, pointee))
         };
+        let referents: Vec<_> =
+            pairs.iter().map(|(src, dst)| (referent(src), referent(dst), *dst)).collect();
         let mut moves = vec![];
-        for (src, dst) in pairs {
-            let (Some((src_place, ty)), Some((dst_place, _))) = (referent(src), referent(dst))
-            else {
-                return;
+        for referents in referents {
+            let (Some((src_place, ty)), Some((dst_place, _)), dst) = referents else {
+                return word_copy(body, before);
             };
             if !self.is_sized(ty) {
                 return;
             }
-            moves.push((src_place, dst_place, ty, *dst));
+            moves.push((src_place, dst_place, ty, dst));
+        }
+        if count.is_some() && moves.iter().all(|(_, _, ty, _)| self.flat_paths(*ty).is_empty()) {
+            return word_copy(body, before);
         }
         // Read every tag before the call, which may overwrite them.
         let mut stores = vec![];
@@ -7191,6 +7221,56 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             before.retain(|action| !matches!(action, Action::ForgetTags { ptr } if *ptr == dst));
             self.store_tags(&dst_place, ty, tags, after);
         }
+    }
+
+    /// A memory intrinsic that copies the `count` values of type `T` at `src` to `dst`, where
+    /// `transfer_tags` does not apply. Copying bytes keeps the provenance of the pointers in them,
+    /// at any type: instead of forgetting the tags of the object it writes, read the tags of the
+    /// words at `src` and store them in the same words at `dst` (`aliasing_write_tags`: the first
+    /// `MAX_COPIED_WORDS` words, where both start at a word; it forgets the tags of the other words
+    /// it writes). A copy of values that hold no pointer, by a count that is not a constant, keeps
+    /// the forgetting, which costs less (byte buffers).
+    fn copy_word_tags(
+        &self,
+        body: &mut MutableBody,
+        src: &Operand,
+        dst: &Operand,
+        count: &Operand,
+        before: &mut Vec<Action>,
+    ) {
+        let pointee = |operand: &Operand| {
+            operand.ty(body.locals()).ok().and_then(|ty| ty.kind().builtin_deref(true))
+        };
+        let (Some(src_pointee), Some(dst_pointee)) = (pointee(src), pointee(dst)) else { return };
+        let elem = dst_pointee.ty;
+        if src_pointee.ty != elem || !self.is_sized(elem) {
+            return;
+        }
+        // A constant reference points to a constant allocation, which no copy writes.
+        let constant_ref = |operand: &Operand| {
+            matches!(operand, Operand::Constant(_))
+                && operand.ty(body.locals()).is_ok_and(|ty| ty.kind().is_ref())
+        };
+        if constant_ref(src) || constant_ref(dst) {
+            return;
+        }
+        if !matches!(count, Operand::Constant(_))
+            && !self.may_hold_pointer(elem, MAX_RETAG_SEARCH_DEPTH)
+        {
+            return;
+        }
+        before.retain(|action| !matches!(action, Action::ForgetTags { ptr } if ptr == dst));
+        let span = body.blocks()[0].terminator.source_info.span;
+        let tags_local = body.new_local(Ty::unsigned_ty(UintTy::U64), span, Mutability::Mut);
+        before.push(Action::ReadTags { ptr: src.clone(), count: count.clone(), elem, tags_local });
+        before.push(Action::WriteTags {
+            src: src.clone(),
+            dst: dst.clone(),
+            count: count.clone(),
+            elem,
+            tags_local,
+            from_copy: true,
+        });
     }
 
     /// The default-mode retags of the value of a sized type that the pointer `ptr` points to, in
@@ -8732,6 +8812,27 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     after.push(Action::Spec { enter: false });
                     after.push(Action::ForgetTags { ptr: args[0].clone() });
                 }
+                // `realloc` moves the bytes of the block, with the provenance of the pointers in
+                // them, to the new one: read the tags of its first words before the call (and
+                // its deallocation), and store them in the new block after it (below).
+                let realloc_tags = match direct_callee(body, func) {
+                    Some(instance)
+                        if rust_alloc_fn(instance) == Some("__rust_realloc")
+                            && target.is_some() =>
+                    {
+                        let span = body.blocks()[0].terminator.source_info.span;
+                        let tags_local =
+                            body.new_local(Ty::unsigned_ty(UintTy::U64), span, Mutability::Mut);
+                        before.push(Action::ReadTags {
+                            ptr: raw_ptr_arg(&args[0], body.locals()),
+                            count: args[1].clone(),
+                            elem: Ty::unsigned_ty(UintTy::U8),
+                            tags_local,
+                        });
+                        Some(tags_local)
+                    }
+                    _ => None,
+                };
                 if let Some(instance) = direct_callee(body, func)
                     && matches!(rust_alloc_fn(instance), Some("__rust_dealloc" | "__rust_realloc"))
                 {
@@ -8754,6 +8855,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     && target.is_some()
                 {
                     after.push(Action::ForgetTags { ptr: Operand::Copy(destination.clone()) });
+                    if let Some(tags_local) = realloc_tags {
+                        after.push(Action::WriteTags {
+                            src: Operand::Copy(destination.clone()),
+                            dst: Operand::Copy(destination.clone()),
+                            count: args[3].clone(),
+                            elem: Ty::unsigned_ty(UintTy::U8),
+                            tags_local,
+                            from_copy: false,
+                        });
+                    }
                 }
                 // Tags go through the call buffer keyed by the callee, by the trait method for a
                 // call through `dyn`, or by the address of the function for a call through a
@@ -9397,6 +9508,26 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let forget = self.model(KaniModel::AliasingForgetTags, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&forget, source, position, vec![ptr], ret);
+            }
+            Action::ReadTags { ptr, count, elem, tags_local } => {
+                let ptr = self.raw_ptr_operand(body, ptr, elem, source, position);
+                let read = self.model(KaniModel::AliasingReadTags, vec![elem]);
+                let args = vec![ptr, count];
+                body.insert_call(&read, source, position, args, Place::from(tags_local));
+            }
+            Action::WriteTags { src, dst, count, elem, tags_local, from_copy } => {
+                let src = self.raw_ptr_operand(body, src, elem, source, position);
+                let dst = self.raw_ptr_operand(body, dst, elem, source, position);
+                let write = self.model(KaniModel::AliasingWriteTags, vec![elem]);
+                let ret = unit_place(body, span);
+                let args = vec![
+                    src,
+                    dst,
+                    count,
+                    Operand::Copy(Place::from(tags_local)),
+                    bool_operand(from_copy, span),
+                ];
+                body.insert_call(&write, source, position, args, ret);
             }
             Action::DropTag { tag_local } => {
                 let drop_tag = self.model(KaniModel::AliasingDropTag, vec![]);

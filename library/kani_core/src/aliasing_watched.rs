@@ -903,6 +903,20 @@ macro_rules! kani_aliasing_watched {
             shadow_set(slot, FIELD_EPOCH_AT_INV, !epoch);
         }
 
+        /// `aliasing_write_tags` with the watched-tag monitor's store
+        /// (`watched_aliasing_store_tag`).
+        #[kanitool::fn_marker = "WatchedWriteTagsModel"]
+        fn watched_aliasing_write_tags<T>(
+            src: *const T,
+            dst: *const T,
+            count: usize,
+            tags: u64,
+            from_copy: bool,
+        ) {
+            let bytes = copy_bytes(count, const { size_of::<T>() });
+            write_tags_bytes(src as *const u8, dst as *const u8, bytes, tags, from_copy, true);
+        }
+
         /// The watched-tag monitor keeps no count of tags: the frame count is not used.
         #[kanitool::fn_marker = "WatchedFrameEnterModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_frame_enter")]

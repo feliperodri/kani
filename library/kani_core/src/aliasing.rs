@@ -687,6 +687,143 @@ macro_rules! kani_aliasing {
             }
         }
 
+        /// The words whose tags a copy keeps (`aliasing_write_tags`): past them, the copy forgets
+        /// every tag stored in the object it writes, as a write of a large value does.
+        const MAX_COPIED_WORDS: usize = 8;
+
+        /// The number of bytes of `count` values of `size` bytes each, or `usize::MAX` where the
+        /// product overflows.
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_copy_bytes")]
+        fn copy_bytes(count: usize, size: usize) -> usize {
+            let (bytes, overflows) = core::intrinsics::mul_with_overflow(count, size);
+            if overflows { usize::MAX } else { bytes }
+        }
+
+        /// The tags stored in the first `MAX_COPIED_WORDS` words of the `count` values of type
+        /// `T` at `src`, one per byte of the result from the lowest (the unknown tag for a word
+        /// past the values), read before a copy of the values or a `realloc` of their block
+        /// overwrites them (`aliasing_write_tags`).
+        #[kanitool::fn_marker = "AliasingReadTagsModel"]
+        fn aliasing_read_tags<T>(src: *const T, count: usize) -> u64 {
+            read_tags_bytes(src as *const u8, copy_bytes(count, const { size_of::<T>() }))
+        }
+
+        /// `aliasing_read_tags` for `bytes` bytes at `src`.
+        #[kanitool::disable_checks(pointer)]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_read_tags_bytes")]
+        fn read_tags_bytes(src: *const u8, bytes: usize) -> u64 {
+            // Written out rather than a loop: a loop here would be subject to the harness's
+            // unwinding bound.
+            read_word_tag(src, 0, bytes)
+                | (read_word_tag(src, 1, bytes) << 8)
+                | (read_word_tag(src, 2, bytes) << 16)
+                | (read_word_tag(src, 3, bytes) << 24)
+                | (read_word_tag(src, 4, bytes) << 32)
+                | (read_word_tag(src, 5, bytes) << 40)
+                | (read_word_tag(src, 6, bytes) << 48)
+                | (read_word_tag(src, 7, bytes) << 56)
+        }
+
+        /// The tag stored in word `index` from `src` if the `bytes` bytes there hold the whole
+        /// word, the unknown tag otherwise.
+        #[kanitool::disable_checks(pointer)]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_read_word_tag")]
+        fn read_word_tag(src: *const u8, index: usize, bytes: usize) -> u64 {
+            if (index + 1) * WORD <= bytes {
+                // SAFETY: as for `clear_word` (`<*const u8>::wrapping_add`).
+                let word = unsafe { core::intrinsics::arith_offset(src, (index * WORD) as isize) };
+                aliasing_load_tag(word) as u64
+            } else {
+                UNKNOWN_TAG as u64
+            }
+        }
+
+        /// The `count` values of type `T` at `src` were copied to `dst` (`from_copy`), or a
+        /// `realloc` moved the first `count` bytes of a block to `dst` (`!from_copy`, `T` is
+        /// `u8`, `src` unused): store `tags` (`aliasing_read_tags` of the source, before) in the
+        /// words they were read from, as copying bytes keeps the provenance of the pointers in
+        /// them. A copy of a range onto itself changes no byte and no tag. Where the source and
+        /// the destination are not both at the start of a word, the copied words forget their
+        /// tags, as a write of other bytes does; so does the last word if the copy ends inside
+        /// it, and the whole object past `MAX_COPIED_WORDS` words (before the first words get
+        /// their tags).
+        #[kanitool::fn_marker = "AliasingWriteTagsModel"]
+        fn aliasing_write_tags<T>(
+            src: *const T,
+            dst: *const T,
+            count: usize,
+            tags: u64,
+            from_copy: bool,
+        ) {
+            let bytes = copy_bytes(count, const { size_of::<T>() });
+            write_tags_bytes(src as *const u8, dst as *const u8, bytes, tags, from_copy, false);
+        }
+
+        /// `aliasing_write_tags` for `bytes` bytes, with the watched-tag monitor's store if
+        /// `watched`.
+        #[kanitool::disable_checks(pointer)]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_write_tags_bytes")]
+        fn write_tags_bytes(
+            src: *const u8,
+            dst: *const u8,
+            bytes: usize,
+            tags: u64,
+            from_copy: bool,
+            watched: bool,
+        ) {
+            // Specifications (loop invariants) do not change the state: see `aliasing_spec`.
+            if calls!(spec) != 0 {
+                return;
+            }
+            if bytes == 0 || (from_copy && src == dst) {
+                return;
+            }
+            let src_in_word = if from_copy { super::mem::pointer_offset(src) % WORD } else { 0 };
+            if src_in_word != 0 || super::mem::pointer_offset(dst) % WORD != 0 {
+                aliasing_clear_tags(dst, bytes);
+                return;
+            }
+            let tail = bytes % WORD;
+            if bytes > MAX_COPIED_WORDS * WORD {
+                aliasing_forget_tags(dst);
+            } else if tail != 0 {
+                // SAFETY: as for `clear_word` (`<*const u8>::wrapping_add`).
+                let last = unsafe {
+                    core::intrinsics::arith_offset(
+                        dst,
+                        core::intrinsics::wrapping_sub(bytes, tail) as isize,
+                    )
+                };
+                aliasing_clear_tags(last, tail);
+            }
+            write_word_tag(dst, 0, bytes, tags, watched);
+            write_word_tag(dst, 1, bytes, tags, watched);
+            write_word_tag(dst, 2, bytes, tags, watched);
+            write_word_tag(dst, 3, bytes, tags, watched);
+            write_word_tag(dst, 4, bytes, tags, watched);
+            write_word_tag(dst, 5, bytes, tags, watched);
+            write_word_tag(dst, 6, bytes, tags, watched);
+            write_word_tag(dst, 7, bytes, tags, watched);
+        }
+
+        /// Store byte `index` of `tags` as the tag of word `index` from `dst`, if the `bytes`
+        /// bytes there hold the whole word: as a store of a pointer through a dereference, whose
+        /// tag may outlive the function.
+        #[kanitool::disable_checks(pointer)]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_write_word_tag")]
+        fn write_word_tag(dst: *const u8, index: usize, bytes: usize, tags: u64, watched: bool) {
+            if (index + 1) * WORD <= bytes {
+                // SAFETY: as for `clear_word` (`<*const u8>::wrapping_add`).
+                let word = unsafe { core::intrinsics::arith_offset(dst, (index * WORD) as isize) };
+                let tag = (tags >> (8 * index)) as u8;
+                if watched {
+                    watched_aliasing_store_tag(true, word, tag, true);
+                } else {
+                    aliasing_store_tag(true, word, tag, true);
+                }
+            }
+        }
+
         /// Record `tag` as the tag of the pointer just stored at `slot`, if `enabled` (the
         /// pointer is in the active variant of its enums). If the memory may outlive the current
         /// function (`outlives_frame`), the tag outlives it too; a local of the function dies

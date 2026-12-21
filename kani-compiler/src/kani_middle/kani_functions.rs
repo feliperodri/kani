@@ -162,10 +162,14 @@ pub enum KaniModel {
     AliasingRetTag,
     #[strum(serialize = "AliasingReturnModel")]
     AliasingReturn,
+    #[strum(serialize = "AliasingReadTagsModel")]
+    AliasingReadTags,
     #[strum(serialize = "AliasingSpecModel")]
     AliasingSpec,
     #[strum(serialize = "AliasingStoreTagModel")]
     AliasingStoreTag,
+    #[strum(serialize = "AliasingWriteTagsModel")]
+    AliasingWriteTags,
     #[strum(serialize = "WatchedAccessModel")]
     WatchedAccess,
     #[strum(serialize = "WatchedAccessBytesModel")]
@@ -224,6 +228,8 @@ pub enum KaniModel {
     WatchedReturn,
     #[strum(serialize = "WatchedStoreTagModel")]
     WatchedStoreTag,
+    #[strum(serialize = "WatchedWriteTagsModel")]
+    WatchedWriteTags,
     #[strum(serialize = "WatchedFpAllocModel")]
     WatchedFpAlloc,
     #[strum(serialize = "WatchedFpArgModel")]
