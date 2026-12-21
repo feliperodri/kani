@@ -4751,7 +4751,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     push(vec![PathElem::Field(index)], normalize(Unnormalized::new(field_ty)));
                 }
             }
-            rustc_middle::ty::TyKind::Adt(def, args) if !def.is_union() => {
+            rustc_middle::ty::TyKind::Adt(def, _) if def.is_union() => {
+                if let Some((index, field_ty)) = self.union_field(ty) {
+                    push(vec![PathElem::Field(index)], field_ty);
+                }
+            }
+            rustc_middle::ty::TyKind::Adt(def, args) => {
                 for (variant_index, variant) in def.variants().iter_enumerated() {
                     for (field_index, field) in variant.fields.iter_enumerated() {
                         let mut elems = vec![];
@@ -5273,7 +5278,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             | K::FnPtr(..) => true,
             // Unions, unsized values, trait objects, coroutines, the pointers that `is_pointer`
             // took, and the kinds a monomorphic body does not have: `pointer_paths` lists none
-            // of their pointers. Each kind is listed, so that a new one fails to compile.
+            // of their pointers but a union's with one field of bytes (`union_field`), which the
+            // checks that need every pointer of a value (the footprint stubs' placement and
+            // separation, retags at the caller's type) still count as unknown. Each kind is
+            // listed, so that a new one fails to compile.
             K::Adt(..)
             | K::Foreign(_)
             | K::Slice(_)
@@ -6091,6 +6099,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             (rustc_middle::ty::TyKind::Tuple(tys), None) => {
                 tys.get(field).map(|field_ty| normalize(Unnormalized::new(*field_ty)))
             }
+            // A union's fields are listed only through the one with bytes (`union_field`).
+            (rustc_middle::ty::TyKind::Adt(def, _), None) if def.is_union() => {
+                self.union_field(ty).filter(|(index, _)| *index == field).map(|(_, ty)| ty)
+            }
             (rustc_middle::ty::TyKind::Adt(def, args), variant) if !def.is_union() => {
                 let variant =
                     def.variants().get(rustc_abi::VariantIdx::from_usize(variant.unwrap_or(0)))?;
@@ -6183,11 +6195,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// was built from.
     fn retag_kind(&self, ty: Ty, path: &[PathElem]) -> Option<RetagKind> {
         let tys = self.path_tys(ty, path)?;
-        // Miri does not retag inside `MaybeDangling`, `ManuallyDrop` or a coroutine.
-        if tys[..tys.len() - 1]
-            .iter()
-            .any(|ty| rustc_internal::internal(self.tcx, *ty).is_like_maybe_dangling())
-        {
+        // Miri does not retag inside `MaybeDangling`, `ManuallyDrop`, a coroutine or a union.
+        if tys[..tys.len() - 1].iter().any(|ty| {
+            let internal = rustc_internal::internal(self.tcx, *ty);
+            internal.is_like_maybe_dangling() || internal.is_union()
+        }) {
             return None;
         }
         let leaf = *tys.last().unwrap();
@@ -6325,6 +6337,36 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             _ => false,
         }
+    }
+
+    /// The one field of the union `ty` that has bytes (its index and type), if it has exactly
+    /// one: `MaybeUninit<T>`'s `value`, or a union of a single field. Every write to the union's
+    /// bytes then writes that field (its other fields are zero-sized), so its pointers are
+    /// tracked by their paths through it, as a struct's. Miri retags nothing inside a union
+    /// (`retag_kind`). A union with more fields that have bytes may hold the bytes of one field
+    /// read as another, whose pointers no path follows: it holds no tracked pointer.
+    fn union_field(&self, ty: Ty) -> Option<(usize, Ty)> {
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let rustc_middle::ty::TyKind::Adt(def, args) = internal.kind() else { return None };
+        if !def.is_union() {
+            return None;
+        }
+        let typing_env = TypingEnv::fully_monomorphized();
+        let mut sized = None;
+        for (index, field) in def.non_enum_variant().fields.iter().enumerate() {
+            let field_ty = rustc_internal::stable(
+                self.tcx.normalize_erasing_regions(typing_env, field.ty(self.tcx, *args)),
+            );
+            let Ok(layout) = field_ty.layout() else { return None };
+            if layout.shape().size.bytes() == 0 {
+                continue;
+            }
+            if sized.is_some() {
+                return None;
+            }
+            sized = Some((index, field_ty));
+        }
+        sized
     }
 
     /// The field types of a struct, tuple or closure type.
@@ -6487,6 +6529,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         rest
                     }
                     (AggregateKind::Adt(def, ..), rest) if def.kind() == AdtKind::Struct => rest,
+                    // A union's one operand is its active field: the paths through its other
+                    // fields (zero-sized, see `union_field`) hold no pointer.
+                    (
+                        AggregateKind::Adt(def, _, _, _, Some(active)),
+                        [PathElem::Field(index), rest @ ..],
+                    ) if def.kind() == AdtKind::Union => {
+                        if *index != *active {
+                            return unknown;
+                        }
+                        return match &operands[0] {
+                            operand if rest.is_empty() => self.operand_tag(operand),
+                            Operand::Copy(place) | Operand::Move(place) => {
+                                self.place_ptr_tag(place, rest)
+                            }
+                            Operand::Constant(constant) => self.const_subtag(constant, rest),
+                            Operand::RuntimeChecks(_) => unknown,
+                        };
+                    }
                     (AggregateKind::Tuple | AggregateKind::Closure(..), rest) => rest,
                     (AggregateKind::Array(_), [PathElem::Index(index), rest @ ..]) => {
                         return match &operands[*index] {
