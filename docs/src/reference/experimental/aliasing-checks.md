@@ -79,13 +79,20 @@ its fixed parameters). The result of a call through a function pointer is retagg
 type too.
 
 When a pointer is stored in memory, its tag is stored with it, and it is read back when the pointer
-is loaded. Other writes forget the tags of the memory they write, and so do the memory intrinsics,
-which copy bytes without their tags. Writes that the checks cannot see forget stored tags too: a
-call of a C function forgets every stored tag, and the head of a loop with a contract, where CBMC
-changes what the loop may write, forgets the tags stored in the objects that the loop's writes go
-through, in its `loop_modifies` targets, in the globals that its callees may write and in the
-locals in memory that it changes. Where the checks cannot name those objects (in a harness with
-stubs, for example, or where the loop's calls may allocate), the head forgets every stored tag.
+is loaded. A copy by a memory intrinsic (`copy`, `copy_nonoverlapping`) and `realloc` keep the
+tags of the pointers in the bytes they copy, in the first 8 words where the source and the
+destination both start at a word. Other writes forget the tags of the memory they write. Writes
+that the checks cannot see forget stored tags too: a call of a C function forgets every stored tag,
+and the head of a loop with a contract, where CBMC changes what the loop may write, forgets the tags
+stored in the objects that the loop's writes go through, in its `loop_modifies` targets, in the
+globals that its callees may write and in the locals in memory that it changes. Where the checks
+cannot name those objects (in a harness with stubs, for example, or where the loop's calls may
+allocate), the head forgets every stored tag. The pointers in the initial value of a static, a
+constant or a promoted value have the root tag of the allocation they point to, as in Miri. Where
+that allocation is read-only (the memory of a constant, a promoted value or a literal, or of a
+static without interior mutability), a write to it is undefined behavior whatever the pointer's
+tag, and so is an atomic load of it whose ordering is not `Relaxed` or that is wider than a
+pointer, which the checks report, as Miri does.
 
 As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harness. The byte is
 chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks
@@ -108,8 +115,9 @@ written.
 Each kind of violation has its own message, ending with "(aliasing checks)": an access through an
 invalidated reference or pointer, a write through a pointer with only read permission, an access
 that breaks the protector of a reference argument of a running function or of a place passed to
-it in place, deallocating memory that such an argument points to, and an access through a pointer
-created from an integer that no exposed pointer allows.
+it in place, deallocating memory that such an argument points to, an access through a pointer
+created from an integer that no exposed pointer allows, a write to read-only memory, and an atomic
+load of read-only memory that needs writable memory.
 
 When the checks cannot decide an access, they fail with a message that starts with "Kani's
 aliasing checks" and says what they could not follow, most often:
@@ -340,16 +348,21 @@ footprint, fail closed at their start.
 The checks give up (the inconclusive failure above) on:
 
 - pointers whose origin they lose: pointers copied as bytes (byte by byte, through integers, by
-  `memcpy` or by a copy intrinsic of more than one element), stored by atomic operations, written
-  to a `static mut`, or transmuted inside a value that holds several pointers;
+  `memcpy`, by a copy intrinsic past its first 8 words or between words that do not line up, or as
+  bytes by a count that the copying function does not know), stored by atomic operations, written
+  to a `static mut`, held by a union with more than one field that has bytes, or transmuted inside a
+  value that holds several pointers;
 - pointers passed to or returned by a call through a function pointer to a shim (for example a
-  closure coerced to a function pointer, or a `#[track_caller]` function), or through a
-  transmuted function pointer whose type differs from the function's signature in more than
-  lifetimes, `unsafe` and pointer types (a reference, raw pointer or `Box` may stand for another
-  one whose pointee has the same kind of metadata);
-- shared references whose `UnsafeCell` bytes they cannot locate: an unsized referent such as
-  `&dyn Trait` or `&[Cell<T>]`, a single-variant enum that contains a cell, or a cell past the
-  first 64 bytes of the referent;
+  `#[track_caller]` function, or a closure whose arguments hold pointers deeper than the tracked
+  paths), or through a transmuted function pointer whose type differs from the function's signature
+  in more than lifetimes, `unsafe` and pointer types (a reference, raw pointer or `Box` may stand
+  for another one whose pointee has the same kind of metadata);
+- shared references whose `UnsafeCell` bytes they cannot locate: a trait object whose vtable Kani
+  did not build (one in a constant's memory), a value that ends in a trait object after other
+  fields with bytes or inside an `UnsafeCell`, an `UnsafeCell` whose trailing padding depends on
+  the length of the slice at its tail, or cells that form more than 64 ranges in the referent;
+- accesses to `UnsafeCell` bytes through a shared reference created from a pointer created from an
+  integer;
 - references and `Box`es they cannot retag: more than 8 levels deep in a value, after its first 16
   pointers, inside a slice or trait object passed by value, or past the first 8 pointers in the
   arguments of a call or in its returned value;
