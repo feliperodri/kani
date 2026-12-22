@@ -94,7 +94,9 @@ use crate::kani_middle::{
 };
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
-use rustc_public::abi::{FieldsShape, FnAbi, Scalar, TagEncoding, ValueRepr, VariantsShape};
+use rustc_public::abi::{
+    FieldsShape, FnAbi, LayoutShape, Scalar, TagEncoding, ValueRepr, VariantsShape, WrappingRange,
+};
 use rustc_public::mir::alloc::{AllocId, GlobalAlloc};
 use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
@@ -17919,15 +17921,21 @@ fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) 
 /// layout's first scalar, which can also hold values that encode no variant. It tells exactly:
 /// - one variant (`Single`) without a stored tag (no `repr` of an integer or of C, whose tag the
 ///   predicate does not check): the variant's fields, as a struct's;
-/// - a directly tagged enum (`Direct`) whose tag is the layout's first scalar (a `Scalar` or a
-///   `ScalarPair` layout), whose variants' discriminants fill the tag's valid range without a
-///   gap, and whose variants' fields are all exact and have no requirements of their own (or the
-///   predicate is not generated);
-/// - a niche-encoded enum (`Niche`) whose layout is a single scalar, whose variants other than the
-///   untagged one have no fields, whose untagged variant's fields are exact, and whose niche
-///   variants do not include the untagged variant: the niche values then encode exactly those
-///   variants, next to the untagged variant's valid range (the predicate also needs that range to
-///   be a single range, or it is not generated).
+/// - a directly tagged enum (`Direct`) whose tag is the layout's first scalar, at offset 0 (a
+///   `Scalar` or a `ScalarPair` layout, `tag_range`), whose variants' discriminants lie in the
+///   tag's valid range and fill it without a gap, and whose variants' fields are all exact and
+///   have no requirements of their own (or the predicate is not generated);
+/// - a niche-encoded enum (`Niche`) whose layout is a single scalar, the tag, whose variants other
+///   than the untagged one have no fields, whose untagged variant's fields are exact, and whose
+///   niche variants do not include the untagged variant: the niche values then encode exactly
+///   those variants. The niche values (one per niche variant, from `niche_start` up) and the
+///   untagged variant's valid range must be disjoint and fill the scalar's valid range (the
+///   predicate also needs the untagged variant's range to be a single range, or it is not
+///   generated).
+///
+/// The layout facts these cases rest on (where the tag is, which values its valid range holds,
+/// where the niche values are) are checked here, not assumed, so a compiler whose layouts differ
+/// makes the enums unknown rather than wrong.
 ///
 /// Every other enum is not exact, so that the checks that rely on the predicate keep the stubs
 /// gated. Of those, a predicate that checks a tag against the discriminants of the inhabited
@@ -17969,12 +17977,60 @@ fn enum_validity_exact<'tcx>(
                 })
         }
         VariantsShape::Multiple {
-            tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, .. },
+            tag,
+            tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, niche_start },
+            tag_field,
             ..
         } => {
             let untagged = untagged_variant.to_index();
             let niche = niche_variants.start().to_index()..=niche_variants.end().to_index();
+            let Some((bits, range)) = tag_range(&shape, tag, *tag_field) else { return false };
+            let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
+            // The untagged variant's valid values: the valid range of its one field that is not
+            // zero-sized, a scalar at the enum's offset 0.
+            let payload = def.variants().iter_enumerated().find_map(|(variant_index, variant)| {
+                (variant_index.as_usize() == untagged).then_some(variant)
+            });
+            let payload_range = payload.and_then(|variant| {
+                let sized: Vec<_> = variant
+                    .fields
+                    .iter()
+                    .filter_map(|field| {
+                        let field_ty = rustc_internal::stable(
+                            tcx.normalize_erasing_regions(typing_env, field.ty(tcx, args)),
+                        );
+                        field_ty.layout().ok().map(|layout| layout.shape())
+                    })
+                    .filter(|shape| shape.size.bytes() != 0)
+                    .collect();
+                match sized.as_slice() {
+                    [field] => match field.value_repr {
+                        ValueRepr::Scalar(Scalar::Initialized { valid_range, .. }) => {
+                            Some(valid_range)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            });
+            let Some(payload_range) = payload_range else { return false };
+            // The niche values, one per variant of `niche_variants` from `niche_start` up, and the
+            // untagged variant's values are disjoint and fill the scalar's valid range, which the
+            // predicate checks.
+            let count = (*niche.end() as u128).wrapping_sub(*niche.start() as u128) + 1;
+            let offset = |value: u128| value.wrapping_sub(range.start) & mask;
+            let span = offset(range.end);
+            let (p_lo, p_hi) = (offset(payload_range.start), offset(payload_range.end));
+            let (n_lo, n_hi) = (offset(*niche_start), offset(niche_start.wrapping_add(count - 1)));
+            let fills = p_lo <= p_hi
+                && n_lo <= n_hi
+                && p_hi <= span
+                && n_hi <= span
+                && (p_hi < n_lo || n_hi < p_lo)
+                && (p_hi - p_lo + 1).checked_add(n_hi - n_lo + 1) == span.checked_add(1)
+                && n_hi - n_lo + 1 == count;
             matches!(shape.value_repr, ValueRepr::Scalar(_))
+                && fills
                 && !niche.contains(&untagged)
                 && def.variants().iter_enumerated().all(|(variant_index, variant)| {
                     if variant_index.as_usize() == untagged {
@@ -17984,26 +18040,36 @@ fn enum_validity_exact<'tcx>(
                     }
                 })
         }
-        VariantsShape::Multiple { tag_encoding: TagEncoding::Direct, .. } => {
-            let tag = match shape.value_repr {
-                ValueRepr::Scalar(Scalar::Initialized { value, valid_range })
-                | ValueRepr::ScalarPair { a: Scalar::Initialized { value, valid_range }, .. } => {
-                    Some((value.size(&MachineInfo::target()).bits(), valid_range))
-                }
-                _ => None,
-            };
-            let Some((bits, range)) = tag else { return false };
-            if bits == 0 || bits > 128 {
-                return false;
-            }
+        VariantsShape::Multiple { tag, tag_encoding: TagEncoding::Direct, tag_field, .. } => {
+            let Some((bits, range)) = tag_range(&shape, tag, *tag_field) else { return false };
             let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
             let values: HashSet<u128> =
                 def.discriminants(tcx).map(|(_, discr)| discr.val & mask).collect();
             let span = range.end.wrapping_sub(range.start) & mask;
             span < u128::MAX
+                && values.iter().all(|value| value.wrapping_sub(range.start) & mask <= span)
                 && values.len() as u128 == span + 1
                 && def.variants().iter().all(|variant| variant.fields.iter().all(field_exact))
         }
+    }
+}
+
+/// The size in bits and the valid range of an enum's tag, where the valid-value predicate checks
+/// it: the tag is the layout's first scalar (`Scalar`, or `a` of a `ScalarPair`), at offset 0, and
+/// initialized. `None` otherwise, where the predicate checks another scalar or none.
+fn tag_range(shape: &LayoutShape, tag: &Scalar, tag_field: usize) -> Option<(u64, WrappingRange)> {
+    let first = match &shape.value_repr {
+        ValueRepr::Scalar(first) | ValueRepr::ScalarPair { a: first, .. } => Some(first),
+        _ => None,
+    };
+    let at_zero = matches!(&shape.fields, FieldsShape::Arbitrary { offsets }
+        if offsets.get(tag_field).is_some_and(|offset| offset.bytes() == 0));
+    match first {
+        Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => {
+            let bits = value.size(&MachineInfo::target()).bits() as u64;
+            (bits != 0 && bits <= 128).then_some((bits, *valid_range))
+        }
+        _ => None,
     }
 }
 
