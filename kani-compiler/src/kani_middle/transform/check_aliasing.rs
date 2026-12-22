@@ -519,6 +519,14 @@ const MSG_LOOP_CONTRACT_SHOULD_PANIC: &str = "Kani's aliasing checks cannot chec
     a harness that expects a panic (`kani::should_panic`): a clause of a loop contract in it may \
     panic, and its panic would count as the expected one, while the program never evaluates the \
     clause";
+const MSG_LOOP_CONTRACT_SAFETY_ONLY: &str = "Kani's aliasing checks cannot check this function with \
+    `--prove-safety-only`: a clause of a loop contract in it may panic, and the flag turns a panic \
+    into an assumption, which would cut the executions that reach the loop, while the program never \
+    evaluates the clause";
+const MSG_LOOP_CONTRACT_PERMITTED_PANIC: &str = "Kani's aliasing checks cannot check this function \
+    in the check of a contract that permits a panic (`panics_if`, `panics_only_if`): a clause of a \
+    loop contract in it may panic, and a permitted panic ends the execution without a failure, while \
+    the program never evaluates the clause";
 const MSG_FP_RECURSION_KEEPS: &str = "Kani's aliasing checks cannot check the footprint of a \
     recursive function that keeps pointers (`returns`, `stores`) or frees memory (`frees`)";
 const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
@@ -729,9 +737,10 @@ pub struct AliasingPass {
     /// The ungated mode (`-Z aliasing-footprints-ungated`): a footprint stub's gate check passes
     /// where the call's placement is one its proof covered.
     pub footprints_ungated: bool,
-    /// A harness of the unit expects a panic (`footprints_should_panic`): no footprint stub passes
-    /// its gate there.
-    pub footprints_should_panic: bool,
+    /// Why a panic may end an execution of the unit without a failure, if it may
+    /// (`panic_not_failure`). Then the panic shortcut is off (`panic_shortcut_enabled`), every
+    /// function with a loop contract fails closed, and no footprint stub passes its gate.
+    pub panic_not_failure: Option<PanicNotFailure>,
     /// The checks of values that run with the aliasing checks (`value_checks`), which decide what
     /// a footprint stub's value havocs must produce (`stub_havoc_complete`).
     pub value_checks: ValueChecks,
@@ -914,13 +923,81 @@ pub fn loop_contracts_enabled(queries: &QueryDb) -> bool {
     queries.args().unstable_features.iter().any(|feature| feature == "loop-contracts")
 }
 
-/// Whether a harness of `unit` expects a panic (`should_panic`). There a footprint stub never
-/// passes its gate: its preconditions may panic before the gate where the function's body would
-/// not, and the expected panic would pass for the program's.
-pub fn footprints_should_panic(unit: &CodegenUnit) -> bool {
-    unit.harnesses.iter().any(|harness| {
-        !harness.def.tool_attrs(&["kanitool".to_string(), "should_panic".to_string()]).is_empty()
-    })
+/// A way in which a panic ends an execution without a failure (`panic_not_failure`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PanicNotFailure {
+    /// A harness expects a panic (`kani::should_panic`): the panic is not a failure.
+    ShouldPanic,
+    /// A harness checks a contract with a `panics_if` or `panics_only_if` clause: during the check,
+    /// a panic the clause permits ends the path without a failure (`panic_permitted_flag`).
+    PermittedPanic,
+    /// `--prove-safety-only`: Kani compiles a panic to an assumption (`codegen_assert_assume`),
+    /// which ends the path without a failure.
+    SafetyOnly,
+}
+
+impl PanicNotFailure {
+    /// The message of the check where a function with a loop contract starts: a clause of the
+    /// contract may panic where the program, which never evaluates it, does not.
+    fn loop_contract_message(self) -> &'static str {
+        match self {
+            PanicNotFailure::ShouldPanic => MSG_LOOP_CONTRACT_SHOULD_PANIC,
+            PanicNotFailure::PermittedPanic => MSG_LOOP_CONTRACT_PERMITTED_PANIC,
+            PanicNotFailure::SafetyOnly => MSG_LOOP_CONTRACT_SAFETY_ONLY,
+        }
+    }
+}
+
+/// Why a panic may end an execution of `unit` without a failure, if it may: the one list of those
+/// ways, which every rule that relies on panics being failures reads. Where one applies:
+/// - the panic shortcut is off (`panic_shortcut_enabled`);
+/// - every function with a loop contract fails closed where it starts: a clause of the contract
+///   may panic (the walk of its effects exempts panics, `region_effects`), and the panic would
+///   end the executions that reach the loop, which the program, never evaluating the clause, does
+///   not;
+/// - no footprint stub passes its gate: its clauses may panic before the gate where the
+///   function's body would not.
+///
+/// Without the checks it returns at once: the pass is not run, and nothing else reads the value.
+pub fn panic_not_failure(
+    tcx: TyCtxt,
+    queries: &QueryDb,
+    unit: &CodegenUnit,
+) -> Option<PanicNotFailure> {
+    if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+        return None;
+    }
+    unit.harnesses
+        .iter()
+        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))
+        .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly))
+}
+
+/// The ways in which a panic may end an execution of `harness` without a failure that depend on
+/// the harness (`panic_not_failure` adds the run's own, `--prove-safety-only`): it expects a panic,
+/// or it checks a contract that permits one. The codegen units keep such harnesses apart from the
+/// others (`group_by_stubs`), so that the rules that read `panic_not_failure` apply to them only;
+/// those rules read every harness of the unit, so how the harnesses are grouped never weakens them.
+///
+/// Without the checks it returns at once: nothing reads the value.
+pub fn harness_panic_not_failure(
+    tcx: TyCtxt,
+    queries: &QueryDb,
+    harness: Instance,
+) -> Option<PanicNotFailure> {
+    if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) {
+        None
+    } else if !harness
+        .def
+        .tool_attrs(&["kanitool".to_string(), "should_panic".to_string()])
+        .is_empty()
+    {
+        Some(PanicNotFailure::ShouldPanic)
+    } else if checks_contract_permitting_panics(tcx, queries, harness) {
+        Some(PanicNotFailure::PermittedPanic)
+    } else {
+        None
+    }
 }
 
 /// Whether footprint stubs whose call placement their proof covered count as verified
@@ -3012,8 +3089,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
         let span = body.blocks()[0].terminator.source_info.span;
         let loop_effects = loop_contract_effects(self.tcx, body);
-        let loop_should_panic =
-            self.pass.footprints_should_panic && loop_contract_present(self.tcx, body);
+        let loop_panic_cut =
+            self.pass.panic_not_failure.filter(|_| loop_contract_present(self.tcx, body));
         self.proof_harness = is_harness && self.fp.proof_unit;
         // A body that brackets contract clauses (`enter_contract_clause_guard`, which only the
         // contract macros may call) must leave specification mode as it found it: a bracket
@@ -3943,10 +4020,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let msg = MSG_LOOP_CONTRACT_EFFECT.to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
-        // In a unit with a harness that expects a panic, any loop contract: a clause that panics or
-        // fails a check would pass for the expected panic and cut the run.
-        if loop_should_panic {
-            let msg = MSG_LOOP_CONTRACT_SHOULD_PANIC.to_string();
+        // In a unit where a panic may end an execution without a failure, any loop contract: a
+        // clause that panics would end the execution and cut the run (`panic_not_failure`).
+        if let Some(reason) = loop_panic_cut {
+            let msg = reason.loop_contract_message().to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
         if is_harness {
@@ -10881,12 +10958,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         msg,
                     );
                 }
-                // Where the stub can never pass its gate (the gated mode, or a unit whose harness
-                // expects a panic), the gate fails here as well, where the stub starts, before its
-                // clauses: one that panics or assumes would end the execution before the gate, and
-                // a `should_panic` caller would pass where the function's body has undefined
-                // behavior.
-                if !self.pass.footprints_ungated || self.pass.footprints_should_panic {
+                // Where the stub can never pass its gate (the gated mode, or a unit where a panic
+                // may end an execution without a failure, `panic_not_failure`), the gate fails here
+                // as well, where the stub starts, before its clauses: one that panics or assumes
+                // would end the execution before the gate, and a caller that expects or permits a
+                // panic would pass where the function's body has undefined behavior.
+                if !self.pass.footprints_ungated || self.pass.panic_not_failure.is_some() {
                     let never = body.new_local(Ty::bool_ty(), span, Mutability::Not);
                     let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
                     body.insert_call(&replaced, source, position, vec![], Place::from(never));
@@ -11044,7 +11121,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         // Nor with initialization checks: a caller may leave uninitialized bytes
                         // in an input that the proof's harness initialized.
                         let ungated = self.pass.footprints_ungated
-                            && !self.pass.footprints_should_panic
+                            && self.pass.panic_not_failure.is_none()
                             && !self.pass.value_checks.uninit
                             && phase == 5
                             && stub.havoc_complete
@@ -15476,22 +15553,24 @@ fn is_panic_only(instance: Instance) -> bool {
 /// Whether the panic shortcut may apply in `unit` (`AliasingPass::skip_panic_only`). The shortcut
 /// relies on every panic, abort and failed `Assert` being a failed property, and `PanicOnlyCheck`
 /// relies on the MIR the compiler built being the MIR Kani compiles. So the shortcut is off when:
-/// - a harness expects a panic (`should_panic`): the panic is not a failure;
-/// - `--prove-safety-only` is on: Kani compiles a panic to an assumption
-///   (`codegen_assert_assume`), which ends the path without a failure;
-/// - a harness checks a contract with a `panics_if` or `panics_only_if` clause: during the check,
-///   a panic the clause permits also ends the path without a failure (`panic_permitted_flag`);
+/// - a panic may end an execution without a failure (the argument, from `panic_not_failure`): a
+///   harness expects a panic, checks a contract that permits one, or `--prove-safety-only` is on;
 /// - the unit replaces function bodies (stubs, `stub_verified`).
 ///
 /// Without the checks it returns at once: the pass is not run, and nothing else reads the value.
-pub fn panic_shortcut_enabled(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> bool {
+pub fn panic_shortcut_enabled(
+    queries: &QueryDb,
+    unit: &CodegenUnit,
+    panic_not_failure: Option<PanicNotFailure>,
+) -> bool {
     queries.args().ub_check.contains(&ExtraChecks::Aliasing)
-        && !queries.args().prove_safety_only
+        && panic_not_failure.is_none()
         && unit.stubs.is_empty()
         && unit.harnesses.iter().all(|harness| {
-            ["should_panic", "stub_verified"].iter().all(|attr| {
-                harness.def.tool_attrs(&["kanitool".to_string(), attr.to_string()]).is_empty()
-            }) && !checks_contract_permitting_panics(tcx, queries, *harness)
+            harness
+                .def
+                .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()])
+                .is_empty()
         })
 }
 

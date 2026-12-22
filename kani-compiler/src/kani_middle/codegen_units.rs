@@ -16,6 +16,7 @@ use crate::kani_middle::metadata::{
 };
 use crate::kani_middle::reachability::filter_crate_items;
 use crate::kani_middle::stubbing::{check_compatibility, harness_stub_map};
+use crate::kani_middle::transform::check_aliasing;
 use crate::kani_middle::{
     ArgSupport, SmartPointerModels, autoharness_supported_arg_ty, can_derive_arbitrary,
     fmt_impl_self_ty, implements_arbitrary,
@@ -91,7 +92,7 @@ impl CodegenUnits {
                 );
                 warn_unchecked_footprints(queries, tcx, all_harnesses.keys());
                 // Even if no_stubs is empty we still need to store rustc metadata.
-                let units = group_by_stubs(tcx, &all_harnesses);
+                let units = group_by_stubs(tcx, queries, &all_harnesses);
                 validate_units(tcx, &units);
                 debug!(?units, "CodegenUnits::new");
                 CodegenUnits { units, harness_info: all_harnesses, crate_info }
@@ -102,7 +103,7 @@ impl CodegenUnits {
                     &args.harnesses,
                     args.exact,
                 );
-                let mut units = group_by_stubs(tcx, &all_harnesses);
+                let mut units = group_by_stubs(tcx, queries, &all_harnesses);
                 validate_units(tcx, &units);
 
                 let kani_fns = queries.kani_functions();
@@ -246,9 +247,13 @@ fn stub_def(tcx: TyCtxt, def_id: DefId) -> FnDef {
     }
 }
 
-/// Group the harnesses by their stubs and contract usage.
+/// Group the harnesses by their stubs and contract usage, and, with the aliasing checks, by the ways
+/// in which a panic may end their executions without a failure
+/// (`check_aliasing::harness_panic_not_failure`): the checks fail closed on every loop contract of
+/// a unit with such a harness, and a harness that expects no panic would inherit that.
 fn group_by_stubs(
     tcx: TyCtxt,
+    queries: &QueryDb,
     all_harnesses: &HashMap<Harness, HarnessMetadata>,
 ) -> Vec<CodegenUnit> {
     let mut per_stubs: HashMap<_, CodegenUnit> = HashMap::default();
@@ -259,7 +264,8 @@ fn group_by_stubs(
             .iter()
             .map(|(k, v)| (tcx.def_path_hash(*k), tcx.def_path_hash(*v)))
             .collect::<BTreeMap<_, _>>();
-        let key = (contracts, stub_map);
+        let panics = check_aliasing::harness_panic_not_failure(tcx, queries, *harness);
+        let key = (contracts, stub_map, panics);
         if let Some(unit) = per_stubs.get_mut(&key) {
             unit.harnesses.push(*harness);
         } else {

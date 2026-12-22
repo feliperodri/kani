@@ -190,6 +190,7 @@ impl BodyTransformation {
         // After `UninitPass`, so that the aliasing instrumentation is not checked for
         // initialization. Like `UninitPass`, it tracks one non-deterministically chosen byte, so
         // its assertions must not be assumed.
+        let panic_not_failure = check_aliasing::panic_not_failure(tcx, queries, unit);
         transformer.add_pass(
             queries,
             AliasingPass {
@@ -210,14 +211,18 @@ impl BodyTransformation {
                 alarm_loop_head: Default::default(),
                 loop_ghost_locals: vec![],
                 loop_scoped_locals: vec![],
-                skip_panic_only: check_aliasing::panic_shortcut_enabled(tcx, queries, unit),
+                skip_panic_only: check_aliasing::panic_shortcut_enabled(
+                    queries,
+                    unit,
+                    panic_not_failure,
+                ),
                 panic_only_cache: HashMap::new(),
                 watched: check_aliasing::watched_monitor(queries),
                 alarm_stub_labels: stub_labels.clone(),
                 footprints,
                 footprint_unchecked: check_aliasing::footprint_unchecked(tcx, queries, unit),
                 footprints_ungated: check_aliasing::footprints_ungated(queries),
-                footprints_should_panic: check_aliasing::footprints_should_panic(unit),
+                panic_not_failure,
                 value_checks: check_aliasing::value_checks(queries),
                 footprint_gate: CheckType::new_footprint_check(queries, true),
                 footprint_conditional: CheckType::new_footprint_check(queries, false),
