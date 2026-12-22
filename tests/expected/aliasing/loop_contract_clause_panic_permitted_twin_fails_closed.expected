@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this function in the check of a contract that permits a panic (`panics_if`, `panics_only_if`): a clause of a loop contract in it may panic
+VERIFICATION:- FAILED
