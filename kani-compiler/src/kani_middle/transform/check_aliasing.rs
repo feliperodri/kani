@@ -10,12 +10,19 @@
 //! (`kani_core::kani_aliasing_watched`): it follows a few of that byte's tags in slots, and the
 //! others by the slots above them. The tag-table monitor (`kani_core::kani_aliasing`), which keeps
 //! up to 64 tags, is kept for comparison runs (`KANI_ALIASING_MONITOR=table`); the functions that
-//! only pass tags along are shared. This pass gives the library what it needs:
+//! only pass tags along are shared. This pass (`AliasingPass`, and an `Instrumenter` per body,
+//! whose `Action`s lower to calls of the library's models) gives the library what it needs:
 //!
 //! - Every local of reference or raw pointer type gets a ghost local holding its *tag*. Creating
 //!   a reference (`&place`, `&mut place`) asks the library for a fresh tag whose parent is the
-//!   tag of the pointer `place` goes through. Copies and pointer-to-pointer casts keep the tag;
-//!   raw pointers keep the tag of the reference they come from.
+//!   tag of the pointer `place` goes through (`reborrow`). Copies and pointer-to-pointer casts keep
+//!   the tag; raw pointers keep the tag of the reference they come from.
+//! - Retags where Miri retags: a function's arguments at its entry, with protectors; every value
+//!   that Miri validates under its default retag mode (`default_mode_retags`: aggregates, casts,
+//!   copies with a retag and more) and the returned value (`return_retags`); at a call, the places
+//!   it passes in place, protected for the call (`in_place_protections`), and the arguments and
+//!   result at the caller's type where the callee may declare others (`caller_type_retags`,
+//!   `caller_return_retags`).
 //! - Every read or write of a place that goes through a single dereference of a tagged local (or
 //!   of a `Box`), and every access to a local whose address is taken, calls the library to check
 //!   the access and update the state, and asserts that the access breaks no rule.
@@ -24,35 +31,40 @@
 //!   direct call), of the trait method (for a call through `dyn`), or by the address of the
 //!   function and a key of the function pointer type's signature (for a call through a function
 //!   pointer: a call at a type whose pointers lie differently from the callee's names no callee).
-//!   The intrinsic `black_box` is a copy with a retag: the references and `Box`es in its result
-//!   get child tags of its argument's.
 //! - A pointer written to memory (through a dereference, or to a local whose address is taken or
 //!   that holds pointers in an array) has its tag stored in CBMC's shadow memory, and a pointer
 //!   read from memory gets the tag stored there. Every other write to memory forgets the tags in
 //!   the words it overwrites; memory intrinsics, which copy bytes without their tags, forget the
 //!   tags of the object they write.
 //!
-//! Loop contracts and C functions write memory without instrumentation: where they may, every
-//! stored tag is forgotten.
+//! C functions write memory without instrumentation: a call of one forgets every stored tag. The
+//! head of a loop with a contract (`Action::LoopHead`, checked where each iteration ends by
+//! `Action::LoopLatch`; `loop_roots`) forgets the tags stored in each object the loop may write
+//! (`Action::ForgetObjects`), or every stored tag where the checks cannot name those objects.
 //!
 //! The library gives every allocation the same root tag, 0, while Tree Borrows keeps a tree per
 //! allocation. Exposing a pointer (`expose_provenance`) therefore passes the pointer, and counts
-//! only if it belongs to the tracked object. A local declared in a loop is a new allocation in
-//! each iteration but one CBMC object: where its storage ends in a loop, an exposure of it with
-//! the unknown tag is recorded, so accesses to it through pointers created from integers stop
-//! being decided.
+//! only if it belongs to the tracked object. A pointer created from an integer gets the exposed
+//! tag, and the library follows Tree Borrows' wildcard rules over the tracked allocation's exposed
+//! tags. A local declared in a loop is a new allocation in each iteration but one CBMC object:
+//! where its storage ends in a loop, an exposure of it with the unknown tag is recorded, so
+//! accesses to it through pointers created from integers stop being decided.
 //!
 //! Pointers whose provenance this pass does not follow get the *unknown* tag: pointers read from
-//! memory where no tag was stored, pointers passed to or returned by calls that the buffer cannot
-//! name (a call through a function pointer to a shim, or at a type whose pointers lie differently
-//! from the function's own), and integer to pointer casts.
-//! An access through an unknown tag to the tracked byte fails as an unsupported construct, so
-//! that a harness never verifies because of what the checks could not see.
+//! memory where no tag was stored, and pointers passed to or returned by calls that the buffer
+//! cannot name (a call through a function pointer to a shim, or at a type whose pointers lie
+//! differently from the function's own). An access through an unknown tag to the tracked byte
+//! fails as an unsupported construct, so that a harness never verifies because of what the
+//! checks could not see.
 //!
 //! A call that a function contract replaces (`#[kani::stub_verified]`, and the inner calls of a
-//! recursive function under `#[kani::proof_for_contract]`) fails as unsupported too: the
-//! contract does not describe the function's Tree Borrows events, so the checks cannot know what
-//! its body would have done to the state.
+//! recursive function under `#[kani::proof_for_contract]`) fails as unsupported too, also inside a
+//! contract clause (`Action::ReplacedCall`): the contract does not describe the function's Tree
+//! Borrows events. The exception is a function with a footprint (`-Z aliasing-footprints`;
+//! `FpContext` and the `Action::Fp*` actions): its proof checks the body against the footprint for
+//! every caller, and its stub replays the footprint at the call, behind a gate check that only the
+//! ungated mode (`-Z aliasing-footprints-ungated`) passes, where the stub soundness proof covers
+//! the call.
 //!
 //! Not modelled yet: `UnsafeCell` in unsized types, and the tags of pointers that memory
 //! intrinsics copy.

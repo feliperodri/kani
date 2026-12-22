@@ -491,13 +491,36 @@ pub fn modifies(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// The accesses a function makes through its pointer arguments, in order, for the aliasing
-/// checks (`-Z aliasing-checks -Z aliasing-footprints`): `rd(src)` and `wr(src)` through an
-/// argument or a pointer field of one, over its whole pointee, elements `src[lo..hi]` of it, or
-/// bytes `src.bytes[lo..hi]`, and `if cond { .. } else { .. }`.
+/// checks (`-Z aliasing-checks -Z aliasing-footprints`, with `-Z function-contracts` and
+/// `-Z stubbing`). The items, separated by commas:
+/// - `rd(src)` and `wr(src)`, a read or a write through the source `src` of its whole pointee,
+///   of elements `src[lo..hi]` of it, or of bytes `src.bytes[lo..hi]`. A source is an argument,
+///   a pointer field of one (`arg.field`, `arg.inner.field`), or a static (`static PATH`),
+///   accessed through its allocation's root;
+/// - `if cond { items } else { items }`, where the `else` part, or an `else if`, is optional;
+/// - `frees(b)`, the deallocation of the pointee of the `Box` argument `b`;
+/// - `returns(kept)` and `returns(ret.path = kept)`, a pointer that the function returns: the
+///   result's only pointer, or the one at a path of fields, tuple indices and enum variants
+///   (`ret.0`, `ret.Some.0`, `ret.f.Enum::Variant.0`);
+/// - `stores((*arg).field = kept)`, a pointer that the function stores at a place, which must be
+///   a `modifies` target.
+///
+/// A kept pointer is `keep_mut(src)` or `keep_shr(src)`, a new mutable or shared borrow from a
+/// source, with an optional `as Perm` for its permission inside its pointee and
+/// `where src[lo..hi] as Perm` for other bytes of its source (`Perm` is `Reserved`,
+/// `ReservedIM`, `Active`, `Frozen` or `Disabled`); `same(src)`, the source's own pointer; or,
+/// in `returns`, `same(ret.path)`, the pointer that another `returns` item keeps. A footprint has
+/// at most 8 `returns` and `stores` items. Conditions, ranges and stored places are evaluated
+/// once, when the function starts.
 ///
 /// A [`proof_for_contract`][macro@proof_for_contract] harness checks the body against the
 /// footprint for every borrow state of the caller; [`stub_verified`][macro@stub_verified]
-/// replays the footprint's accesses against the caller's state.
+/// replays the footprint's accesses against the caller's state. A harness that relies on such a
+/// stub is reported as GATED, a failed verification. The ungated mode
+/// (`-Z aliasing-footprints-ungated`) can report it as verified where the footprint's items are
+/// `rd`, `wr` and `if` through arguments and their fields; static sources, `frees`, `returns` and
+/// `stores` keep the stub GATED there too, and so do a function that may call itself and one
+/// that runs a loop with a contract.
 #[proc_macro_attribute]
 pub fn footprint(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::footprint(attr, item)
