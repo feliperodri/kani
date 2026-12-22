@@ -22,6 +22,9 @@ CI = 'kani-compiler/src/codegen_cprover_gotoc/compiler_interface.rs'
 AL = 'library/kani_core/src/aliasing.rs'
 CV = 'kani-compiler/src/kani_middle/transform/check_values.rs'
 CE = 'kani-compiler/src/kani_middle/clause_exits.rs'
+MO = 'kani-compiler/src/kani_middle/transform/mod.rs'
+AS = 'kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs'
+CC = 'kani-driver/src/call_cbmc.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
         'library/kani_core/verus', 'library/kani_macros/src']
@@ -688,8 +691,27 @@ MUTANTS = [
     ('a direct-tag enum with a gap in its discriminants counts as exact', CA,
      '''                && values.len() as u128 == span + 1''', ''),
     ('an enum whose tag is no scalar of its layout counts as exact', CA,
-     '''            let Some((bits, range)) = tag else { return false };''',
-     '''            let Some((bits, range)) = tag else { return true };'''),
+     '''        _ => None,
+    };
+    let at_zero''',
+     '''        _ => Some(tag),
+    };
+    let at_zero'''),
+    ('a tag that is not at offset 0 counts as the one the predicate checks', CA,
+     '''        Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => {''',
+     '''        Some(Scalar::Initialized { value, valid_range }) if first == Some(tag) => {'''),
+    ('a first scalar that is not the tag counts as the tag', CA,
+     '''        Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => {''',
+     '''        Some(Scalar::Initialized { value, valid_range }) if at_zero => {'''),
+    ('a discriminant outside the tag\'s valid range counts as checked', CA,
+     '''                && values.iter().all(|value| value.wrapping_sub(range.start) & mask <= span)
+''', ''),
+    ('niche values and the untagged variant\'s range that do not fill the scalar\'s range count as exact', CA,
+     '''                && fills
+''', ''),
+    ('niche values that overlap the untagged variant\'s range count as filling it', CA,
+     '''                && (p_hi < n_lo || n_hi < p_lo)
+''', ''),
     ('a slice reference counts as exact without its length check', CA,
      '''            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))''',
      '''            || matches!(pointee.kind(), K::Slice(_) | K::Str)'''),
@@ -783,9 +805,9 @@ MUTANTS = [
                     }'''),
     ('a niche enum whose layout is no single scalar counts as exact', CA,
      '''            matches!(shape.value_repr, ValueRepr::Scalar(_))
-                && !niche.contains(&untagged)''',
+                && fills''',
      '''            true
-                && !niche.contains(&untagged)'''),
+                && fills'''),
     ('a directly tagged enum with a field that is not exact counts as exact', CA,
      '''                && def.variants().iter().all(|variant| variant.fields.iter().all(field_exact))''',
      ''''''),
@@ -814,9 +836,49 @@ MUTANTS = [
      '''            if !unsafe { super::mem::is_allocated(ptr as *const (), core::mem::size_of::<T>()) } {
                 return;
             }'''),
-    ('loop contracts pass under should_panic', CA,
-     '''            self.pass.footprints_should_panic && loop_contract_present(self.tcx, body);''',
-     '''            false && loop_contract_present(self.tcx, body);'''),
+    ('loop contracts pass where a panic ends an execution without a failure', CA,
+     '''            self.pass.panic_not_failure.filter(|_| loop_contract_present(self.tcx, body));''',
+     '''            self.pass.panic_not_failure.filter(|_| false);'''),
+    ('only the first harness of a unit is read for should_panic', CA,
+     '''        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))''',
+     '''        .take(1)
+        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))'''),
+    ('a harness that expects a panic is no way a panic ends an execution', CA,
+     '''        Some(PanicNotFailure::ShouldPanic)
+    } else if checks_contract_permitting_panics(tcx, queries, harness) {''',
+     '''        None
+    } else if checks_contract_permitting_panics(tcx, queries, harness) {'''),
+    ('a contract check that permits panics is no way a panic ends an execution', CA,
+     '''    } else if checks_contract_permitting_panics(tcx, queries, harness) {''',
+     '''    } else if false {'''),
+    ('--prove-safety-only is no way a panic ends an execution', CA,
+     '''        .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly))''',
+     '''        .or(None)'''),
+    ('a footprint stub passes its gate where a panic ends an execution without a failure', CA,
+     '''                if !self.pass.footprints_ungated || self.pass.panic_not_failure.is_some() {''',
+     '''                if !self.pass.footprints_ungated {'''),
+    ('the ungated gate ignores the ways a panic ends an execution', CA,
+     '''                            && self.pass.panic_not_failure.is_none()
+''', ''),
+    ('the panic shortcut ignores the ways a panic ends an execution', CA,
+     '''        && panic_not_failure.is_none()
+        && unit.stubs.is_empty()''',
+     '''        && unit.stubs.is_empty()'''),
+    ('the panic shortcut reads no way a panic ends an execution', MO,
+     '''                    unit,
+                    panic_not_failure,
+                ),''',
+     '''                    unit,
+                    None,
+                ),'''),
+    ('a fourth way: codegen also assumes panics under another flag', AS,
+     '''        if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {''',
+     '''        if property_class == PropertyClass::Panic
+            && (self.queries.args().prove_safety_only || self.queries.args().no_assert_contracts)
+        {'''),
+    ('a fourth way: the driver counts any failure as the expected panic', CC,
+     '''    let status = if should_panic {''',
+     '''    let status = if should_panic || false {'''),
     # Mutants that weaken the input, range, escape and clause checks in ways the earlier mutants miss.
     ('the input check runs only for pointers into the tracked object', FP,
      '''        fn watched_fp_arg_valid<T>(ptr: *const T) {

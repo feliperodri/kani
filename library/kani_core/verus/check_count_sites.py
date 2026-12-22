@@ -184,10 +184,16 @@ import hashlib
 
 # The digests (sha256 of `code`) of the functions whose whole text a rule pins (rules 17 to 19).
 DIGESTS = {
+    # The places where a panic ends an execution without a failure (rule 23): Kani's codegen of a
+    # panic (`--prove-safety-only`, the permitted panics of a contract check) and the driver's
+    # verdict of a harness that expects a panic.
+    'codegen_assert_assume': '62796876433be84504d04621c0b39ed53b381551cdadcc39f5fed52042afd6d4',
+    'panic_permitted_flag': 'f5ba72ce4d6b9c2f57543128d0eed65e8239371637fb6c888f4cfae4b47f649a',
+    'verification_outcome_from_properties': '34464e0a7f6d1ef756cebf5bfd7340ac0a581ab335d7faf83d1edc32d9555923',
     'valid_value_body': '3fbc7c6cf2add3ec8e490a1f8a09364392fb5f3425fd367090937916be0e75b8',
     'build_limits': 'd5698a0376f9d3022d0b81d16343731b849701a835e1af5bb5363c32abb9d170',
     'validity_exact': 'a02924ee74054291ea3c84b9b4fd4b796d9c6d391025f755853dbda64465469d',
-    'enum_validity_exact': '5bdc48041a142ce602f383813895c20ce063197d70d052854b4299edc4820a1b',
+    'enum_validity_exact': 'b39f992c74e1a9a5beb58516d56b7a10125b2db21fc66980cbf39fa0366bf276',
     'ty_validity_per_offset': 'f3d12c8a2174b49a35ffe95cb7ecefa3de04ea981ee7ff7a63bf82717f892647',
     'try_from_ty': 'c9418587cfebd412c94456508d9c09b829f471360746fcf1ae58c992135c9281',
     'niche_payload_is_single_range': '1760ca17dd7b5e28b555d349321d32679a5d336d820b753cf9b604f75ec7207f',
@@ -196,6 +202,16 @@ DIGESTS = {
     'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
 }
 
+
+# The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
+# rules that read it: the panic shortcut, the loop-contract rule and the footprint gate.
+R_PANIC_NOT_FAILURE = '{ if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) { return None; } unit.harnesses .iter() .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness)) .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly)) }'
+R_HARNESS_PANIC_NOT_FAILURE = '{ if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) { None } else if !harness .def .tool_attrs(&["kanitool".to_string(), "should_panic".to_string()]) .is_empty() { Some(PanicNotFailure::ShouldPanic) } else if checks_contract_permitting_panics(tcx, queries, harness) { Some(PanicNotFailure::PermittedPanic) } else { None } }'
+R_LOOP_CONTRACT_MESSAGE = '{ match self { PanicNotFailure::ShouldPanic => MSG_LOOP_CONTRACT_SHOULD_PANIC, PanicNotFailure::PermittedPanic => MSG_LOOP_CONTRACT_PERMITTED_PANIC, PanicNotFailure::SafetyOnly => MSG_LOOP_CONTRACT_SAFETY_ONLY, } }'
+R_PANIC_SHORTCUT = '{ queries.args().ub_check.contains(&ExtraChecks::Aliasing) && panic_not_failure.is_none() && unit.stubs.is_empty() && unit.harnesses.iter().all(|harness| { harness .def .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()]) .is_empty() }) }'
+
+# Where the predicate checks an enum's tag (rule 22): the layout's first scalar, at offset 0.
+R_TAG_RANGE = '{ let first = match &shape.value_repr { ValueRepr::Scalar(first) | ValueRepr::ScalarPair { a: first, .. } => Some(first), _ => None, }; let at_zero = matches!(&shape.fields, FieldsShape::Arbitrary { offsets } if offsets.get(tag_field).is_some_and(|offset| offset.bytes() == 0)); match first { Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => { let bits = value.size(&MachineInfo::target()).bits() as u64; (bits != 0 && bits <= 128).then_some((bits, *valid_range)) } _ => None, } }'
 
 # The exact set (rule 22), arm by arm: the code of `validity_exact` and `enum_validity_exact` before
 # their `match`, and each arm of it, in order. Each arm says which types of its kind the valid-value
@@ -245,22 +261,9 @@ EVE_ARMS = [
      'def.variants().iter_enumerated().all(|(variant_index, variant)| { variant_index.as_usize() != '
      'index.to_index() || variant.fields.iter().all(field_exact) }) }'),
     ('niche-encoded enums',
-     'VariantsShape::Multiple { tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, .. '
-     '}, .. } => { let untagged = untagged_variant.to_index(); let niche = '
-     'niche_variants.start().to_index()..=niche_variants.end().to_index(); '
-     'matches!(shape.value_repr, ValueRepr::Scalar(_)) && !niche.contains(&untagged) && '
-     'def.variants().iter_enumerated().all(|(variant_index, variant)| { if variant_index.as_usize() == '
-     'untagged { variant.fields.iter().all(field_exact) } else { variant.fields.is_empty() } }) }'),
+     'VariantsShape::Multiple { tag, tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, niche_start }, tag_field, .. } => { let untagged = untagged_variant.to_index(); let niche = niche_variants.start().to_index()..=niche_variants.end().to_index(); let Some((bits, range)) = tag_range(&shape, tag, *tag_field) else { return false }; let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }; let payload = def.variants().iter_enumerated().find_map(|(variant_index, variant)| { (variant_index.as_usize() == untagged).then_some(variant) }); let payload_range = payload.and_then(|variant| { let sized: Vec<_> = variant .fields .iter() .filter_map(|field| { let field_ty = rustc_internal::stable( tcx.normalize_erasing_regions(typing_env, field.ty(tcx, args)), ); field_ty.layout().ok().map(|layout| layout.shape()) }) .filter(|shape| shape.size.bytes() != 0) .collect(); match sized.as_slice() { [field] => match field.value_repr { ValueRepr::Scalar(Scalar::Initialized { valid_range, .. }) => { Some(valid_range) } _ => None, }, _ => None, } }); let Some(payload_range) = payload_range else { return false }; let count = (*niche.end() as u128).wrapping_sub(*niche.start() as u128) + 1; let offset = |value: u128| value.wrapping_sub(range.start) & mask; let span = offset(range.end); let (p_lo, p_hi) = (offset(payload_range.start), offset(payload_range.end)); let (n_lo, n_hi) = (offset(*niche_start), offset(niche_start.wrapping_add(count - 1))); let fills = p_lo <= p_hi && n_lo <= n_hi && p_hi <= span && n_hi <= span && (p_hi < n_lo || n_hi < p_lo) && (p_hi - p_lo + 1).checked_add(n_hi - n_lo + 1) == span.checked_add(1) && n_hi - n_lo + 1 == count; matches!(shape.value_repr, ValueRepr::Scalar(_)) && fills && !niche.contains(&untagged) && def.variants().iter_enumerated().all(|(variant_index, variant)| { if variant_index.as_usize() == untagged { variant.fields.iter().all(field_exact) } else { variant.fields.is_empty() } }) }'),
     ('directly tagged enums',
-     'VariantsShape::Multiple { tag_encoding: TagEncoding::Direct, .. } => { let tag = match '
-     'shape.value_repr { ValueRepr::Scalar(Scalar::Initialized { value, valid_range }) | '
-     'ValueRepr::ScalarPair { a: Scalar::Initialized { value, valid_range }, .. } => { '
-     'Some((value.size(&MachineInfo::target()).bits(), valid_range)) } _ => None, }; let Some((bits, '
-     'range)) = tag else { return false }; if bits == 0 || bits > 128 { return false; } let mask = if '
-     'bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }; let values: HashSet<u128> = '
-     'def.discriminants(tcx).map(|(_, discr)| discr.val & mask).collect(); let span = '
-     'range.end.wrapping_sub(range.start) & mask; span < u128::MAX && values.len() as u128 == span + 1 '
-     '&& def.variants().iter().all(|variant| variant.fields.iter().all(field_exact)) }'),
+     'VariantsShape::Multiple { tag, tag_encoding: TagEncoding::Direct, tag_field, .. } => { let Some((bits, range)) = tag_range(&shape, tag, *tag_field) else { return false }; let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }; let values: HashSet<u128> = def.discriminants(tcx).map(|(_, discr)| discr.val & mask).collect(); let span = range.end.wrapping_sub(range.start) & mask; span < u128::MAX && values.iter().all(|value| value.wrapping_sub(range.start) & mask <= span) && values.len() as u128 == span + 1 && def.variants().iter().all(|variant| variant.fields.iter().all(field_exact)) }'),
 ]
 
 
@@ -863,7 +866,7 @@ def main(root):
             'wfp!().a_unknown = true; } }'):
         errors.append('aliasing_footprint.rs: an input that holds no value of its type, or that the '
                       'call cannot read, does not make the placement unknown')
-    if '&& !self.pass.footprints_should_panic && !self.pass.value_checks.uninit && phase == 5' not in ca:
+    if '&& self.pass.panic_not_failure.is_none() && !self.pass.value_checks.uninit && phase == 5' not in ca:
         errors.append('check_aliasing.rs: a stub passes its gate with initialization checks')
 
     # 17. Loop contracts whose clauses have an effect, and loop contracts under should_panic.
@@ -872,13 +875,13 @@ def main(root):
             'Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' not in ca:
         errors.append('check_aliasing.rs: a function with a loop whose contract has an effect does '
                       'not fail closed at its entry')
-    if 'let loop_should_panic = self.pass.footprints_should_panic && ' \
-            'loop_contract_present(self.tcx, body);' not in ca or \
-            'if loop_should_panic { let msg = MSG_LOOP_CONTRACT_SHOULD_PANIC.to_string(); ' \
+    if 'let loop_panic_cut = self.pass.panic_not_failure.filter(|_| ' \
+            'loop_contract_present(self.tcx, body));' not in ca or \
+            'if let Some(reason) = loop_panic_cut { let msg = reason.loop_contract_message().to_string(); ' \
             'self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' \
             not in ca:
         errors.append('check_aliasing.rs: a function with a loop contract does not fail closed at its '
-                      'entry in a unit with a harness that expects a panic')
+                      'entry in a unit where a panic may end an execution without a failure')
     lcp = one(ca_fns, 'loop_contract_present', errors, 'check_aliasing.rs')
     if lcp is not None and lcp != (
             '{ use crate::kani_middle::clause_exits::{CLAUSE_KINDS, START}; '
@@ -1034,6 +1037,10 @@ def main(root):
         errors.append('aliasing_footprint.rs: a proof whose function returns no value of its type does '
                       'not fail')
 
+    tr = one(ca_fns, 'tag_range', errors, 'check_aliasing.rs')
+    if tr is not None and tr != R_TAG_RANGE:
+        errors.append('check_aliasing.rs: tag_range takes a tag that the valid-value predicate does not check, or '
+                      'assumes where the tag is')
     # 22. The exact set, arm by arm (`VE_ARMS`, `EVE_ARMS`): the types whose values the checks rely on
     # the valid-value predicate for. A changed arm widens or narrows the set, and is reviewed against
     # the predicate (rule 19 pins it) before its text here changes.
@@ -1055,12 +1062,53 @@ def main(root):
             if rest != '} }':
                 errors.append(f'check_aliasing.rs: {name} has an arm past the reviewed ones')
 
+    # 23. The ways in which a panic ends an execution without a failure: one list
+    # (`panic_not_failure`), computed once per unit, which every rule that relies on panics being
+    # failures reads (the panic shortcut, the loop-contract rule, the footprint gate), and the places
+    # that make a panic no failure, by digest, so that a new way fails here until the list is
+    # reviewed against it.
+    for name, text in (('panic_not_failure', R_PANIC_NOT_FAILURE),
+                       ('harness_panic_not_failure', R_HARNESS_PANIC_NOT_FAILURE),
+                       ('loop_contract_message', R_LOOP_CONTRACT_MESSAGE),
+                       ('panic_shortcut_enabled', R_PANIC_SHORTCUT)):
+        got = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if got is not None and got != text:
+            errors.append(f'check_aliasing.rs: {name} misses a way in which a panic ends an execution '
+                          'without a failure, or a rule that must read them')
+    cac = code(ca)
+    for needle, count in (('prove_safety_only', 1), ('"should_panic"', 1),
+                          ('checks_contract_permitting_panics(', 2), ('panic_not_failure(', 3),
+                          ('pub panic_not_failure: Option<PanicNotFailure>,', 1),
+                          ('if !self.pass.footprints_ungated || self.pass.panic_not_failure.is_some() {', 1)):
+        if cac.count(needle) != count:
+            errors.append(f'check_aliasing.rs: `{needle}` is read {cac.count(needle)} times, not {count}: '
+                          'a way in which a panic ends an execution without a failure is read outside '
+                          'panic_not_failure, or a rule does not read it')
+    mo = code(read('kani-compiler/src/kani_middle/transform/mod.rs'))
+    for needle in ('let panic_not_failure = check_aliasing::panic_not_failure(tcx, queries, unit);',
+                   'skip_panic_only: check_aliasing::panic_shortcut_enabled( queries, unit, '
+                   'panic_not_failure, ),'):
+        if mo.count(needle) != 1:
+            errors.append('mod.rs: the panic shortcut and the aliasing pass do not read the one '
+                          'panic_not_failure of the unit')
+    for path, names in (('kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs',
+                         ('codegen_assert_assume', 'panic_permitted_flag')),
+                        ('kani-driver/src/call_cbmc.rs', ('verification_outcome_from_properties',))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs): check '
+                              'panic_not_failure against the ways it makes a panic no failure')
+
     for e in errors:
         print(e)
     if not errors:
         print('the placement, extent, gate, separate-case, store, walk, clause, harness-start, '
               'loop-head, initial-data, record, havoc, input, loop-clause, range, value, argument, '
-              'result and exact-set sites hold')
+              'result, exact-set and panic sites hold')
     return 1 if errors else 0
 
 
