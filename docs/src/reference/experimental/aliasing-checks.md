@@ -165,9 +165,12 @@ The program never evaluates a loop contract's clauses. So a function with a loop
 has a clause that may write memory, assume, allocate, or call a function outside Rust or without a
 body (the invariant, or the code of a `loop_modifies`, `loop_decreases`, `on_entry` or `prev`
 clause) fails as unsupported where it starts, whether or not the loop runs. So does every function
-with a loop contract that Kani compiles together with a harness that expects a panic
-(`kani::should_panic`), where a clause's panic would count as the expected one: Kani compiles the
-harnesses with the same stubs and contracts together.
+with a loop contract where a panic ends an execution without a failure, so that a clause's panic
+would cut the executions that reach the loop: in a harness that expects a panic
+(`kani::should_panic`), where the panic would count as the expected one; in the check of a contract
+that permits a panic (`panics_if`, `panics_only_if`); and with `--prove-safety-only`, which turns a
+panic into an assumption. Kani compiles the harnesses that expect or permit a panic apart from the
+others, so the rule does not reach a harness that does neither.
 
 **Function contracts.** A `proof_for_contract` harness is checked like any harness, and its
 `requires` and `ensures` clauses run as specifications. A call that a contract replaces
@@ -277,7 +280,8 @@ message that names the reason:
   voids it for pointers that share an allocation. The run must keep every check: an option that
   turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an unstable
   feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in
-  the harness keep it GATED.
+  the harness keep it GATED. So does a harness that expects a panic or checks a contract that
+  permits one, where a panic in a stub's clauses would stand for one of the program's.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field, and
   a type that can hide one, such as a union, keeps the gate closed. The pointers into the tracked
   allocation have tags that the checks know, are aligned for their pointees, and are placed as the
@@ -397,8 +401,8 @@ The checks give up (the inconclusive failure above) on:
   function under `proof_for_contract`), also inside contract clauses, unless the function has a
   footprint contract;
 - a loop with a contract whose iteration does not keep the state the loop head assumes, a function
-  whose loop contract's clauses may have effects, and a function with a loop contract compiled
-  with a harness that expects a panic (see [Contracts](#contracts));
+  whose loop contract's clauses may have effects, and a function with a loop contract where a panic
+  ends an execution without a failure (see [Contracts](#contracts));
 - a harness that the running harness calls as a function: the checks' state is set up once per
   execution, where the harness starts.
 
