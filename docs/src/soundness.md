@@ -42,7 +42,17 @@ These checks are on by default but can be individually disabled with `--no-XXX-c
   through pointers created from integers. Programs that only Stacked Borrows
   rejects pass. Like `-Z uninit-checks`, this tracks one byte chosen
   nondeterministically per harness. Where the checks cannot decide an access,
-  they report an inconclusive failure ("cannot check"), never a success. See
+  they report an inconclusive failure ("cannot check"), never a success. A call
+  that a function contract replaces is checked only with a footprint contract
+  (`-Z aliasing-footprints`), and a harness that relies on footprint stubs is
+  reported as GATED, a failed verification, unless the opt-in
+  `-Z aliasing-footprints-ungated` lets it verify where the proof of footprint
+  stubs covers the call. That mode rests on two premises that Kani does not
+  check: in the default mode, that the references and `Box`es in the values
+  that the stubs' gate checks are aligned and point to memory they may access;
+  and that Kani's valid-value predicate describes exactly the values of the
+  types that the gate checks with it (a list pinned by tests, not proved; a
+  harness that involves another type stays GATED). See
   [Aliasing Checks](./reference/experimental/aliasing-checks.md). This is an
   unstable feature that may change.
 

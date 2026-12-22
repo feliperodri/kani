@@ -3,7 +3,9 @@
 `-Z aliasing-checks` checks memory accesses against Rust's aliasing rules as
 [Tree Borrows](https://research.ralfj.de/papers/2025-pldi-tree-borrows.pdf) defines them, the
 aliasing model that Miri implements (`-Zmiri-tree-borrows`). A harness that verifies with the
-checks has no execution that breaks these rules. Where the checks cannot follow a pointer, they
+checks has no execution that breaks these rules (in the opt-in ungated mode of footprint
+contracts, under two premises that Kani does not check: see
+[Footprint contracts](#footprint-contracts)). Where the checks cannot follow a pointer, they
 report a failure, never a success.
 
 ```rust
@@ -22,7 +24,9 @@ Failed Checks: Undefined Behavior: memory accessed through a reference or pointe
 ```
 
 The checks can be combined with `-Z uninit-checks` and `-Z valid-value-checks`, and they work with
-loop contracts and function contracts (see [Limitations](#limitations)).
+loop contracts and function contracts (see [Contracts](#contracts)). A call that a function
+contract replaces can be checked only if the function also has a footprint contract, which lists
+its accesses through its pointer arguments (see [Footprint contracts](#footprint-contracts)).
 
 ## The model
 
@@ -48,7 +52,11 @@ tag after a foreign read) or *Disabled*. The rules, for each byte:
    for `Box`es. While a tag is protected, at the bytes it covers or was accessed through, a
    foreign write is undefined behavior, and so are a foreign read once it is Active and a write
    through it once it is conflicted. When the function returns, the end of each protector is an
-   access through the protected tag (a write if it is Active, a read otherwise).
+   access through the protected tag (a write if it is Active, a read otherwise). A call also
+   protects each place that it passes to the callee in place, a `move` argument in memory and the
+   place the result is written to: the place gets a new tag with a strong protector until the
+   call returns, so any other access to it while the call runs is undefined behavior. Calling a
+   `Box<dyn FnOnce()>` passes the closure's environment this way.
 6. Deallocating memory is a write through the deallocating pointer, and deallocating memory that
    a strongly protected argument points to is undefined behavior.
 7. A pointer created from an integer (`ptr::with_exposed_provenance`) may act as any pointer into
@@ -63,12 +71,21 @@ Tags are created where Miri creates them: when a reference is created, at functi
 and for every reference and `Box` in a value that Miri validates under its default retag mode:
 copies with a retag, aggregates, repeats, transmutes, unsizing and subtyping casts, typed swaps,
 the result of `black_box`, and the value a function returns. Only a `Box` with the global
-allocator is retagged; the pointer of any other `Box` is treated like a raw pointer.
+allocator is retagged; the pointer of any other `Box` is treated like a raw pointer. Where Miri
+also retags a call's arguments at the caller's type, because the callee may declare another type
+(a closure called through `FnMut::call_mut`, and every call through a function pointer), the
+caller first retags them at its own type, protected for the call (for a variadic function, only
+its fixed parameters). The result of a call through a function pointer is retagged at the caller's
+type too.
 
 When a pointer is stored in memory, its tag is stored with it, and it is read back when the pointer
 is loaded. Other writes forget the tags of the memory they write, and so do the memory intrinsics,
-which copy bytes without their tags; writes the checks cannot see, by C functions and by a loop
-contract's havoc, forget every stored tag.
+which copy bytes without their tags. Writes that the checks cannot see forget stored tags too: a
+call of a C function forgets every stored tag, and the head of a loop with a contract, where CBMC
+changes what the loop may write, forgets the tags stored in the objects that the loop's writes go
+through, in its `loop_modifies` targets, in the globals that its callees may write and in the
+locals in memory that it changes. Where the checks cannot name those objects (in a harness with
+stubs, for example, or where the loop's calls may allocate), the head forgets every stored tag.
 
 As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harness. The byte is
 chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks
@@ -89,9 +106,10 @@ written.
 ## Results
 
 Each kind of violation has its own message, ending with "(aliasing checks)": an access through an
-invalidated reference or pointer, a write through a pointer with only read permission, a write
-that breaks the protector of a reference argument, deallocating memory that such an argument
-points to, and an access through a pointer created from an integer that no exposed pointer allows.
+invalidated reference or pointer, a write through a pointer with only read permission, an access
+that breaks the protector of a reference argument of a running function or of a place passed to
+it in place, deallocating memory that such an argument points to, and an access through a pointer
+created from an integer that no exposed pointer allows.
 
 When the checks cannot decide an access, they fail with a message that starts with "Kani's
 aliasing checks" and says what they could not follow, most often:
@@ -103,6 +121,219 @@ Failed Checks: Kani's aliasing checks do not know which reference this pointer w
 This result is inconclusive, not a proof of undefined behavior. It is reported as a failure, and
 the execution stops there, so a successful verification never depends on an access the checks
 skipped.
+
+## Contracts
+
+**Loop contracts.** A loop with a contract is checked for every iteration, not only up to an
+unwinding bound. At the loop's head, the borrow state may be any state that the iterations can
+reach: every tag keeps its ancestors and its protector, and its permission may only have moved
+forward (along Reserved, Active, Frozen and Disabled). What the loop does narrows this: the borrows
+that every access of the loop goes through keep their permission, which lets a loop write through
+a reborrow of `&mut x` and the code after the loop use `x`. Where each iteration ends, the checks
+check that the iteration kept the state that the head assumed, and fail as unsupported if it did
+not. Without footprint contracts, the tags of the references that earlier iterations created are
+not kept: using one is inconclusive, never unchecked. The invariant is a specification, which the
+program does not run: reading through a reference in it does not change the borrow state.
+
+The program never evaluates a loop contract's clauses. So a function with a loop whose contract
+has a clause that may write memory, assume, allocate, or call a function outside Rust or without a
+body (the invariant, or the code of a `loop_modifies`, `loop_decreases`, `on_entry` or `prev`
+clause) fails as unsupported where it starts, whether or not the loop runs. So does every function
+with a loop contract that Kani compiles together with a harness that expects a panic
+(`kani::should_panic`), where a clause's panic would count as the expected one: Kani compiles the
+harnesses with the same stubs and contracts together.
+
+**Function contracts.** A `proof_for_contract` harness is checked like any harness, and its
+`requires` and `ensures` clauses run as specifications. A call that a contract replaces
+(`stub_verified`, and the inner calls of a recursive function under `proof_for_contract`) fails as
+unsupported, also inside a contract clause, unless the function has a footprint contract: a
+function contract describes the values that a function reads and writes, not its Tree Borrows
+events.
+
+## Footprint contracts
+
+A footprint contract (`-Z aliasing-footprints`, with `-Z function-contracts` and `-Z stubbing`)
+lists the accesses that a function makes through its pointer arguments, in order, so that a call
+that the function's contract replaces can be checked:
+
+```rust
+#[kani::footprint(wr(r), rd(p))]
+#[kani::modifies(r)]
+unsafe fn write_then_read(r: &mut u8, p: *const u8) -> u8 {
+    *r = 1;
+    unsafe { *p }
+}
+```
+
+The items are:
+- `rd(src)` and `wr(src)`, a read or a write through a source: an argument, a pointer field of one
+  (`arg.field`), or a static (`static PATH`, accessed through its allocation's root). The access
+  covers the whole pointee, elements `src[lo..hi]` of it, or bytes `src.bytes[lo..hi]`;
+- `if cond { .. } else { .. }`. Conditions and ranges are evaluated once, when the function
+  starts;
+- `frees(b)`, the deallocation of the pointee of the `Box` argument `b`, whose allocator must be
+  the global one;
+- `returns(..)` and `stores((*arg).field = ..)`, a pointer that the function returns or stores at
+  a `modifies` target: a new mutable or shared borrow from a source (`keep_mut(src)`,
+  `keep_shr(src)`, with `as Perm` for its permission), the source's own pointer (`same(src)`), or
+  the pointer of another `returns` item (`same(ret.path)`). A stub cannot create references, so a
+  kept result is a raw pointer.
+
+**The proof.** A `proof_for_contract` harness checks the body against the footprint for every
+borrow state of the caller at once. At the call, the borrow state becomes that of any caller that
+the footprint's accesses allow. The body then runs with every check, and where it returns, every
+reference that existed at the call must have at least the permissions that the footprint's
+accesses leave it, and every kept pointer the tag that its item declares. The proof fails if no
+execution of its harness runs this check. With `#[kani::pointer_harness(N)]`, Kani generates the
+proof's pointer arguments: each raw pointer and reference argument is either the harness's own or
+any place in a window of `N` bytes, at the start or at the end of one buffer with arbitrary
+contents, so that the proof covers every relative placement of those arguments within `N` bytes.
+
+**The stub.** `stub_verified` replaces the body by a replay of the footprint's accesses against
+the caller's borrow state, between the function's own entry retags and protector ends, and gives
+the kept pointers their tags. So the caller's undefined behavior at the call, or later through its
+arguments or the kept pointers, is reported. Each range of the footprint must lie inside the
+allocation that its source points into, as the function's own access must. A call where the
+footprint writes memory that two unprotected pointer arguments reach fails as unsupported, unless
+a generated pointer harness whose window covers the call proves the footprint. A harness in which
+an execution reaches a stub's call and none returns from it fails: the checks after the call would
+hold vacuously.
+
+**GATED.** By default, each stub adds a check of its own class that fails, since footprint stubs
+are not proved sound for every footprint. A harness whose only failed checks are these is reported
+as GATED, which is still a failed verification:
+
+```
+** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
+```
+
+So by default a harness that relies on a footprint stub never verifies: it is GATED, or it fails
+with the undefined behavior that the stub's replay finds.
+
+**The ungated mode.** With `-Z aliasing-footprints-ungated` as well, the gate's check passes where
+the Verus proof of footprint stubs covers the call, so that a harness that relies on footprint
+stubs can be VERIFIED. Pass the option to Kani: a crate that the compiler built in this mode
+through its own arguments (from `RUSTFLAGS`, for example) is rejected. With `write_then_read`
+above, this proof and its caller both verify in the ungated mode, and without it the caller is
+GATED:
+
+```rust
+#[kani::proof_for_contract(write_then_read)]
+#[kani::pointer_harness(2)]
+fn check_write_then_read() {
+    let mut a: u8 = kani::any();
+    let b: u8 = kani::any();
+    unsafe { write_then_read(&mut a, &b) };
+}
+
+#[kani::proof]
+#[kani::stub_verified(write_then_read)]
+fn caller() {
+    let mut x = 0u8;
+    let y = 7u8;
+    let _ = unsafe { write_then_read(&mut x, &y) };
+}
+```
+
+The gate passes only where all of these hold, and otherwise the harness stays GATED, with a
+message that names the reason:
+- **The footprint** has only reads and writes through arguments and their fields, with
+  conditions. A static source, a `frees` item, any keep, a function that may call itself, and a
+  function that runs a loop with a contract, or calls one that does, keep the gate closed.
+- **The proofs:** every proof that the harness relies on verified in the same run (Kani runs them
+  first), and none is a `should_panic` harness. For the instantiation that each stub replaces, one
+  of them is a generated pointer harness that returned from a call with each pointer argument
+  alone at the start of an allocation that ends where its pointee or the footprint's last range in
+  it ends, and every execution of it with the harness's own pointers had them so. Where the call's
+  pointers share an allocation, they must fit in the window of a generated proof that returned at
+  every placement of its pointers in the window. A memory predicate of the proof that asks about
+  memory outside an allocation voids the proof, and one that asks about memory past the window
+  voids it for pointers that share an allocation. The run must keep every check: an option that
+  turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an unstable
+  feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in
+  the harness keep it GATED.
+- **Placement:** the check counts every pointer that the call's arguments carry, in any field, and
+  a type that can hide one, such as a union, keeps the gate closed. The pointers into the tracked
+  allocation have tags that the checks know, are aligned for their pointees, and are placed as the
+  proof covered them: one pointer in each allocation, or, in at most one allocation, raw pointers
+  that fit in the generated harness's window. Every range of the footprint there goes through one
+  of them.
+- **What the body can observe:** no pointer into an allocation that exists at the call was stored
+  in memory since the harness started, where the body could load it, and no pointer of the call
+  points into a global (a static, a thread-local, a constant or a literal), which the body could
+  name. Stores of integers of a pointer's size or more, read-modify-writes of atomics, copies of a
+  global's initial data that holds a pointer, stores of values that hold a union or whose pointers
+  the checks cannot list, and the `modifies` targets that earlier stubs havoc, once they can hold a
+  pointer, count as stores.
+- **Values:** the stub's inputs (the pointees of its references and `Box`es, of its raw pointers
+  outside the window, and of the pointers stored in them), the elements that its ranges reach and
+  its arguments passed by value hold values of their types, and its slice references' lengths fit
+  in `isize::MAX` bytes. The proof checks the function's results the same way. The stub's value
+  havocs must produce every value that the run's checks tell apart: Kani's own `kani::Arbitrary`
+  of scalars, arrays, tuples, `Option` and `Result` for a result, and a type whose every byte
+  pattern is a value for a `modifies` target, and for a result too with `-Z valid-value-checks`.
+  With `-Z uninit-checks`, no stub passes.
+- **What the proof's theorem covers:** no pointer created from an integer, no exposure into the
+  tracked allocation before the first stub, no head of a loop with a contract before the call, no
+  call inside the proof of another footprint, no harness that expects a panic compiled with the
+  harness, and contract clauses without effects (no assumption other than the stub's
+  postcondition, no write outside their own frames, no call through a pointer or of a function
+  outside Rust or without a body, and no loop with a contract). An `extern` static counts as
+  pointing into every allocation.
+
+In the ungated mode, a pointer created from an integer after a stub fails as unsupported. The mode
+also rests on two premises that Kani does not check:
+- In the default mode, the stubs assume that the program's runs have no validity error that the
+  gate cannot see: every reference and `Box` inside the values that the gate checks is aligned and
+  points to memory it may access, which the valid-value predicate does not check. The default
+  checks do not check it either.
+- The gate's check of values covers only the types whose values the valid-value predicate
+  describes exactly: `bool`, `char`, integers, floats, thin pointers, function pointers, `NonZero`,
+  `NonNull`, and arrays, tuples, closures, structs and enums of these whose tags the predicate
+  checks exactly (an enum with a gap between its discriminants, for example, is not one). That
+  list is not proved: scripts that the tests run pin it against Kani's source, case by case. A
+  harness whose stubs involve another type stays GATED.
+
+**Recursion.** Kani detects recursion itself, also through other functions and closures. The
+proof of a recursive function's footprint checks one call of the body, with the footprint's stub
+at the inner calls, so it is reported as GATED in both modes, and so is a harness that relies on
+the function's stub. The proof of a recursive function that keeps or frees pointers fails as
+unsupported, and so does an inner call of another instance of a generic function.
+
+**Loops.** With footprints, a loop with a contract gives each pointer that it carries from one
+iteration to the next any tag that the loop's head allows, instead of the unknown tag. Where the
+loop starts and where each iteration ends, each carried pointer must have a tag the head can
+choose, every borrow above it must allow the accesses that the program may make through it, and
+the relations between the loop's pointers must still hold; otherwise the check fails as
+unsupported. With a `loop_modifies` clause, the head forgets only the tags stored in the clause's
+targets and in the locals in memory that the loop assigns, unless the loop's callees may allocate.
+In the ungated mode, a loop that carries pointers fails as unsupported inside a proof or after a
+stub.
+
+**Predicates for loop invariants.** With footprints and `-Z loop-contracts`, `kani::alias`
+describes the borrow state in a loop invariant: `usable_rd(&r)` and `usable_wr(&r)` (every watched
+borrow that `r` is derived from allows a read, a write), `on_path(&r)` (every watched borrow that
+is not disabled is one that `r` is derived from), `above(&p, &q)` (every watched borrow that `p`
+is derived from is one that `q` is derived from), and `known(&r)` (the checks know which borrow `r`
+comes from), for variables that hold a reference, a `Box` or a raw pointer:
+
+```rust
+#[kani::loop_invariant(i <= n && kani::alias::usable_wr(&r))]
+```
+
+The checks check each predicate that the invariant evaluates as a clause of its own, where the
+loop starts and where each iteration ends, and assume it at the head (`known` excepted). The
+predicates themselves evaluate to true, so an invariant that negates one, or joins one with `||`,
+can fail although it holds. Elsewhere, a predicate fails as unsupported, and a quantifier whose
+predicate reaches one is a compile error.
+
+**What fails as unsupported.** In a proof: calls through function pointers or `dyn`, drops of
+trait objects, exposures, deallocating memory that existed at the call and that no `frees` item
+names, keeping a pointer into memory that the function allocated, and the proof's check at a call
+other than the harness's own call of the function. In a proof or after a stub: accesses through
+pointers created from integers. At a stub: an instantiation of a generic function that no harness
+proves. A proof run without `-Z aliasing-footprints`, and an automatic harness of a function with a
+footprint, fail closed at their start.
 
 ## Limitations
 
@@ -132,8 +363,13 @@ The checks give up (the inconclusive failure above) on:
   `memset`, `memcmp`, `bcmp`, `strlen`) and Rust's allocator, and the SIMD gather, scatter and
   masked load and store intrinsics;
 - calls that a function contract replaces (`stub_verified`, and the inner calls of a recursive
-  function under `proof_for_contract`), outside contract clauses;
-- a loop with a contract whose iteration does not keep the state the loop head assumes.
+  function under `proof_for_contract`), also inside contract clauses, unless the function has a
+  footprint contract;
+- a loop with a contract whose iteration does not keep the state the loop head assumes, a function
+  whose loop contract's clauses may have effects, and a function with a loop contract compiled
+  with a harness that expects a panic (see [Contracts](#contracts));
+- a harness that the running harness calls as a function: the checks' state is set up once per
+  execution, where the harness starts.
 
 Code that can only panic (a standard library function that never returns, other than `exit` and
 `abort`, and the functions it calls if every path through them ends in a panic) runs without the
@@ -148,5 +384,9 @@ remove copies and reborrows that create tags.
 
 The tests in `tests/expected/aliasing` are litmus tests, each also run under Miri with
 `-Zmiri-tree-borrows` and with Stacked Borrows; their names say what Miri reports, except for the
-test that the `README.md` there lists. The monitor that follows the slots is proved against Tree
-Borrows' rules, as transcribed from Miri, with Verus (`library/kani_core/verus`).
+test that the `README.md` there lists. The tests of footprint contracts are in
+`tests/expected/aliasing-contracts`. The monitor that follows the slots is proved against Tree
+Borrows' rules, as transcribed from Miri, with Verus (`library/kani_core/verus`). The same proof
+shows that if a program with a function's body fails the aliasing checks, Kani reports a failure of
+the program with the function's footprint stub, at a call whose placement the footprint's proof
+covered.
