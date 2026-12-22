@@ -367,8 +367,8 @@ pub open spec fn initial_spec(a: AbsState) -> bool {
 // ---------------------------------------------------------------------------------------------
 //
 // The abstraction is about one location and does not contain it. These predicates are what the
-// wrappers in `aliasing.rs` rely on to apply the transitions to that location only (L6 in the
-// campaign's correspondence chain): `monitor_initialize` tracks the byte the harness chose, and
+// wrappers in `aliasing.rs` rely on to apply the transitions to that location only:
+// `monitor_initialize` tracks the byte the harness chose, and
 // `monitor_covers` is range membership of that byte.
 
 /// The `size` bytes at `offset` of object `obj` contain the tracked byte (integer arithmetic:
@@ -1049,7 +1049,7 @@ proof fn lemma_paths_upto(s: MonitorState, cands: u64, k: nat)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Stage 11: accesses through pointers created from integers (Miri `tree_borrows/wildcard.rs`)
+// Accesses through pointers created from integers (Miri `tree_borrows/wildcard.rs`)
 // ---------------------------------------------------------------------------------------------
 
 /// The exposed tags whose own permission allows the access (`strongest_allowed_local_access`):
@@ -2125,7 +2125,7 @@ proof fn lemma_expose(s0: MonitorState, s: MonitorState, tag: u8)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Stage 10: deallocation (Miri `Tree::dealloc`)
+// Deallocation (Miri `Tree::dealloc`)
 // ---------------------------------------------------------------------------------------------
 
 /// A strongly protected tag has an initialized permission (`ProtectedDealloc`; `Cell`s excepted).
@@ -2222,7 +2222,7 @@ proof fn lemma_dealloc(s0: MonitorState, s: MonitorState, tag: u8, code: u8)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Stage 9: the end of a protector (Miri `perform_protector_end_access`)
+// The end of a protector (Miri `perform_protector_end_access`)
 // ---------------------------------------------------------------------------------------------
 
 /// The descendants of `p`, other than `p`.

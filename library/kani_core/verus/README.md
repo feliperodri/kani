@@ -484,7 +484,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3153 verified, 0 errors`, and `3172 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3192 verified, 0 errors`, and `3211 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -500,9 +500,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3153 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3172 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3315
+verus library/kani_core/verus/watched_monitor.rs                                   # 3192 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3211 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3354
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -541,6 +541,74 @@ and whose rest the bodies after it: a failing run of the program with every body
 the harness with every stub that fails as Kani reports it. `theorem_stubs_sound_mcode` (with
 `--cfg watched_annot`) is the same for the mask code Kani runs, with the stub flag set from the
 first stub's start on (`mharness_fails`).
+
+**Allocation extents** (`watched_stub_extent.rs`): the stub runs no body, so whether the
+function's own accesses and pointer offsets stay inside its allocations is decided at the stub.
+It checks that each range of the footprint lies inside its source's allocation (the proof assumes
+it). Where the gate is lifted it also checks that the call's pointers into the tracked allocation are
+aligned for their pointees, that the bytes they and the ranges cover lie inside the allocation,
+and that every range there goes through one of them. With one such pointer, the proof's separate
+call gave each pointer argument an allocation that starts at it and ends where its pointee or its
+last range ends (every execution of the proof with the harness's own pointers is separate and
+tight, and one of them has the caller's values, a hypothesis on the harness); with several, they
+are raw pointers the generated harness makes, and those bytes, widened at both ends to their
+largest alignment, fit in the harness's window, which the harness puts at either end of its
+buffer. `theorem_ex_side`: a run that leaves the caller's
+allocation leaves every allocation that starts no earlier, or every one that ends no later.
+`theorem_ex_tight`: the separate call's allocation is such an allocation on both sides.
+`theorem_ex_own`: so a proof whose executions with the harness's own pointers are all separate and
+tight, one of them with the caller's values, covers the caller.
+`theorem_ex_placements` and `theorem_ex_covered`: with several pointers, the harness has a
+placement of each kind, aligned as the caller's pointers are and holding the footprint's ranges,
+so a run that is undefined behavior at the caller is undefined behavior at one of them.
+`theorem_ex_queries`: a query of Kani's memory predicates gets the caller's answer at those
+placements, or reaches outside the window or the allocation at one of them, which voids the
+proof. The run must not depend on its pointers' addresses beyond their residues modulo their
+alignments. `theorem_ex_partition`: some placement of the generated harness (raw pointers in its
+one buffer, every other pointer alone in an allocation) reproduces which of the call's pointers
+share an allocation, over all allocations, exactly when at most one allocation holds two or more
+of them and those are raw pointers the harness makes.
+
+**What the body can observe** (`watched_stub_closed.rs`): the stub theorem takes the placement of
+the call's pointers into the tracked allocation as the proof covered it; this model, of values
+with provenance and independent of Tree Borrows, proves that the body has no other pointers into
+it. A value carries the provenance of the pointers it was made from; the body's statements are
+computations whose result carries some of their inputs' provenance, casts to integers (none),
+loads and stores through a pointer into the allocation it names, the addresses of globals and new
+allocations; the fragment's exclusions are the statements it does not have. `theorem_closed_list`:
+at every point of a run, a pointer into an allocation that exists at the call derives from an
+argument that points into it, from a pointer into it in memory at the call, or from its name if
+it is a global. `theorem_closed_list_counted`: when no pointer into it was stored in memory since
+the program started (what memory holds of it at the call is the program's initial data, which
+names only globals) and no argument points into it if it is a global, the body's pointers into it
+derive from the call's arguments that point into it, the ones the placement check counts; or it
+is a global that no argument points into, and they derive from its name and the program's initial
+data, as in every run of the proof (for a writable static, because a body whose proof passes reads
+it only through a counted pointer or a `static` footprint item, which stays excluded).
+`theorem_root_access_fails` (`watched_stub_root.rs`, in the stub model): a body that reaches the
+tracked byte through its allocation's root, as a static's name gives it, with an access or a retag
+that reads, before any other pointer with the root tag, fails its proof where the byte is not
+memory the body allocated: the proof's havoc admits a caller state in which `W` holds a protected
+Active node below every argument, so the body's accesses through its arguments pass and the
+access through the root is undefined behavior.
+`theorem_closed_list_live`: the same for what the body's variables and the memory it can reach
+hold, with the premise on memory only outside allocations that nothing at the call names.
+`theorem_stubs_escape` and `theorem_stubs_closed`: in a harness with several calls, Kani computes
+the escape bit with stubs, whose havocs of their `modifies` targets stand for their bodies'
+stores. Kani's rule at stubs: the bytes of the `modifies` targets of every stub whose call may
+hold a pointer into the tracked allocation (a counted pointer of the call points into it, or it is
+a global) count, summed from the harness's start, and once they can hold a pointer the bit stays
+set. With that rule, and a hypothesis on such a body while the count is smaller (of the memory
+that exists at its call, it writes only its `modifies` targets; fewer bytes than a pointer's carry
+no provenance; its result, a typed value havoc in the stub, carries none), a call where the bit is
+clear meets the premises of `theorem_closed_list_live` in the real program, so at every call, not
+only the first, the body's pointers into the allocation derive from the call's counted pointers,
+or from the program's own names and initial data in the global case: the bodies of the calls that
+cannot hold such a pointer store none, and the others leave theirs only in their own allocations,
+which nothing names after them. These are the covered placement's premise at each call of
+`theorem_stubs_sound` (`call_ok_at`), whose prefix holds stubs: the stubs' value havocs can give
+the bodies' values, so some run of that prefix has the real program's values at the call, and the
+link between the two models is the one trusted for a single call.
 
 **The code Kani runs:**
 - `watched_stub_kcode.rs`: the theorem for the `k`-slot code (`theorem_stub_sound_kcode`). Each
@@ -632,8 +700,9 @@ the body's deallocations (the deallocation check at a byte a `frees` item covers
 with its deallocations as writes (`dacc`). Stubs inside a proof have no `frees` item
 (`no_frees`).
 
-**The call sites.** Three scripts check, on Kani's source, where the verified functions are
-called; script-based tests run them:
+**The call sites.** Seven scripts check, on Kani's source, where the verified functions are
+called and where the ungated gate's hypotheses are checked; script-based tests run them, and an
+eighth checks that they catch plausible edits:
 - `check_after_call_sites.py <library/kani_core/src>` (`aliasing_after_call_sites`): the calls of
   `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter`, the keeps' borrow, and the
   structure of the hooks' idle shortcut (`fp_idle`, which skips the hooks without footprints):
@@ -649,32 +718,109 @@ called; script-based tests run them:
   `check_after_call_sites.py`), no other action or model call does, `WATCHED_MODELS` leaves no tag-table event in place, a stub's
   checks and keeps run alone (a stub that starts inside them, outside specification mode, fails
   closed), and a stub returns only after its gate and its keeps, a proof only after its end check
-  (`--limits` prints what it cannot check).
+  (`--limits` prints what it cannot check);
+- `check_global_sites.py <kani root>` (`aliasing_global_sites`): the ungated gate's check of
+  globals, from the answer of `kani::mem::is_global_object` (generated after the codegen of every
+  item, from every symbol of static lifetime and every function) to the gate's check at every
+  stub's call where the gate may pass;
+- `check_escape_sites.py <kani root>` (`aliasing_escape_sites`): the ungated gate's escape bit,
+  from every store of a pointer in memory (an address-taken local is memory; every argument in
+  memory at a function's entry), every storing intrinsic and every conversion of a pointer into a
+  union value, to the bit, which only the harness's start clears, and to the gate's check of it;
+  a null pointer, which points into no allocation, is no escape;
+- `check_count_sites.py <kani root>` (`aliasing_count_sites`): the count of a stubbed call's
+  pointers (the placement and extent checks), the gate's expression, the proof's separate case,
+  the clause walk (`stub_clause_effects`: every statement and terminator kind listed, and as
+  effects a write outside its frames, `kani::assume`, a call through a pointer, of a foreign
+  function, of a function without a body, of one it cannot resolve, of a Kani hook or intrinsic
+  that is not known to be free of effects, a loop with a contract, a writing Rust intrinsic, its
+  limit), the harness's single start, the head of every loop with a contract, the driver's record
+  (a proof that did not verify or is a `should_panic` harness, `#[kani::stub]`, and a run that
+  weakens the checks keep the harness gated), and the stub's value havocs under the checks of
+  values (`stub_havoc_complete`, `havoc_complete`);
+- `check_total_sites.py <kani root>` (`aliasing_total_sites`): a stub's run never stops without a
+  report (the models its actions lower to never assume);
+- `site_mutants.py <kani root>` (`aliasing_site_mutants`): each of a list of plausible edits of
+  the sites (a dropped case, a weakened condition, a moved statement) fails one of the scripts.
 
-**This version keeps every stub gated.** Kani has no mode that lifts the gate yet: a harness
-that relies on a footprint stub is reported as GATED. The stub theorem is for a later version
-that lifts the gate where its hypotheses hold. The parts on the proof's harness (its own call,
-and the harness after it) back the verdicts of footprint proofs now.
+What the scripts cannot do: find a rule that no one listed (a channel no rule covers passes every
+check), check that the instrumentation emits an action for every event of MIR's semantics (the
+test suites and the Miri comparisons cover that), see into code a pin does not name (the clause
+walk's frame analysis is pinned at its exclusions, not at every case), or tell an equivalent
+rewrite from a change of meaning (a pin is text: a refactoring fails it until the pin follows, and
+a change through a macro, a type or a callee that keeps the pinned text passes it).
 
-**What lifting the gate relies on, and what stays gated.** A mode that lifts the gate would do so
-only for a stub whose footprint has argument items alone, at a call outside the proof of another
-footprint, where the theorem's hypotheses hold and the code checks them:
+**What Kani relies on, and what stays gated.** The ungated mode (opt-in) lifts the gate only for
+a stub whose footprint has argument items alone, at a call outside the proof of another footprint,
+where the theorem's hypotheses hold and the code checks them:
 - the gate's check that every argument into the tracked object has a known tag (`args_known`), and
   the placement checks (each source alone in its allocation, or a placement a proof ran);
 - the fragment: no pointer created from an integer, no exposure into the tracked allocation
   before the first stub, no loop head that havocked carried tags;
+- the hypotheses of what the body can observe: no pointer of the call points into a global, which
+  the body could name (`check_global_sites.py`), and no pointer into the call's tracked
+  allocation was stored in memory before the call, where the body could load it (the escape bit,
+  `check_escape_sites.py`: unions and types the walks cannot follow count as unknown, and a stub
+  whose call may hold such a pointer counts its havocked bytes);
 - value havocs that can produce every value (Kani's own `Arbitrary` for scalars, arrays, tuples,
-  `Option` and `Result`), so no user code runs in the stub outside specification mode;
+  `Option` and `Result`), so no user code runs in the stub outside specification mode; with
+  valid-value checks, every byte pattern a body can leave in the target, so only for types whose
+  every byte pattern is a valid value (integers and floats, and arrays, slices and tuples of them,
+  thin raw pointers); with initialization checks, uninitialized bytes too, which no havoc
+  produces, so no stub with a value havoc passes;
 - the stub's run is the model's stub program: the user code it runs before its gate (clauses,
   field holders, their temporaries) runs in specification mode, and a stub that starts inside
   another stub's checks or keeps fails closed (`check_event_sites.py`, check 8); the macros reject
   control flow that leaves a clause, and the compiler fails closed at a return of a stub before
   its gate and its keeps, or of a proof before its end check (check 9);
 - the sources check excuses a source as protected only where its entry retag protects it: an
-  argument's own value (`theorem_protected_sources`); a field or a static is unprotected.
+  argument's own value (`theorem_protected_sources`); a field or a static is unprotected;
+- the extent check (`watched_stub_extent.rs`): each range of the footprint inside its source's
+  allocation; the call's pointers into the tracked allocation aligned, covering with the ranges
+  bytes inside it, every range there through one of them; with one pointer, every execution of
+  the proof with the harness's own pointers separate and tight (each pointer argument alone in an
+  allocation that starts at it and ends with its pointee or last range: the cover of one that is
+  not must be unsatisfiable), and one of them with the caller's values, a hypothesis on the
+  harness (`theorem_ex_own`);
+  with several, raw pointers the generated harness makes, the bytes widened to their largest
+  alignment fitting in its window; no memory predicate of the proof asking about memory outside
+  an allocation, nor, with several pointers, past the window; at most one allocation holding two
+  or more of the call's pointers, all raw pointers the harness makes (`theorem_ex_partition`);
+  and the function's run not depending on its pointers' addresses beyond their residues modulo
+  their alignments;
+- what the body can observe (`watched_stub_closed.rs`): the placement check counts every pointer
+  that the call's argument values carry, in any field, or fails closed where a type hides them;
+  at the call, no pointer into the tracked allocation was stored in memory since the program
+  started (the escape bit: every store into memory of a value that carries a pointer into it
+  sets the bit; a store of a value that holds a union with bytes, `MaybeUninit` among them, or of
+  a type the walks cannot follow sets it as unknown; a copy of a global's initial data that holds
+  a pointer into it sets it; and the gate fails closed when it is set); if the tracked allocation
+  is a global (a static, a thread-local, a promoted constant, a literal), no argument points into
+  it (the static bit), and a body whose proof passes reads a writable static only through a
+  counted pointer or a `static` footprint item, which stays excluded (`theorem_root_access_fails`,
+  with the instrumentation giving a static's name the root tag and the proof's tracked allocation
+  ranging over the statics); after the stub of a call
+  whose counted pointers reach the tracked allocation, or when it is a global, the bit stays set
+  once the havocked bytes of such stubs, summed, can hold a pointer, and while they cannot, such a
+  body writes, of the memory that exists at its call, only its `modifies` targets (its proof's
+  check), fewer bytes than a pointer's carry no provenance, and its result carries none
+  (`theorem_stubs_escape`); and the run stays in the model's fragment: no
+  pointer made from an integer, no foreign code or inline assembly (nor a foreign function in a
+  stub's contract clauses), one thread, typed value havocs that carry no provenance, no loop with
+  a contract before the stub, and new allocations that are new objects;
+- a stub's contract clauses, which only Kani's run executes, change nothing and cut nothing: no
+  assumption (`kani::assume`, a Kani hook or intrinsic that assumes or writes: the walk lists
+  every hook and intrinsic), no write outside their own frames, no call it cannot follow, and no
+  loop with a contract, whose contract assumes that the loop exits (a clause whose loop does not
+  exit in some state would cut the caller's executions there); a loop without a contract that
+  does not exit fails Kani's unwinding check, which the ungated mode keeps on;
+- a harness starts the checks once per run: a harness that a running harness calls fails as
+  unsupported at its start, which would start the checks over;
+- an `extern` static, whose initial data Kani does not know, counts as pointing into every
+  object.
 
-Every other footprint would keep its gate (the exclusion list), and these of its obligations are
-not proved:
+Every other footprint keeps its gate (the exclusion list), and these of its obligations are not
+proved:
 - keeps (`returns`, `stores`): proved for one kept new borrow at a caller's call, but the glue
   around the verified keep functions is checked by reading only; several kept pointers below one
   node, `Cell` members of declared nodes and `same(...)` keeps are not proved;
@@ -791,7 +937,7 @@ outside the repository. It was run before `monitor_covers` and `monitor_new` had
 210 mutants covering every function of the monitor, Verus
 0.2026.10.04 rejects 188 when it verifies only the mutated function, and 22 survive. Verifying
 the whole crate with 2 solver threads gives the same verdict for all 188 rejected mutants and
-for 20 survivors. For the other two (H02, I09), every full run (1, 2 and 3 threads, and for I09
+for 20 survivors. For the other two, every full run (1, 2 and 3 threads, and for one of them
 also Verus's default) ended with only a resource-limit error, so their full-crate outcome is
 unknown. These verdicts hold for the configurations run. The gate's thread count (Verus's
 default) was used for the unmutated proof and for some planted survivors, not for the whole

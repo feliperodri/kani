@@ -254,6 +254,20 @@ pub mod watched_stub_n;
 #[path = "watched_stub_multi.rs"]
 pub mod watched_stub_multi;
 
+/// Allocation extents at a footprint stub's call: the placements the generated pointer harness runs.
+#[path = "watched_stub_extent.rs"]
+pub mod watched_stub_extent;
+
+/// What a footprint function's body can observe of the tracked allocation: the pointers into it
+/// that a run of the body can hold derive from the call's.
+#[path = "watched_stub_closed.rs"]
+pub mod watched_stub_closed;
+
+/// The global case of what the body can observe: a body that reaches the tracked byte through
+/// its allocation's root, as a static's name gives it, fails its proof.
+#[path = "watched_stub_root.rs"]
+pub mod watched_stub_root;
+
 /// That theorem for the code's `k`-slot monitor: its events are the model's steps.
 #[path = "watched_stub_kcode.rs"]
 pub mod watched_stub_kcode;
