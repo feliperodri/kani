@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check a call of a harness from a running harness: its start would start the checks over
+Verification failed for - outer
+Verification failed for - outer_plain
+Complete - 2 successfully verified harnesses, 2 failures, 4 total.

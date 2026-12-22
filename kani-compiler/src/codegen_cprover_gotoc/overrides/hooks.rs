@@ -656,6 +656,387 @@ impl GotocHook for IsAllocated {
     }
 }
 
+/// The goto function that answers `kani::mem::is_global_object`.
+pub const GLOBAL_OBJECT_FN: &str = "__kani_global_object";
+
+/// Whether an object ID is that of a global of the program (`kani::mem::is_global_object`): a
+/// call of the goto function `GLOBAL_OBJECT_FN`, which `GotocCtx::codegen_global_object_fn`
+/// defines once the whole harness is codegened, when every global has its symbol.
+struct GlobalObject;
+impl GotocHook for GlobalObject {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let obj = fargs.pop().unwrap().cast_to(Type::size_t());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let function = gcx.declare_global_object_fn(loc);
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(function.call(vec![obj]).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
+/// The goto function that answers `kani::mem::is_inert_object`.
+pub const INERT_OBJECT_FN: &str = "__kani_inert_object";
+
+/// Whether an object ID is that of a function or of a vtable (`kani::mem::is_inert_object`): a
+/// call of the goto function `INERT_OBJECT_FN`, which `GotocCtx::codegen_inert_object_fn` defines
+/// once the whole harness is codegened, when every function and vtable has its symbol.
+struct InertObject;
+impl GotocHook for InertObject {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let obj = fargs.pop().unwrap().cast_to(Type::size_t());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let function = gcx.declare_inert_object_fn(loc);
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(function.call(vec![obj]).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
+/// The goto function that answers `kani::mem::idata_points_into`.
+pub const IDATA_POINTS_INTO_FN: &str = "__kani_idata_points_into";
+
+/// Whether an object ID is that of a global whose initial data points into another object
+/// (`kani::mem::idata_points_into`): a call of the goto function `IDATA_POINTS_INTO_FN`, which
+/// `GotocCtx::codegen_idata_points_into_fn` defines once the whole harness is codegened, when
+/// every global has its initial data.
+struct IdataPointsInto;
+impl GotocHook for IdataPointsInto {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let obj = fargs.pop().unwrap().cast_to(Type::size_t());
+        let src_obj = fargs.pop().unwrap().cast_to(Type::size_t());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let function = gcx.declare_idata_points_into_fn(loc);
+        Stmt::block(
+            vec![
+                ret_place
+                    .goto_expr
+                    .assign(function.call(vec![src_obj, obj]).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
+impl GotocCtx<'_, '_> {
+    /// The goto function `INERT_OBJECT_FN`, declared without a body: the body comes once the
+    /// whole harness is codegened (`codegen_inert_object_fn`).
+    fn declare_inert_object_fn(&mut self, loc: Location) -> Expr {
+        self.uses_inert_object = true;
+        let symbol = self.ensure(INERT_OBJECT_FN, |gcx, name| {
+            let ident = format!("{name}::obj");
+            let param =
+                GotoSymbol::variable(&ident, "obj", Type::size_t(), loc).with_is_parameter(true);
+            gcx.symbol_table.insert(param);
+            let typ = Type::code(
+                vec![Type::size_t().as_parameter(Some(ident.into()), Some("obj".into()))],
+                Type::c_bool(),
+            );
+            GotoSymbol::function(name, typ, None, name, loc)
+        });
+        Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The body of `INERT_OBJECT_FN`, if the harness calls it: whether `obj` is the object of a
+    /// function with a body or of a vtable (`codegen_vtable` records them). A foreign function
+    /// without one is left out: goto-instrument rejects some of their symbol expressions, and
+    /// counting one as not inert only costs precision. One test per symbol, in a flat sequence of
+    /// statements.
+    pub fn codegen_inert_object_fn(&mut self) {
+        if !self.uses_inert_object {
+            return;
+        }
+        let symbol = self.symbol_table.lookup(INERT_OBJECT_FN).unwrap().clone();
+        let loc = symbol.location;
+        let obj = Expr::symbol_expression(format!("{INERT_OBJECT_FN}::obj"), Type::size_t());
+        let vtables = self.vtable_objects.clone();
+        let inert: Vec<(InternedString, Type)> = self
+            .symbol_table
+            .iter()
+            .filter(|(name, sym)| {
+                !sym.is_type
+                    && !sym.is_macro
+                    && !sym.is_parameter
+                    && ((sym.typ.is_code() && !matches!(sym.value, SymbolValues::None))
+                        || vtables.contains(*name))
+                    && sym.name != symbol.name
+            })
+            .map(|(name, sym)| (*name, sym.typ.clone()))
+            .collect();
+        let mut stmts: Vec<Stmt> = inert
+            .into_iter()
+            .map(|(name, typ)| {
+                // CBMC's linker needs a location on a symbol expression whose symbol the C
+                // library may define too.
+                let object = Expr::pointer_object(
+                    Expr::symbol_expression(name, typ)
+                        .with_location(loc)
+                        .address_of()
+                        .cast_to(Type::void_pointer()),
+                )
+                .cast_to(Type::size_t());
+                Stmt::if_then_else(
+                    obj.clone().eq(object),
+                    Stmt::ret(Some(Expr::c_true()), loc),
+                    None,
+                    loc,
+                )
+            })
+            .collect();
+        stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(INERT_OBJECT_FN, Stmt::block(stmts, loc));
+    }
+
+    /// The goto function `IDATA_POINTS_INTO_FN`, declared without a body: the body comes once the
+    /// whole harness is codegened (`codegen_idata_points_into_fn`).
+    fn declare_idata_points_into_fn(&mut self, loc: Location) -> Expr {
+        self.uses_idata_points_into = true;
+        let symbol = self.ensure(IDATA_POINTS_INTO_FN, |gcx, name| {
+            let mut params = vec![];
+            for param in ["src_obj", "obj"] {
+                let ident = format!("{name}::{param}");
+                let symbol = GotoSymbol::variable(&ident, param, Type::size_t(), loc)
+                    .with_is_parameter(true);
+                gcx.symbol_table.insert(symbol);
+                params.push(Type::size_t().as_parameter(Some(ident.into()), Some(param.into())));
+            }
+            let typ = Type::code(params, Type::c_bool());
+            GotoSymbol::function(name, typ, None, name, loc)
+        });
+        Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The body of `IDATA_POINTS_INTO_FN`, if the harness calls it: whether `src_obj` is the
+    /// object of a global whose initial data holds a pointer into `obj`. Every global's initial
+    /// data comes from `codegen_alloc_in_memory`, which records its pointers, except an `extern`
+    /// static's, which counts as pointing into every object. One test per global, with one test
+    /// per pointer of its initial data, in a flat sequence of statements.
+    pub fn codegen_idata_points_into_fn(&mut self) {
+        if !self.uses_idata_points_into {
+            return;
+        }
+        let symbol = self.symbol_table.lookup(IDATA_POINTS_INTO_FN).unwrap().clone();
+        let loc = symbol.location;
+        let src_obj =
+            Expr::symbol_expression(format!("{IDATA_POINTS_INTO_FN}::src_obj"), Type::size_t());
+        let obj = Expr::symbol_expression(format!("{IDATA_POINTS_INTO_FN}::obj"), Type::size_t());
+        let object = |ptr: Expr| {
+            Expr::pointer_object(ptr.cast_to(Type::void_pointer())).cast_to(Type::size_t())
+        };
+        let globals: Vec<(InternedString, Type, Vec<Expr>)> = self
+            .idata_pointers
+            .iter()
+            .filter_map(|(name, pointers)| {
+                let sym = self.symbol_table.lookup(*name)?;
+                Some((*name, sym.typ.clone(), pointers.clone()))
+            })
+            .collect();
+        let mut stmts: Vec<Stmt> = globals
+            .into_iter()
+            .map(|(name, typ, pointers)| {
+                let tests: Vec<Stmt> = pointers
+                    .into_iter()
+                    .map(|ptr| {
+                        Stmt::if_then_else(
+                            obj.clone().eq(object(ptr)),
+                            Stmt::ret(Some(Expr::c_true()), loc),
+                            None,
+                            loc,
+                        )
+                    })
+                    .collect();
+                // CBMC's linker needs a location on a symbol expression whose symbol the C
+                // library may define too.
+                let global =
+                    object(Expr::symbol_expression(name, typ).with_location(loc).address_of());
+                Stmt::if_then_else(src_obj.clone().eq(global), Stmt::block(tests, loc), None, loc)
+            })
+            .collect();
+        // An `extern` static has no initializer here (CBMC initializes it nondeterministically):
+        // its initial data may hold a pointer into any object.
+        let externs: Vec<(InternedString, Type)> = self
+            .symbol_table
+            .iter()
+            .filter(|(_, sym)| {
+                sym.is_extern
+                    && sym.is_static_lifetime
+                    && !sym.is_type
+                    && !sym.is_macro
+                    && !sym.is_parameter
+                    && !sym.typ.is_code()
+            })
+            .map(|(name, sym)| (*name, sym.typ.clone()))
+            .collect();
+        for (name, typ) in externs {
+            let global = object(Expr::symbol_expression(name, typ).with_location(loc).address_of());
+            stmts.push(Stmt::if_then_else(
+                src_obj.clone().eq(global),
+                Stmt::ret(Some(Expr::c_true()), loc),
+                None,
+                loc,
+            ));
+        }
+        stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(IDATA_POINTS_INTO_FN, Stmt::block(stmts, loc));
+    }
+
+    /// The goto function `GLOBAL_OBJECT_FN`, declared without a body: the body comes once the
+    /// whole harness is codegened (`codegen_global_object_fn`).
+    fn declare_global_object_fn(&mut self, loc: Location) -> Expr {
+        self.uses_global_object = true;
+        let symbol = self.ensure(GLOBAL_OBJECT_FN, |gcx, name| {
+            let ident = format!("{name}::obj");
+            let param =
+                GotoSymbol::variable(&ident, "obj", Type::size_t(), loc).with_is_parameter(true);
+            gcx.symbol_table.insert(param);
+            let typ = Type::code(
+                vec![Type::size_t().as_parameter(Some(ident.into()), Some("obj".into()))],
+                Type::c_bool(),
+            );
+            GotoSymbol::function(name, typ, None, name, loc)
+        });
+        Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The body of `GLOBAL_OBJECT_FN`, if the harness calls it: whether `obj` is the object of a
+    /// symbol of static lifetime (a static, a thread-local, the allocation of a constant or a
+    /// literal, a vtable) or of a function with a body. Codegen emits the symbol of every global
+    /// that the program can reach, through its code or the initial data of other globals, so the
+    /// answer covers every object that exists from the program's start that a place may access. A
+    /// foreign function without a body is left out: no place accesses it, and goto-instrument
+    /// rejects some of their symbol expressions. One test per symbol, in a flat sequence of
+    /// statements.
+    pub fn codegen_global_object_fn(&mut self) {
+        if !self.uses_global_object {
+            return;
+        }
+        let symbol = self.symbol_table.lookup(GLOBAL_OBJECT_FN).unwrap().clone();
+        let loc = symbol.location;
+        let obj = Expr::symbol_expression(format!("{GLOBAL_OBJECT_FN}::obj"), Type::size_t());
+        let globals: Vec<(InternedString, Type)> = self
+            .symbol_table
+            .iter()
+            .filter(|(_, sym)| {
+                !sym.is_type
+                    && !sym.is_macro
+                    && !sym.is_parameter
+                    && (sym.is_static_lifetime
+                        || (sym.typ.is_code() && !matches!(sym.value, SymbolValues::None)))
+                    && sym.name != symbol.name
+            })
+            .map(|(name, sym)| (*name, sym.typ.clone()))
+            .collect();
+        let mut stmts: Vec<Stmt> = globals
+            .into_iter()
+            .map(|(name, typ)| {
+                // CBMC's linker needs a location on a symbol expression whose symbol the C
+                // library may define too (`abort`, say).
+                let object = Expr::pointer_object(
+                    Expr::symbol_expression(name, typ)
+                        .with_location(loc)
+                        .address_of()
+                        .cast_to(Type::void_pointer()),
+                )
+                .cast_to(Type::size_t());
+                Stmt::if_then_else(
+                    obj.clone().eq(object),
+                    Stmt::ret(Some(Expr::c_true()), loc),
+                    None,
+                    loc,
+                )
+            })
+            .collect();
+        stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(GLOBAL_OBJECT_FN, Stmt::block(stmts, loc));
+    }
+}
+
 /// Whether the caller is the instance of the function under contract verification whose
 /// `modifies` clause the contract instrumentation enforces (see
 /// `GotocCtx::enforced_contract_instance`). The contract pass inserts the call in the body of
@@ -2123,6 +2504,9 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         (KaniHook::AliasingShadowGet, Rc::new(AliasingShadowField { is_set: false })),
         (KaniHook::AliasingShadowSet, Rc::new(AliasingShadowField { is_set: true })),
         (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),
+        (KaniHook::GlobalObject, Rc::new(GlobalObject)),
+        (KaniHook::IdataPointsInto, Rc::new(IdataPointsInto)),
+        (KaniHook::InertObject, Rc::new(InertObject)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),

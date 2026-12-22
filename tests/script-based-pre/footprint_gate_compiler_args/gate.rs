@@ -1,9 +1,9 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A footprint whose proof verifies, and a caller that relies on its stub, at a placement the
-//! proof covers (one pointer, in an allocation of its own). The caller is GATED: no mode lifts the
-//! gate in this version.
+//! A footprint whose generated proof verifies, and a caller that relies on its stub, at a
+//! placement the proof covers (one pointer, in an allocation of its own). In the ungated mode the
+//! caller verifies; the mode must be asked of Kani, not of the compiler alone (`check.sh`).
 
 #[kani::footprint(rd(p))]
 unsafe fn read(p: *const u8) -> u8 {
@@ -11,6 +11,7 @@ unsafe fn read(p: *const u8) -> u8 {
 }
 
 #[kani::proof_for_contract(read)]
+#[kani::pointer_harness(1)]
 fn check_read() {
     let a: u8 = kani::any();
     unsafe { read(&a) };

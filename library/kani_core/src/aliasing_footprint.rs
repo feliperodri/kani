@@ -74,10 +74,10 @@ macro_rules! kani_aliasing_footprint {
             /// Another stub that starts meanwhile outside specification mode would change the
             /// kept tags (`sk_tag`, `sk_seen`), and fails closed instead.
             stub_keeps: bool,
-            /// Lifting the gate, which this version does not do (set by `watched_fp_init`).
-            lift_gate: bool,
+            /// The ungated mode (`-Z aliasing-footprints-ungated`).
+            ungated: bool,
             /// A pointer into the tracked allocation was exposed before any footprint stub began
-            /// (the gate is then never lifted).
+            /// (the ungated mode's gate then fails).
             exposed_before_stub: bool,
             /// The slots that the havoc of the top-level call filled: tags of the caller.
             havoc_chosen: u8,
@@ -105,11 +105,11 @@ macro_rules! kani_aliasing_footprint {
             p_max: usize,
             p_align: usize,
             p_aligned: bool,
-            /// The placement check for lifting the gate (not in this version), over the pointers of
-            /// the arguments of a call that a footprint stub replaces: how many point into the
-            /// tracked object; whether all of those are pointers the generated pointer harness
-            /// generates, with tags of the allocation's own tree; their span in the object, the
-            /// largest alignment, whether each is aligned; whether one could not be found or sized.
+            /// The placement check of the ungated mode, over the pointers of the arguments of a
+            /// call that a footprint stub replaces: how many point into the tracked object; whether
+            /// all of those are pointers the generated pointer harness generates, with tags of
+            /// the allocation's own tree; their span in the object, the largest alignment, whether
+            /// each is aligned; whether one could not be found or sized.
             a_count: u8,
             a_generated: bool,
             a_known: bool,
@@ -123,12 +123,32 @@ macro_rules! kani_aliasing_footprint {
             /// one within the window of a generated pointer harness that proves the call's
             /// instantiation).
             covered: bool,
+            /// Whether, at the current call, a pointer of its arguments points into the tracked
+            /// object and that object is a global of the program (`kani::mem::is_global_object`):
+            /// the body can name a global, so its pointers into it need not come from the
+            /// arguments, and no proof of the footprint ran such a placement (its pointers are
+            /// never into a global). The gate fails closed then (`watched_fp_gate_global_ok`).
+            global_hit: bool,
             /// The proof's check that the top-level call of its target has each pointer argument
-            /// alone in its allocation (the cover of `watched_fp_sep_end`): the objects of the
-            /// pointers seen so far, how many, and whether they are all different so far.
+            /// alone in its allocation, and that allocation no larger than its pointee and the
+            /// footprint's ranges through it (the cover of `watched_fp_sep_end`): the objects of
+            /// the pointers seen so far, how many, and whether they all pass so far.
             sep_objs: [usize; FP_MAX_SEP],
             sep_n: u8,
             sep_ok: bool,
+            /// Those pointers and their pointees' sizes, and whether, at the end of the snapshot of
+            /// the top-level call, each allocation started at its pointer and ended where the
+            /// pointee or the footprint's last range in it ends (`fp_sep_tight`).
+            sep_ptrs: [*const u8; FP_MAX_SEP],
+            sep_size: [usize; FP_MAX_SEP],
+            sep_tight: bool,
+            /// The ends of the footprint's ranges in the proof's top-level call, at the snapshot
+            /// (`watched_fp_sim`): for each object (`x_obj`), the largest end in it (`x_end`), how
+            /// many objects, and whether there were more than these hold (`x_over`).
+            x_obj: [usize; FP_MAX_SEP],
+            x_end: [usize; FP_MAX_SEP],
+            x_n: u8,
+            x_over: bool,
             /// The placement of the pointers that the generated pointer harness made for the call
             /// of the proof's target (`watched_fp_gen_note`): which of them are in its buffer (bit
             /// `i` for the `i`-th), and their offsets there.
@@ -140,6 +160,33 @@ macro_rules! kani_aliasing_footprint {
             g_buf: usize,
             g_window: usize,
             g_active: bool,
+            /// Where the window starts in the buffer: at its start, or `len - window` bytes in, so
+            /// that the window ends where the buffer does (`footprint_gen_buffer`).
+            g_lo: usize,
+            /// The extent check of a call that a footprint stub replaces (the ungated mode): in
+            /// the tracked object, the pointers of the call's arguments (`e_count`, whether the
+            /// generated pointer harness makes each and each is aligned, the first `FP_MAX_SEP` of
+            /// them in `e_ptrs`) and the bytes that they and the footprint's ranges cover
+            /// (`e_min..e_max`, the largest alignment `e_align`), with a pointer to the object's
+            /// start (`e_obj`); `e_hidden` if a range there goes through a pointer that is not one
+            /// of those. `e_ok` is the result (`watched_fp_extent_end`), which the gate requires.
+            e_begun: bool,
+            e_ok: bool,
+            e_count: u8,
+            e_generated: bool,
+            e_aligned: bool,
+            e_any: bool,
+            e_min: usize,
+            e_max: usize,
+            e_align: usize,
+            e_obj: *const u8,
+            e_ptrs: [*const u8; FP_MAX_SEP],
+            e_hidden: bool,
+            /// The objects of all the call's argument pointers, in any allocation (`e_objs`, the
+            /// first `FP_MAX_SEP`; `e_all` of them), for the check that at most one allocation
+            /// holds two or more of them.
+            e_objs: [usize; FP_MAX_SEP],
+            e_all: u8,
             /// An unprotected source of the stub's footprint that is not a raw pointer argument of
             /// its own covers the tracked byte: a field of an argument, a static, or an argument of
             /// another type. The placement check's exception for the generated pointer harness does
@@ -183,7 +230,7 @@ macro_rules! kani_aliasing_footprint {
             /// A loop head havocked the tags of the pointers its loop carries: from then on, every
             /// wildcard access at the tracked byte fails as undecided, and an exposure that the
             /// run's slots cannot follow marks the run instead of stopping it, as after a footprint
-            /// stub; no later stub's gate is lifted (`watched_fp_gate_ok`).
+            /// stub; in the ungated mode, no later stub passes its gate (`watched_fp_gate_ok`).
             loop_havocked: bool,
             /// The predicates of `kani::alias` evaluate the state (in loop invariants): footprints
             /// are on, so the mask monitor runs; without them every predicate fails as unsupported
@@ -211,6 +258,56 @@ macro_rules! kani_aliasing_footprint {
 
         // Contracts' `modifies` checks must let the instrumentation write this state, and
         // contract harnesses must not havoc it: the compiler finds it by this marker.
+        /// The ungated mode's escape bit: whether a pointer into the tracked object was stored in
+        /// memory, or converted into a union value, since the harness started
+        /// (`watched_fp_escape`). A function's body can then load a pointer into the tracked
+        /// object that no argument of its call carries, and no proof of its footprint ran such a
+        /// placement (the harness stores no pointer into the caller's objects): the gate fails
+        /// closed where a pointer of the call points into that object
+        /// (`watched_fp_gate_escape_ok`). A static of its own, so that its writes leave the
+        /// footprint state idle (`fp_idle`).
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_ESCAPED: bool = false;
+
+        /// The escape bit at the call of a function that a footprint stub replaces, before the
+        /// function's own stores (`watched_fp_escape_at_call`): the function's entry stores its
+        /// arguments whose address is taken, and its contract's closures capture them, which are
+        /// the call's own pointers, not ones stored before the call.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_ESCAPED_AT_CALL: bool = false;
+
+        /// Whether a pointer into the tracked object was stored in memory other than a local of
+        /// the storing function, converted into a union value, kept by a stub, or copied without
+        /// its type once one was stored anywhere: what the escape bit keeps at the return of a
+        /// footprint stub (`watched_fp_escape_restore`), where it forgets what the stub's own
+        /// frames stored in their locals.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_ESCAPED_KEPT: bool = false;
+
+        /// Whether the tracked object is a function or a vtable (`kani::mem::is_inert_object`),
+        /// which no place of the program accesses: no stored pointer into it, and no pointer of a
+        /// call into it, can matter to the gate. Set in the ungated mode when the harness starts.
+        /// Function pointers and the metadata of `dyn` pointers point into such objects when they
+        /// are real, so the escape bit and the placement check of their words skip them.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_X_INERT: bool = false;
+
+        /// Whether the tracked object is a global (`kani::mem::is_global_object`), which any
+        /// function may name: set in the ungated mode when the harness starts.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_X_GLOBAL: bool = false;
+
+        /// The bytes that footprint stubs havocked (the `modifies` targets that `write_any`
+        /// writes) where the function could hold a pointer into the tracked object: a pointer of
+        /// its call points into it, or it is a global that the function may name. The havoc writes
+        /// values without provenance, and stands for whatever the function stored there, a pointer
+        /// into the tracked object among them, whose bytes keep their provenance whatever the
+        /// target's type. Once these bytes can hold a pointer, a stub's return keeps the escape bit
+        /// set (`watched_fp_escape_restore`). Summed over the stubs: their bodies may each store a
+        /// part of one pointer.
+        #[kanitool::fn_marker = "KaniAliasingWatchedState"]
+        static mut WATCHED_FP_HAVOC_BYTES: usize = 0;
+
         #[kanitool::fn_marker = "KaniAliasingWatchedState"]
         static mut WATCHED_FP: FootprintState = FootprintState {
             depth: 0,
@@ -223,7 +320,7 @@ macro_rules! kani_aliasing_footprint {
             stubbed: false,
             stub_checks: false,
             stub_keeps: false,
-            lift_gate: false,
+            ungated: false,
             exposed_before_stub: false,
             havoc_chosen: 0,
             begun: false,
@@ -249,14 +346,37 @@ macro_rules! kani_aliasing_footprint {
             a_align: 1,
             a_aligned: true,
             covered: false,
+            global_hit: false,
             sep_objs: [0; FP_MAX_SEP],
             sep_n: 0,
             sep_ok: true,
+            sep_ptrs: [core::ptr::null(); FP_MAX_SEP],
+            sep_size: [0; FP_MAX_SEP],
+            sep_tight: false,
+            x_obj: [0; FP_MAX_SEP],
+            x_end: [0; FP_MAX_SEP],
+            x_n: 0,
+            x_over: false,
             g_in: 0,
             g_off: [0; FP_MAX_SEP],
             g_buf: 0,
             g_window: 0,
             g_active: false,
+            g_lo: 0,
+            e_begun: false,
+            e_ok: false,
+            e_count: 0,
+            e_generated: true,
+            e_aligned: true,
+            e_any: false,
+            e_min: 0,
+            e_max: 0,
+            e_align: 1,
+            e_obj: core::ptr::null(),
+            e_ptrs: [core::ptr::null(); FP_MAX_SEP],
+            e_hidden: false,
+            e_objs: [0; FP_MAX_SEP],
+            e_all: 0,
             p_ungenerated: false,
             freed: false,
             pk_src: [0; FP_MAX_KEEPS],
@@ -333,8 +453,8 @@ macro_rules! kani_aliasing_footprint {
             does not follow past it";
 
         /// At most this many pointer arguments for the proof's check that they are alone in their
-        /// allocations; with more, the check fails, which keeps the proof out of the proof record
-        /// (for lifting the gate, which this version does not do).
+        /// allocations; with more, the check fails, which keeps the proof out of the ungated
+        /// mode's record.
         const FP_MAX_SEP: usize = 8;
 
         /// The units of a footprint item (`kani::internal::footprint_item`): the whole pointee,
@@ -401,18 +521,65 @@ macro_rules! kani_aliasing_footprint {
             }
         }
 
+        /// Whether the bytes of a footprint item through `ptr` (those `fp_range` counts) lie inside
+        /// the live allocation that `ptr` points into, as an access of the function to them must.
+        /// An item over its source's whole allocation (a keep's presence) and an empty range do.
+        fn fp_range_in<T: MetaSized>(ptr: *const T, lo: usize, hi: usize, elem: usize, unit: u8) -> bool {
+            if unit == FP_UNIT_ALLOCATION {
+                return true;
+            }
+            let thin = ptr as *const u8;
+            let (rel, size) = if (unit == FP_UNIT_WHOLE) | (unit == FP_UNIT_FREE) {
+                match super::mem::checked_size_of_raw(ptr) {
+                    Some(size) => (0, size),
+                    None => return false,
+                }
+            } else {
+                let unit_size = if unit == FP_UNIT_BYTES { 1 } else { elem };
+                let count = if hi > lo { hi - lo } else { 0 };
+                let (rel, rel_overflow) = core::intrinsics::mul_with_overflow(lo, unit_size);
+                let (size, size_overflow) = core::intrinsics::mul_with_overflow(count, unit_size);
+                if rel_overflow | size_overflow {
+                    return false;
+                }
+                (rel, size)
+            };
+            if size == 0 {
+                return true;
+            }
+            if rel > isize::MAX as usize {
+                return false;
+            }
+            // SAFETY: `arith_offset` only computes the address of the range's first byte, which
+            // `is_allocated` then asks about, as `<*const u8>::wrapping_add` would.
+            let first = unsafe { core::intrinsics::arith_offset(thin, rel as isize) };
+            unsafe { super::mem::is_allocated(first as *const (), size) }
+        }
+
         /// The start of a harness: no footprint state. Footprints need the mask monitor.
         #[kanitool::fn_marker = "WatchedFpInitModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_init")]
-        fn watched_fp_init(lift_gate: bool) {
+        fn watched_fp_init(ungated: bool) {
             if unsafe { *(&raw const WATCHED_VERSION) } != WATCHED_VERSION_M {
                 super::unsupported(
                     "Kani's aliasing footprints need the default watched-tag monitor \
                      (KANI_ALIASING_MONITOR=watched)",
                 );
             }
+            unsafe { WATCHED_FP_ESCAPED = false };
+            unsafe { WATCHED_FP_ESCAPED_AT_CALL = false };
+            unsafe { WATCHED_FP_ESCAPED_KEPT = false };
+            unsafe {
+                WATCHED_FP_X_INERT =
+                    ungated && super::mem::is_inert_object(wfp_m!().tracked_object_id)
+            };
+            unsafe {
+                WATCHED_FP_X_GLOBAL =
+                    ungated && super::mem::is_global_object(wfp_m!().tracked_object_id)
+            };
+            unsafe { WATCHED_FP_HAVOC_BYTES = 0 };
             let f = wfp!();
-            f.lift_gate = lift_gate;
+            f.ungated = ungated;
             f.alias_on = true;
             f.exposed_before_stub = false;
             f.depth = 0;
@@ -432,6 +599,8 @@ macro_rules! kani_aliasing_footprint {
             f.lc_fill = false;
             f.lc_anc = 0;
             f.loop_havocked = false;
+            f.e_begun = false;
+            f.e_ok = false;
         }
 
         /// The entry of a call of the proof's target, once its argument tags are read. Returns 1
@@ -692,7 +861,54 @@ macro_rules! kani_aliasing_footprint {
             f.pk_cell = 0;
             f.pk_ok = true;
             f.pk_below_w = 0;
+            f.x_n = 0;
+            f.x_over = false;
+            f.sep_tight = false;
             f.begun = true;
+        }
+
+        /// The end `end` of a range of the footprint in the object `obj`, in the proof's top-level
+        /// call: the largest per object, for the separate cover's extents (`fp_sep_tight`).
+        fn fp_x_note(f: &mut FootprintState, obj: usize, end: usize) {
+            let n = f.x_n as usize;
+            // Unrolled over the `FP_MAX_SEP` objects: a loop here would take the harness's
+            // unwinding bound.
+            let hit = fp_x_slot(f, obj);
+            if hit < n {
+                if end > f.x_end[hit] {
+                    f.x_end[hit] = end;
+                }
+            } else if n < FP_MAX_SEP {
+                f.x_obj[n] = obj;
+                f.x_end[n] = end;
+                f.x_n = f.x_n + 1;
+            } else {
+                f.x_over = true;
+            }
+        }
+
+        /// The index of the object `obj` among the first `x_n` of `x_obj`, `FP_MAX_SEP` if none.
+        fn fp_x_slot(f: &FootprintState, obj: usize) -> usize {
+            let n = f.x_n as usize;
+            if (n > 0) && (f.x_obj[0] == obj) {
+                0
+            } else if (n > 1) && (f.x_obj[1] == obj) {
+                1
+            } else if (n > 2) && (f.x_obj[2] == obj) {
+                2
+            } else if (n > 3) && (f.x_obj[3] == obj) {
+                3
+            } else if (n > 4) && (f.x_obj[4] == obj) {
+                4
+            } else if (n > 5) && (f.x_obj[5] == obj) {
+                5
+            } else if (n > 6) && (f.x_obj[6] == obj) {
+                6
+            } else if (n > 7) && (f.x_obj[7] == obj) {
+                7
+            } else {
+                FP_MAX_SEP
+            }
         }
 
         /// One access of the footprint, applied to the copy of the snapshot (the proof).
@@ -713,7 +929,14 @@ macro_rules! kani_aliasing_footprint {
             if (wfp_calls!(spec) != 0) | (f.depth != 1) | !f.begun {
                 return;
             }
+            // The footprint's ranges lie inside the allocations of their sources: a precondition
+            // of the footprint, which each stub checks (`watched_fp_extent_item`). It holds in
+            // every caller that relies on the stub, so the proof checks the body under it.
+            super::assume(fp_range_in(ptr, lo, hi, elem, unit));
             let (obj, start, size) = fp_range(ptr, lo, hi, elem, unit);
+            if (unit != FP_UNIT_ALLOCATION) & (size != 0) {
+                fp_x_note(f, obj, core::intrinsics::saturating_add(start, size));
+            }
             if !watched_m::watched_covers(&f.sim, obj, start, size) {
                 return;
             }
@@ -752,6 +975,10 @@ macro_rules! kani_aliasing_footprint {
             if (wfp_calls!(spec) != 0) | (f.depth != 1) | !f.begun {
                 return;
             }
+            // The extents of the separate cover: the pointer arguments (`watched_fp_sep`, at the
+            // target's entry, before this snapshot) and the footprint's ranges are known here,
+            // before the body runs.
+            f.sep_tight = fp_sep_tight_all(f);
             if f.sim_unknown {
                 super::unsupported(
                     "Kani's aliasing checks cannot check this footprint: one of its accesses goes \
@@ -974,8 +1201,8 @@ macro_rules! kani_aliasing_footprint {
                 & (needed <= window)
         }
 
-        /// The start of the placement check for lifting the gate (not in this version), in the
-        /// body of a function that a footprint stub replaces, after its entry retags.
+        /// The start of the placement check of a call that a footprint stub replaces (the
+        /// ungated mode), in the replaced function's body after its entry retags.
         #[kanitool::fn_marker = "WatchedFpArgsBeginModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_args_begin")]
         fn watched_fp_args_begin() {
@@ -995,6 +1222,7 @@ macro_rules! kani_aliasing_footprint {
             f.a_align = 1;
             f.a_aligned = true;
             f.covered = false;
+            f.global_hit = false;
         }
 
         /// One pointer of the arguments of that call, through `tag`: if it points into the
@@ -1042,6 +1270,111 @@ macro_rules! kani_aliasing_footprint {
             }
         }
 
+        /// A pointer of that call whose pointee the footprint's proof covered with values of its
+        /// type only (`Action::FpArgValid`): the placement is one the proof covered only where the
+        /// pointee holds a value of its type. A caller may leave other bytes there, which the body
+        /// can read through a cast pointer and branch on, where the proof's harness never did. The
+        /// check reads the pointee in specification mode: it is no access of the program.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpArgValidModel"]
+        fn watched_fp_arg_valid<T>(ptr: *const T) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            // A pointee the call cannot read (a null or dangling raw pointer) holds no value the
+            // check can read: the placement is unknown, without a read that would fail.
+            // SAFETY: `is_allocated` only asks CBMC whether the bytes can be read.
+            if !unsafe { super::mem::is_allocated(ptr as *const (), core::mem::size_of::<T>()) } {
+                wfp!().a_unknown = true;
+                return;
+            }
+            aliasing_spec(true);
+            // SAFETY: the bytes are allocated (above).
+            let valid = unsafe { super::mem::has_valid_value(ptr) };
+            aliasing_spec(false);
+            if !valid {
+                wfp!().a_unknown = true;
+            }
+        }
+
+        /// The length of a slice reference of that call (`Action::FpArgLenValid`), whose elements
+        /// have `elem` bytes: a reference's pointee fits in `isize::MAX` bytes, which the proof's
+        /// harness never exceeds; a longer one makes the placement unknown.
+        #[kanitool::fn_marker = "WatchedFpLenValidModel"]
+        fn watched_fp_len_valid(len: usize, elem: usize) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let (bytes, overflow) = core::intrinsics::mul_with_overflow(len, elem);
+            if overflow | (bytes > isize::MAX as usize) {
+                wfp!().a_unknown = true;
+            }
+        }
+
+        /// A range of an item of that call's footprint, of elements `lo..hi` (`unit` 1) or bytes
+        /// `lo..hi` (`unit` 2) from `base`, whose elements the footprint's proof covered with
+        /// values of their type only (`Action::FpRangeValid`): the placement is covered only where
+        /// every element the range touches holds a value of its type. A caller may leave other
+        /// bytes there, which the body can read through a cast pointer and branch on. One element,
+        /// at an index left open, is read in specification mode: each one in some execution, so
+        /// an invalid one leaves the placement uncovered in that execution.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpRangeValidModel"]
+        fn watched_fp_range_valid<E>(base: *const E, lo: usize, hi: usize, unit: u8) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let size = core::mem::size_of::<E>();
+            if (size == 0) | (hi <= lo) {
+                return;
+            }
+            // The elements the range touches, `first..end`.
+            let (first, end) = if unit == FP_UNIT_BYTES { (lo / size, (hi - 1) / size + 1) } else { (lo, hi) };
+            let index: usize = super::any_raw();
+            if (index < first) | (index >= end) {
+                return;
+            }
+            let element = base.wrapping_add(index);
+            // An element the call cannot read holds no value the check can read: not covered.
+            // SAFETY: `is_allocated` only asks CBMC whether the bytes can be read.
+            if !unsafe { super::mem::is_allocated(element as *const (), size) } {
+                wfp!().covered = false;
+                return;
+            }
+            aliasing_spec(true);
+            // SAFETY: the element's bytes are allocated (above).
+            let valid = unsafe { super::mem::has_valid_value(element) };
+            aliasing_spec(false);
+            if !valid {
+                wfp!().covered = false;
+            }
+        }
+
+        /// A range of that call's footprint whose elements' values the checks cannot tell
+        /// (`Action::FpRangeUnknown`): the placement is not covered.
+        #[kanitool::fn_marker = "WatchedFpRangeUnknownModel"]
+        fn watched_fp_range_unknown() {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            wfp!().covered = false;
+        }
+
+        /// The result of the function whose footprint the unit proves, at its return
+        /// (`Action::FpResultValid`): a value of its type, which its stubs' havoc stands for. A
+        /// body that returns another (from a typed copy of invalid bytes) fails its proof.
+        #[kanitool::fn_marker = "WatchedFpResultValidModel"]
+        fn watched_fp_result_valid<T>(ptr: *const T) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            aliasing_spec(true);
+            // SAFETY: the pointer is the address of the function's return place.
+            let valid = unsafe { super::mem::has_valid_value(ptr) };
+            aliasing_spec(false);
+            super::safety_check_no_assume(valid, MSG_FP_RESULT_INVALID);
+        }
+
         /// A pointer of the arguments of that call that the check could not find: the placement
         /// is not one it can say the proof covered.
         #[kanitool::fn_marker = "WatchedFpArgUnknownModel"]
@@ -1077,20 +1410,498 @@ macro_rules! kani_aliasing_footprint {
                 & (needed <= window);
             let known = !f.a_unknown & f.a_known;
             f.covered = known & ((f.a_count <= 1) | generated);
+            // The tracked object is chosen once, at the harness's start, so this is whether the
+            // object chosen there is a global (asked only where a pointer of the call counts).
+            f.global_hit =
+                (f.a_count > 0) && super::mem::is_global_object(wfp_m!().tracked_object_id);
             // Whether only the generated proof covers this placement (two or more pointers in the
             // object, all generated and within `window`): the compiler covers it, and the record
             // asks for that proof (`kani_metadata::FOOTPRINT_STUB_GENERATED_COVER_PREFIX`).
             known & (f.a_count > 1) & generated
         }
 
-        /// Whether a stub's gate check passes: if the gate is lifted (not in this version), where
-        /// the call's placement is one the footprint's proof covered (`watched_fp_args_end`),
-        /// outside the proof of another footprint, and not while a specification is evaluated: a
-        /// stub in a contract clause skips its events, but its postcondition's assumption still
-        /// cuts the executions of the program that runs the clause.
+        /// The start of the extent check of a call that a footprint stub replaces (the ungated
+        /// mode), with the placement check (`watched_fp_args_begin`).
+        #[kanitool::fn_marker = "WatchedFpExtentBeginModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_extent_begin")]
+        fn watched_fp_extent_begin() {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let f = wfp!();
+            f.e_begun = true;
+            f.e_ok = false;
+            f.e_count = 0;
+            f.e_generated = true;
+            f.e_aligned = true;
+            f.e_any = false;
+            f.e_min = usize::MAX;
+            f.e_max = 0;
+            f.e_align = 1;
+            f.e_obj = core::ptr::null();
+            f.e_hidden = false;
+            f.e_all = 0;
+        }
+
+        /// Bytes `start..end` of the tracked object, which `thin` (at `offset`) points into, with
+        /// alignment `align`: the extent check counts them.
+        fn fp_extent_add(
+            f: &mut FootprintState,
+            thin: *const u8,
+            offset: usize,
+            start: usize,
+            end: usize,
+            align: usize,
+        ) {
+            f.e_any = true;
+            if start < f.e_min {
+                f.e_min = start;
+            }
+            if end > f.e_max {
+                f.e_max = end;
+            }
+            if align > f.e_align {
+                f.e_align = align;
+            }
+            // SAFETY: `arith_offset` only computes the address of the object's first byte.
+            f.e_obj = unsafe {
+                core::intrinsics::arith_offset(thin, core::intrinsics::wrapping_sub(0, offset as isize))
+            };
+        }
+
+        /// One pointer of the arguments of that call, as the placement check gets it
+        /// (`watched_fp_arg`): if it points into the tracked object, the extent check counts it,
+        /// with its pointee's bytes and alignment, whether the generated pointer harness makes it
+        /// (`generated`), and whether it is aligned as that harness's pointers are.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpExtentArgModel"]
+        fn watched_fp_extent_arg<T: MetaSized>(ptr: *const T, generated: bool, align: usize) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let f = wfp!();
+            if !f.e_begun {
+                return;
+            }
+            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);
+            let k = f.e_all as usize;
+            if k < FP_MAX_SEP {
+                f.e_objs[k] = obj;
+            } else {
+                f.e_hidden = true;
+            }
+            f.e_all = core::intrinsics::saturating_add(f.e_all, 1);
+            if obj != wfp_m!().tracked_object_id {
+                return;
+            }
+            let offset = super::mem::pointer_offset(thin);
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None => {
+                    f.e_generated = false;
+                    f.e_any = true;
+                    return;
+                }
+            };
+            let k = f.e_count as usize;
+            if k < FP_MAX_SEP {
+                f.e_ptrs[k] = thin;
+            } else {
+                f.e_hidden = true;
+            }
+            f.e_count = core::intrinsics::saturating_add(f.e_count, 1);
+            f.e_generated = f.e_generated & generated;
+            if (align != 0) && ((thin as usize) % align != 0) {
+                f.e_aligned = false;
+            }
+            let end = core::intrinsics::saturating_add(offset, size);
+            fp_extent_add(f, thin, offset, offset, end, align);
+        }
+
+        /// Whether `thin` is one of the call's argument pointers into the tracked object that
+        /// the extent check counted (`e_ptrs`).
+        fn fp_extent_counted(f: &FootprintState, thin: *const u8) -> bool {
+            let n = f.e_count as usize;
+            ((n > 0) && (f.e_ptrs[0] == thin))
+                | ((n > 1) && (f.e_ptrs[1] == thin))
+                | ((n > 2) && (f.e_ptrs[2] == thin))
+                | ((n > 3) && (f.e_ptrs[3] == thin))
+                | ((n > 4) && (f.e_ptrs[4] == thin))
+                | ((n > 5) && (f.e_ptrs[5] == thin))
+                | ((n > 6) && (f.e_ptrs[6] == thin))
+                | ((n > 7) && (f.e_ptrs[7] == thin))
+        }
+
+        /// How many of the first `e_all` argument pointers before the `k`-th point into its
+        /// object (`e_objs`), at most 2.
+        fn fp_extent_seen_before(f: &FootprintState, k: usize) -> u8 {
+            let n = f.e_all as usize;
+            if k >= n {
+                return 0;
+            }
+            let obj = f.e_objs[k];
+            let mut c = 0u8;
+            // Unrolled over the `FP_MAX_SEP` pointers: a loop here would take the harness's
+            // unwinding bound.
+            if (0 < k) && (f.e_objs[0] == obj) {
+                c = c + 1;
+            }
+            if (1 < k) && (f.e_objs[1] == obj) {
+                c = c + 1;
+            }
+            if (2 < k) && (f.e_objs[2] == obj) {
+                c = c + 1;
+            }
+            if (3 < k) && (f.e_objs[3] == obj) {
+                c = c + 1;
+            }
+            if (4 < k) && (f.e_objs[4] == obj) {
+                c = c + 1;
+            }
+            if (5 < k) && (f.e_objs[5] == obj) {
+                c = c + 1;
+            }
+            if (6 < k) && (f.e_objs[6] == obj) {
+                c = c + 1;
+            }
+            if c > 2 { 2 } else { c }
+        }
+
+        /// Whether two or more allocations each hold two or more of the call's argument pointers:
+        /// the generated pointer harness has one buffer, and its own pointers are each alone, so
+        /// no execution of a proof has both pairs in two allocations, and the body can tell
+        /// (`offset_from`, in-bounds offsets, `same_allocation`).
+        fn fp_extent_two_groups(f: &FootprintState) -> bool {
+            // The `k`-th pointer is the second of its object's: count the objects that have one.
+            let groups = fp_extent_second(f, 1)
+                + fp_extent_second(f, 2)
+                + fp_extent_second(f, 3)
+                + fp_extent_second(f, 4)
+                + fp_extent_second(f, 5)
+                + fp_extent_second(f, 6)
+                + fp_extent_second(f, 7);
+            groups >= 2
+        }
+
+        /// 1 if the `k`-th argument pointer is the second of its object's (`e_objs`), else 0.
+        fn fp_extent_second(f: &FootprintState, k: usize) -> u8 {
+            if fp_extent_seen_before(f, k) == 1 { 1 } else { 0 }
+        }
+
+        const MSG_FP_RESULT_INVALID: &str = "Undefined Behavior: the function whose footprint this \
+            harness proves returns a value that is no value of its type, which its footprint's \
+            stubs cannot stand for";
+
+        const MSG_FP_RANGE_OUTSIDE: &str = "Footprint check failed: a range of the footprint of the \
+            function that this call's stub replaces is not inside the allocation its source points \
+            into, so the function may access memory out of bounds";
+
+        /// One item of the footprint of a call that a footprint stub replaces, through its source
+        /// `ptr`, whose pointee has `psize` bytes and alignment `align`. Its range must lie inside
+        /// the allocation that `ptr` points into, as the function's own access must (a failed
+        /// safety check if not: the footprint's precondition, which its proof assumes). In the
+        /// extent check, the range and the source's pointee count where they are in the tracked
+        /// object.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpExtentItemModel"]
+        #[allow(clippy::too_many_arguments)]
+        fn watched_fp_extent_item<T: MetaSized>(
+            ptr: *const T,
+            lo: usize,
+            hi: usize,
+            elem: usize,
+            unit: u8,
+            psize: usize,
+            align: usize,
+        ) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            super::safety_check_no_assume(fp_range_in(ptr, lo, hi, elem, unit), MSG_FP_RANGE_OUTSIDE);
+            let f = wfp!();
+            if !f.e_begun {
+                return;
+            }
+            let thin = ptr as *const u8;
+            if super::mem::pointer_object(thin) != wfp_m!().tracked_object_id {
+                return;
+            }
+            // A range through a pointer that is not one of the call's argument pointers into the
+            // object (a pointer the body loads): the proof's harness placed it as it chose.
+            if !fp_extent_counted(f, thin) {
+                f.e_hidden = true;
+            }
+            let offset = super::mem::pointer_offset(thin);
+            let pointee_end = core::intrinsics::saturating_add(offset, psize);
+            // A keep's presence spans the allocation; the extent is its source's pointee.
+            let (start, end) = if unit == FP_UNIT_ALLOCATION {
+                (offset, pointee_end)
+            } else {
+                let (_, range_start, range_size) = fp_range(ptr, lo, hi, elem, unit);
+                if range_size == 0 {
+                    (offset, pointee_end)
+                } else {
+                    let range_end = core::intrinsics::saturating_add(range_start, range_size);
+                    (fp_min(range_start, offset), if range_end > pointee_end { range_end } else { pointee_end })
+                }
+            };
+            fp_extent_add(f, thin, offset, start, end, align);
+        }
+
+        /// The end of the extent check, after the footprint's items: `window` is the window of
+        /// the generated pointer harnesses that prove the footprint (0 if none). Where pointers
+        /// of the call point into the tracked object, each aligned, the bytes that they and the
+        /// footprint's ranges cover must lie inside the object, every range there must go
+        /// through one of them, and the proof must have run an allocation that starts where the
+        /// caller's may and one that ends where it may, so that an access or a pointer offset of
+        /// the function outside the caller's allocation is outside one of those:
+        /// - one pointer: the record of the ungated mode asks for a call of the proof
+        ///   with each pointer argument alone in an allocation that starts at it and ends where
+        ///   its pointee or its last range ends (`fp_sep_tight`);
+        /// - several, each one the generated pointer harness makes: that harness runs its window
+        ///   at either end of its buffer (`footprint_gen_buffer`), and those bytes, widened at
+        ///   both ends to the pointers' largest alignment, must fit in the window.
+        /// The count must be the placement check's (`watched_fp_arg`), which counts the same
+        /// pointers. Over all the call's argument pointers, at most one allocation may hold two
+        /// or more of them (`fp_extent_two_groups`).
+        #[kanitool::fn_marker = "WatchedFpExtentEndModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_extent_end")]
+        fn watched_fp_extent_end(window: usize) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            let f = wfp!();
+            if !f.e_begun {
+                f.e_ok = false;
+                return;
+            }
+            f.e_begun = false;
+            if !f.e_any {
+                f.e_ok = (f.a_count == 0) & !f.e_hidden & !fp_extent_two_groups(f);
+                return;
+            }
+            let a = f.e_align;
+            let span = core::intrinsics::wrapping_sub(f.e_max, f.e_min);
+            // SAFETY: `arith_offset` only computes addresses, which `is_allocated` asks about.
+            let start = unsafe { core::intrinsics::arith_offset(f.e_obj, f.e_min as isize) };
+            let addr = start as usize;
+            let before = if a == 0 { 0 } else { addr % a };
+            let end_rem = if a == 0 { 0 } else { core::intrinsics::wrapping_add(addr, span) % a };
+            let after = if end_rem == 0 { 0 } else { a - end_rem };
+            let widened = core::intrinsics::saturating_add(
+                core::intrinsics::saturating_add(before, span),
+                after,
+            );
+            let first = unsafe {
+                core::intrinsics::arith_offset(start, core::intrinsics::wrapping_sub(0, before as isize))
+            };
+            let inside = unsafe { super::mem::is_allocated(start as *const (), span) };
+            let widened_inside = unsafe { super::mem::is_allocated(first as *const (), widened) };
+            let alone = f.e_count == 1;
+            let placed = (f.e_count > 1)
+                & (window != 0)
+                & f.e_generated
+                & (a <= 16)
+                & (widened <= window)
+                & widened_inside;
+            f.e_ok = (f.e_count != 0)
+                & (f.e_count == f.a_count)
+                & !f.e_hidden
+                & !fp_extent_two_groups(f)
+                & f.e_aligned
+                & inside
+                & (alone | placed);
+        }
+
+        /// The pointer just stored at `slot` (in memory, or in a union value), if `enabled` (its
+        /// variant is the active one): the escape bit is set if it points into the tracked
+        /// object. The compiler emits it, in the ungated mode, wherever a pointer is stored in
+        /// memory or converted into a union value (`Action::FpEscape`), in specification mode
+        /// too. `frame`: `slot` is a local of the storing function (see
+        /// `watched_fp_escaped_set`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape")]
+        fn watched_fp_escape(enabled: bool, slot: *const u8, frame: bool, meta: bool) {
+            if !enabled || unsafe { WATCHED_FP_X_INERT } {
+                return;
+            }
+            let ptr = unsafe { *(slot as *const *const u8) };
+            // A null pointer, at any offset, is in the null object (0), which is no allocation: no
+            // place of the program accesses it, so where it is the tracked object (an instance
+            // of the choice), the store of such a pointer is no escape.
+            let obj = super::mem::pointer_object(ptr);
+            if (obj == wfp_m!().tracked_object_id) & (obj != 0) {
+                watched_fp_escaped_set(frame);
+            }
+            // The metadata of a `dyn` pointer, which is a vtable's address when it is a real one.
+            if meta {
+                let meta = unsafe { *(slot as *const *const u8).wrapping_add(1) };
+                if super::mem::pointer_object(meta) == wfp_m!().tracked_object_id {
+                    watched_fp_escaped_set(frame);
+                }
+            }
+        }
+
+        /// A word of an argument of a call that a footprint stub replaces, which may carry a
+        /// pointer's provenance that the placement check does not count (a function pointer, the
+        /// metadata of a `dyn` pointer: `word` 0 or 1 at `slot`), if `enabled` (its variant is
+        /// the active one): where it points into the tracked object, the call's placement is
+        /// unknown (`Action::FpArgWord`). A real one points into a function or a vtable, never
+        /// into an object the program accesses (`WATCHED_FP_X_INERT`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpArgWordModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_arg_word")]
+        fn watched_fp_arg_word(enabled: bool, slot: *const u8, word: usize) {
+            if !enabled || (wfp_calls!(spec) != 0) || unsafe { WATCHED_FP_X_INERT } {
+                return;
+            }
+            let ptr = unsafe { *(slot as *const *const u8).wrapping_add(word) };
+            if super::mem::pointer_object(ptr) == wfp_m!().tracked_object_id {
+                wfp!().a_unknown = true;
+            }
+        }
+
+        /// A value whose pointers the paths cannot list was stored in memory: the escape bit is
+        /// set (`Action::FpEscapeUnknown`; `frame` as for `watched_fp_escape`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeUnknownModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape_unknown")]
+        fn watched_fp_escape_unknown(frame: bool) {
+            watched_fp_escaped_set(frame);
+        }
+
+        /// Set the escape bit. Unless `frame` (the pointer is stored in a local of the storing
+        /// function, which dies with its frame), the store outlives a footprint stub that runs
+        /// it (`WATCHED_FP_ESCAPED_KEPT`): a stub runs only frames newer than its call.
+        fn watched_fp_escaped_set(frame: bool) {
+            unsafe { WATCHED_FP_ESCAPED = true };
+            if !frame {
+                unsafe { WATCHED_FP_ESCAPED_KEPT = true };
+            }
+        }
+
+        /// A footprint stub's keep stores the kept pointer at `slot`: where it points into the
+        /// tracked object, the escape bit is set, and kept at the stub's return
+        /// (`Action::FpEscapeKeep`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeKeepModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape_keep")]
+        fn watched_fp_escape_keep(slot: *const u8) {
+            let ptr = unsafe { *(slot as *const *const u8) };
+            if super::mem::pointer_object(ptr) == wfp_m!().tracked_object_id {
+                unsafe { WATCHED_FP_ESCAPED = true };
+                unsafe { WATCHED_FP_ESCAPED_KEPT = true };
+            }
+        }
+
+        /// A copy of bytes from `src`, or a read through a pointer of a value that holds a union:
+        /// where `src` is in a global whose initial data holds a pointer into the tracked
+        /// object, the copy may move that pointer into memory that is not initial data, and the
+        /// escape bit is set (`Action::FpEscapeIdata`). Typed copies of pointers need no such
+        /// site: their stores check the pointer itself (`watched_fp_escape`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeIdataModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape_idata")]
+        fn watched_fp_escape_idata(src: *const u8) {
+            if super::mem::idata_points_into(
+                super::mem::pointer_object(src),
+                wfp_m!().tracked_object_id,
+            ) {
+                watched_fp_escaped_set(false);
+            }
+            // A copy without the type may move a pointer that a function stored in its own
+            // local, which the bit does not keep past a stub, to memory that outlives it.
+            if unsafe { WATCHED_FP_ESCAPED } {
+                unsafe { WATCHED_FP_ESCAPED_KEPT = true };
+            }
+        }
+
+        /// The call of a function that a footprint stub replaces: the escape bit as the caller
+        /// left it (`WATCHED_FP_ESCAPED_AT_CALL`). The compiler emits it first at the function's
+        /// entry (`Action::FpEscapeAtCall`).
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeAtCallModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape_at_call")]
+        fn watched_fp_escape_at_call() {
+            unsafe { WATCHED_FP_ESCAPED_AT_CALL = WATCHED_FP_ESCAPED };
+        }
+
+        /// A footprint stub's return (`Action::FpEscapeRestore`): the escape bit as it was at the
+        /// call, or set if a specification or a keep stored a pointer into the tracked object
+        /// (`WATCHED_FP_ESCAPED_KEPT`). Everything else that ran since the call is the frames of
+        /// the replaced function and of its contract's closures and helpers, which store the
+        /// call's own arguments in their own locals, and which end with the call.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpEscapeRestoreModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_escape_restore")]
+        fn watched_fp_escape_restore() {
+            if unsafe { WATCHED_FP_HAVOC_BYTES } >= core::mem::size_of::<*const u8>() {
+                unsafe { WATCHED_FP_ESCAPED_KEPT = true };
+            }
+            unsafe {
+                WATCHED_FP_ESCAPED = WATCHED_FP_ESCAPED_AT_CALL || WATCHED_FP_ESCAPED_KEPT;
+            }
+        }
+
+        /// A footprint stub havocs the `modifies` target at `ptr` (`Action::FpHavoc`, before
+        /// `write_any`): where the function could hold a pointer into the tracked object (a pointer
+        /// of its call points into it, or it is a global), the target's bytes count toward
+        /// `WATCHED_FP_HAVOC_BYTES`. A target of unknown size counts as large.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpHavocModel"]
+        fn watched_fp_havoc<T: MetaSized>(ptr: *const T) {
+            if (wfp_calls!(spec) != 0) || unsafe { WATCHED_FP_X_INERT } {
+                return;
+            }
+            if (wfp!().a_count > 0) || unsafe { WATCHED_FP_X_GLOBAL } {
+                // A match, not `Option::unwrap_or`: CBMC's contract instrumentation would
+                // instrument that function of `core`, which then gets no write set here.
+                let size = match super::mem::checked_size_of_raw(ptr) {
+                    Some(size) => size,
+                    None => usize::MAX,
+                };
+                unsafe {
+                    WATCHED_FP_HAVOC_BYTES =
+                        core::intrinsics::saturating_add(WATCHED_FP_HAVOC_BYTES, size)
+                };
+            }
+        }
+
+        /// Whether the gate's check of the escape bit passes at a footprint stub's call: no
+        /// pointer into the tracked object was stored in memory before the call
+        /// (`WATCHED_FP_ESCAPED_AT_CALL`), whether or not a pointer of the call points into it:
+        /// the function may load a stored pointer through memory that its arguments reach, under
+        /// a type that holds no pointer, and access the tracked object through it, which no
+        /// proof's run with the harness's own stored values covers. Emitted next to the check of
+        /// globals.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpGateEscapeOkModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_gate_escape_ok")]
+        fn watched_fp_gate_escape_ok() -> bool {
+            (wfp_calls!(spec) != 0) || !unsafe { WATCHED_FP_ESCAPED_AT_CALL }
+        }
+
+        /// Whether the gate's check of globals passes at a footprint stub's call: no pointer of the
+        /// call points into the tracked object, or that object is not a global
+        /// (`FootprintState::global_hit`). The compiler emits it next to the gate's check, in the
+        /// ungated mode where the gate may pass; outside specification mode only, where the
+        /// gate's check fails anyway.
+        #[kanitool::fn_marker = "WatchedFpGateGlobalOkModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_gate_global_ok")]
+        fn watched_fp_gate_global_ok() -> bool {
+            (wfp_calls!(spec) != 0) || !wfp!().global_hit
+        }
+
+        /// Whether a footprint stub's gate check passes: in the ungated mode (`ungated`), where the
+        /// call's placement is one the footprint's proof covered (`watched_fp_args_end`), outside
+        /// the proof of another footprint, and not while a specification is evaluated: a stub in
+        /// a contract clause skips its events, but its postcondition's assumption still cuts the
+        /// executions of the program that runs the clause.
         #[kanitool::fn_marker = "WatchedFpGateOkModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_gate_ok")]
-        fn watched_fp_gate_ok(lift_gate: bool) -> bool {
+        fn watched_fp_gate_ok(ungated: bool) -> bool {
             let f = wfp!();
             // The fragment the stub soundness proof covers: no pointer created from an integer
             // exists, and no pointer into the tracked allocation was exposed before the first
@@ -1099,15 +1910,21 @@ macro_rules! kani_aliasing_footprint {
             // Nor any loop head that havocked carried tags: the theorem's events are a program's,
             // and such a head is an abstraction of many.
             let fragment = fragment & !f.loop_havocked;
+            // Nor the head of any loop with a contract, whether or not it carries tags
+            // (`WATCHED_PAST_LOOP_HEAD`): on the path that reaches the code after the loop from
+            // the head's havoc, the stores and the exposures of the iterations after the first
+            // never ran, so neither the escape bit nor the mark of an exposure before the first
+            // stub (`exposed_before_stub`) sees them.
+            let fragment = fragment & !fp_past_loop_head();
             // A stub inside a call of the target of a footprint proof runs from the proof's
-            // havoc, and the proof's end check relies on what it does: the theorem behind
-            // lifting the gate starts from the monitor's initial state and does not cover that.
+            // havoc, and the proof's end check relies on what it does: the theorem behind the
+            // ungated mode starts from the monitor's initial state and does not cover that.
             let outside_proof = f.depth == 0;
             // The stub's checks end here.
             if wfp_calls!(spec) == 0 {
                 f.stub_checks = false;
             }
-            (wfp_calls!(spec) == 0) & lift_gate & f.covered & fragment & outside_proof
+            (wfp_calls!(spec) == 0) & ungated & f.covered & f.e_ok & fragment & outside_proof
         }
 
         /// The generated pointer harness made `ptr` for the `i`-th of the pointers it generates
@@ -1119,6 +1936,7 @@ macro_rules! kani_aliasing_footprint {
         fn watched_fp_gen_note(ptr: *const u8, buf: *const u8, i: u8, window: usize) {
             let f = wfp!();
             f.g_buf = super::mem::pointer_object(buf);
+            f.g_lo = super::mem::pointer_offset(buf);
             f.g_window = window;
             f.g_active = true;
             let k = i as usize;
@@ -1149,8 +1967,34 @@ macro_rules! kani_aliasing_footprint {
             if !f.g_active || super::mem::pointer_object(ptr) != f.g_buf {
                 return false;
             }
+            // The window starts `g_lo` bytes into the buffer: a byte before it is past it too.
             let offset = super::mem::pointer_offset(ptr);
+            if offset < f.g_lo {
+                return true;
+            }
+            let offset = offset - f.g_lo;
             (offset > f.g_window) || (size > f.g_window - offset)
+        }
+
+        /// Whether that query asks about bytes outside the live allocation that `ptr` points
+        /// into. The compiler covers the answer next to `watched_fp_gen_extent`'s, and the record
+        /// counts a generated proof that reaches it for no instantiation, for the
+        /// separate-allocations case too: the separate cover's allocations end where their
+        /// pointees or ranges do (`fp_sep_tight`), and a caller's need not.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "WatchedFpGenOutsideModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_gen_outside")]
+        fn watched_fp_gen_outside(ptr: *const (), size: usize) -> bool {
+            let offset = super::mem::pointer_offset(ptr);
+            // SAFETY: `arith_offset` only computes the address of the object's first byte.
+            let base = unsafe {
+                core::intrinsics::arith_offset(
+                    ptr as *const u8,
+                    core::intrinsics::wrapping_sub(0, offset as isize),
+                )
+            };
+            let live = unsafe { super::mem::is_allocated(base as *const (), 0) };
+            live & !unsafe { super::mem::is_allocated(ptr, size) }
         }
 
         /// The placement of the `count` pointers that the generated pointer harness made for a
@@ -1246,7 +2090,8 @@ macro_rules! kani_aliasing_footprint {
                 | ((n > 7) && (objs[7] == obj))
         }
 
-        /// One pointer of the target's arguments, at `ptr`.
+        /// One pointer of the target's arguments, at `ptr`: alone in its allocation; its pointee's
+        /// size, for the extents of that allocation at the end of the snapshot (`fp_sep_tight`).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedFpSepModel"]
         fn watched_fp_sep<T: MetaSized>(ptr: *const T) {
@@ -1259,8 +2104,88 @@ macro_rules! kani_aliasing_footprint {
             if fp_sep_seen(&f.sep_objs, f.sep_n, obj) {
                 f.sep_ok = false;
             }
-            f.sep_objs[f.sep_n as usize] = obj;
+            // A pointer into a global: the function's body can name the global, so the proof's
+            // executions with it do not stand for a caller's executions with a pointer into one
+            // of its own allocations.
+            if super::mem::is_global_object(obj) {
+                f.sep_ok = false;
+            }
+            let k = f.sep_n as usize;
+            f.sep_objs[k] = obj;
+            f.sep_ptrs[k] = ptr as *const u8;
+            match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => f.sep_size[k] = size,
+                None => f.sep_ok = false,
+            }
             f.sep_n = f.sep_n + 1;
+        }
+
+        /// Whether the allocation of the `k`-th pointer argument of the top-level call
+        /// (`watched_fp_sep`) starts at it and ends where its pointee or the last range of the
+        /// footprint in it ends, as the snapshot of that call saw them (`fp_x_note`). A caller's
+        /// allocation holds those bytes (the stub's range check, and the pointee's in its extent
+        /// check), so it starts no later and ends no earlier: an access or a pointer offset out of
+        /// the caller's allocation is out of this one, and a query of Kani's memory predicates
+        /// inside this one is inside the caller's (one outside an allocation voids the proof,
+        /// `watched_fp_gen_outside`). The ungated mode's separate-allocations case relies on it
+        /// (`watched_fp_extent_end`).
+        fn fp_sep_tight(f: &FootprintState, k: usize) -> bool {
+            if k >= f.sep_n as usize {
+                return true;
+            }
+            let obj = f.sep_objs[k];
+            let size = f.sep_size[k];
+            let slot = fp_x_slot(f, obj);
+            let end = if (slot < FP_MAX_SEP) && (f.x_end[slot] > size) { f.x_end[slot] } else { size };
+            // An empty pointee, without a range of the footprint in its object, is never tight:
+            // no memory predicate tells an empty allocation at the pointer from a larger one that
+            // the pointer sits inside, and a pointer offset is checked against the whole
+            // allocation.
+            if end == 0 {
+                return false;
+            }
+            let thin = f.sep_ptrs[k] as *const ();
+            (super::mem::pointer_offset(f.sep_ptrs[k]) == 0)
+                & unsafe { super::mem::is_allocated(thin, end) }
+                & !unsafe { super::mem::is_allocated(thin, core::intrinsics::saturating_add(end, 1)) }
+        }
+
+        /// The extents of the separate cover, at the end of the snapshot of the top-level call
+        /// (`watched_fp_sim_end`): every pointer argument's allocation tight (`fp_sep_tight`),
+        /// and no range of the footprint in more objects than the notes hold.
+        fn fp_sep_tight_all(f: &FootprintState) -> bool {
+            // Unrolled over the `FP_MAX_SEP` pointers: a loop here would take the harness's
+            // unwinding bound.
+            !f.x_over
+                & fp_sep_tight(f, 0)
+                & fp_sep_tight(f, 1)
+                & fp_sep_tight(f, 2)
+                & fp_sep_tight(f, 3)
+                & fp_sep_tight(f, 4)
+                & fp_sep_tight(f, 5)
+                & fp_sep_tight(f, 6)
+                & fp_sep_tight(f, 7)
+        }
+
+        /// Whether the top-level call's pointer arguments each had an allocation that started at
+        /// it and ended where its pointee or the footprint's last range in it ended
+        /// (`fp_sep_tight_all`, at the end of its snapshot): the compiler adds it to the separate
+        /// cover at the call's return (`kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER`).
+        #[kanitool::fn_marker = "WatchedFpSepTightModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_sep_tight")]
+        fn watched_fp_sep_tight() -> bool {
+            wfp!().sep_tight
+        }
+
+        /// Whether the generated pointer harness put none of the pointers it makes for this call
+        /// of the proof's target in its buffer (`watched_fp_gen_note`): all of them are the
+        /// harness's own. The compiler takes it at the call's entry, with the separate check
+        /// (`Action::FpSepEnd`), for the cover of its return that the separate case must not
+        /// satisfy (`kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX`).
+        #[kanitool::fn_marker = "WatchedFpSepOwnModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_sep_own")]
+        fn watched_fp_sep_own() -> bool {
+            wfp!().g_in == 0
         }
 
         /// A pointer of the target's arguments that the instrumentation cannot find: the check
@@ -1739,19 +2664,19 @@ macro_rules! kani_aliasing_footprint {
             }
         }
 
-        /// A pointer created from an integer: where the gate is lifted (not in this version),
-        /// undecided after a footprint stub began (the stub soundness proof covers no pointer
-        /// created from an integer after a stub).
+        /// A pointer created from an integer: in the ungated mode, after a footprint stub began,
+        /// undecided (the stub soundness proof covers no pointer created from an integer after a
+        /// stub).
         fn fp_note_int_pointer() {
             // Idle: no stub, and the gate is not lifted.
             if fp_idle() {
                 return;
             }
             let f = wfp!();
-            if f.lift_gate & f.stubbed {
+            if f.ungated & f.stubbed {
                 super::unsupported(
                     "Kani's aliasing checks cannot check a pointer created from an integer after a \
-                     footprint stub, where the gate of footprint stubs is lifted",
+                     footprint stub, in the ungated mode of footprints",
                 );
             }
         }
@@ -1797,10 +2722,10 @@ macro_rules! kani_aliasing_footprint {
         /// allocation's own tree, `FP_KEY_NONE` otherwise (it is in every relation).
         const FP_KEY_NONE: u8 = 0x40;
 
-        const MSG_FP_LOOP_LIFTED_GATE: &str = "Kani's aliasing checks cannot check this loop \
-            where the gate of footprint stubs is lifted: the stub soundness proof covers no loop \
-            that carries pointers from one iteration to the next inside the proof of a footprint \
-            or after a footprint stub";
+        const MSG_FP_LOOP_UNGATED: &str = "Kani's aliasing checks cannot check this loop in the \
+            ungated mode of footprints: the stub soundness proof covers no loop that carries \
+            pointers from one iteration to the next inside the proof of a footprint or after a \
+            footprint stub";
 
         /// The head of a loop that carries pointers starts, after CBMC havocked the loop's write
         /// set: whether `W`, free where the loop started (`snapshot`), holds a node that an earlier
@@ -1813,10 +2738,10 @@ macro_rules! kani_aliasing_footprint {
                 return;
             }
             let f = wfp!();
-            // Where the gate is lifted (not in this version), not in a proof or after a stub: its
-            // theorem is about a program's events, which a loop head's abstraction is not.
-            if f.lift_gate & ((f.depth != 0) | f.stubbed) {
-                super::unsupported(MSG_FP_LOOP_LIFTED_GATE);
+            // Not in the ungated mode inside a proof or after a stub: the theorem of the ungated
+            // mode is about a program's events, which a loop head's abstraction is not.
+            if f.ungated & ((f.depth != 0) | f.stubbed) {
+                super::unsupported(MSG_FP_LOOP_UNGATED);
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
             // wrote.
@@ -2472,6 +3397,14 @@ macro_rules! kani_aliasing_footprint {
         #[kanitool::disable_checks(pointer)]
         fn fp_expose_stop() -> bool {
             unsafe { WATCHED_FP.stubbed | WATCHED_FP.loop_havocked | WATCHED_PAST_LOOP_HEAD }
+        }
+
+        /// Whether the head of a loop with a contract ran (`WATCHED_PAST_LOOP_HEAD`), for the
+        /// gate's fragment (`watched_fp_gate_ok`). It reads the flag directly, with the pointer
+        /// checks off, as `fp_expose_stop` does.
+        #[kanitool::disable_checks(pointer)]
+        fn fp_past_loop_head() -> bool {
+            unsafe { WATCHED_PAST_LOOP_HEAD }
         }
 
         /// Whether the state is still idle (`FootprintState::idle`): its fields hold their initial

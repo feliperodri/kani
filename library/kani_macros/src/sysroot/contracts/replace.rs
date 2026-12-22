@@ -227,7 +227,7 @@ impl<'a> ContractConditionsHandler<'a> {
             }
             ContractConditionsData::Footprint { footprint } => {
                 // The stub: its start first (mark 3: its covers, the checks of a stub that cannot
-                // be relied on, and the gate's check), before the
+                // be relied on, and in the gated mode the gate's check), before the
                 // preconditions, which may panic or assume and so end an execution before
                 // anything else of the stub runs, on every path into the stub (a direct call, a
                 // function pointer, `dyn`, a closure). Then, before the value havoc, the

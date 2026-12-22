@@ -1,14 +1,14 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
+// kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z aliasing-footprints-ungated -Z unstable-options --cbmc-args --object-bits 12
 
 //! Control flow that stays inside the clauses of a function with a footprint. The contract macros
 //! reject a `?` or `return` that would leave a clause, but not one inside a closure of the clause,
 //! such as the closure of a postcondition. They cannot see a `return` that a macro expands to: the
 //! preconditions, the `old` values and the footprint's conditions and ranges are evaluated in
 //! closures of their own, where it only ends the clause, with its value. The stub and the proof
-//! evaluate the clauses alike, so the proof verifies, and the caller that uses the stub fails only
-//! at the stub's gate (GATED). The proof is a generated pointer harness.
+//! evaluate the clauses alike, so the proof and the caller that uses the stub are both verified.
+//! The proof is a generated pointer harness, which the ungated mode requires.
 
 macro_rules! true_if {
     ($c:expr) => {{

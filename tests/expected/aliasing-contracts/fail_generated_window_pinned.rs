@@ -1,6 +1,6 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --harness aliased --cbmc-args --object-bits 12
+// kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z aliasing-footprints-ungated -Z unstable-options --harness aliased --cbmc-args --object-bits 12
 
 //! The generated window counts a `&mut T` argument as protected only where its entry retag
 //! protects it: `T: Unpin` and `T: UnsafeUnpin`. `W` is `Unpin` by a manual impl but holds a

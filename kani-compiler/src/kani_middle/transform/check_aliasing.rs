@@ -72,14 +72,14 @@ use crate::kani_middle::{
 };
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::{TyCtxt, TypingEnv, Unnormalized};
-use rustc_public::abi::{FieldsShape, FnAbi, Scalar, TagEncoding, VariantsShape};
+use rustc_public::abi::{FieldsShape, FnAbi, Scalar, TagEncoding, ValueRepr, VariantsShape};
 use rustc_public::mir::alloc::{AllocId, GlobalAlloc};
 use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
 use rustc_public::mir::{
-    AggregateKind, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
+    AggregateKind, BasicBlock, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
     NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
-    SourceInfo, Statement, StatementKind, Terminator, TerminatorKind, UnwindAction,
+    SourceInfo, Statement, StatementKind, Terminator, TerminatorKind, UnOp, UnwindAction,
     VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
@@ -296,6 +296,19 @@ const MSG_FP_RECURSION_INNER: &str = "Kani's aliasing checks cannot check this i
 const MSG_FP_TOP_MODE: &str = "Kani's aliasing checks cannot check this call of the function whose \
     footprint the harness proves: Kani's contract instrumentation does not check the function's \
     contract at this call, so its proof would not run";
+/// A call of the proof's target that would start a second contract check
+/// (`kani::internal::SECOND_CHECK`): the check of an earlier call ended before it.
+const MSG_FP_SECOND_CHECK: &str = "Kani's aliasing checks cannot check this call of the function \
+    whose footprint the harness proves: the contract check of an earlier call ended before this \
+    call, which would start a second check, and Kani checks the contract of only one call per \
+    harness (a second call by the harness, or a call from code that runs after the check, such as \
+    the drop of an argument)";
+/// A first contract check that starts on an instance of the proof's target whose frame Kani does
+/// not enforce in the harness (`kani::internal::UNENFORCED_CHECK`).
+const MSG_FP_UNENFORCED_CHECK: &str = "Kani's aliasing checks cannot check this call of the \
+    function whose footprint the harness proves: the contract check starts on an instance of the \
+    function whose `modifies` clause Kani does not enforce in this harness, which enforces the \
+    clause of one instance only (the one nearest the harness on its call graph)";
 /// The stub of a re-entry where fewer than two calls of the proof's target are running.
 const MSG_FP_RECURSION_DEPTH: &str = "Kani's aliasing checks cannot check this stub of a recursive \
     function: it runs outside an inner call of the function whose footprint the harness proves";
@@ -304,6 +317,15 @@ const MSG_FP_RECURSION_HAVOC: &str = "Kani's aliasing checks cannot check this i
     recursive function: its stub may not produce every value of its type, or its clauses may \
     assume or write, which could cut the executions of the proof";
 /// A recursive function whose footprint keeps pointers or frees memory (not supported yet).
+const MSG_LOOP_CONTRACT_EFFECT: &str = "Kani's aliasing checks cannot check this function: the \
+    evaluation of a clause of a loop contract in it (the invariant, or the code of a \
+    `loop_modifies`, `loop_decreases`, `on_entry` or `prev` clause) may write memory, assume, \
+    allocate, or call a function outside Rust or without a body, which the program, which never \
+    evaluates the clause, does not do";
+const MSG_LOOP_CONTRACT_SHOULD_PANIC: &str = "Kani's aliasing checks cannot check this function in \
+    a harness that expects a panic (`kani::should_panic`): a clause of a loop contract in it may \
+    panic, and its panic would count as the expected one, while the program never evaluates the \
+    clause";
 const MSG_FP_RECURSION_KEEPS: &str = "Kani's aliasing checks cannot check the footprint of a \
     recursive function that keeps pointers (`returns`, `stores`) or frees memory (`frees`)";
 const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
@@ -316,12 +338,25 @@ const MSG_FP_PLACEMENT: &str = "Kani's aliasing checks cannot check this call th
     stub replaces: the footprint writes memory that two of its unprotected pointer arguments \
     reach, a placement that only the generated pointer harness (`#[kani::pointer_harness]`) \
     checks";
+/// The gate's check of globals (`watched_fp_gate_global_ok`): a pointer of the call points into a
+/// global, which the function's body can name without the pointer.
+const MSG_FP_GATE_GLOBAL: &str = "Footprint stub used: the aliasing checks rely on a function's \
+    footprint here, and a pointer of the call points into a global (a static, a thread-local, or \
+    the allocation of a constant or a literal), which the function can name without it: no proof \
+    of the footprint covers that placement (the footprint gate)";
+/// The gate's check of the escape bit (`watched_fp_gate_escape_ok`): a pointer into the tracked
+/// allocation was stored in memory before the call, where the function's body may load it
+/// through memory that its arguments reach, whether or not a pointer of the call points there.
+const MSG_FP_GATE_ESCAPED: &str = "Footprint stub used: the aliasing checks rely on a function's \
+    footprint here, and a pointer into an allocation was stored in memory before the call, where \
+    the function may load it and access the allocation through it: no proof of the footprint \
+    covers that (the footprint gate)";
 const MSG_FP_GATE: &str = "Footprint stub used: the aliasing checks rely on a function's \
     footprint here, and footprint stubs are not proved sound yet (the footprint gate)";
-/// The gate's exclusion list (`kani_macros`' `Footprint::gate_exclusions`, whose `EXCLUDE_*`
-/// bits these are, in its order): what keeps a footprint's stubs gated where the gate is lifted
-/// (which this version does not do), for the gate's message there. The last reasons are the checks'
-/// own, which the macros never set: a function that may call itself (`FP_EXCLUDE_RECURSIVE`,
+/// The ungated mode's exclusion list (`kani_macros`' `Footprint::ungated_exclusions`, whose
+/// `EXCLUDE_*` bits these are, in its order): what keeps a footprint's stubs gated in the ungated
+/// mode, for the gate's message there. The last reasons are the checks' own, which the macros
+/// never set: a function that may call itself (`FP_EXCLUDE_RECURSIVE`,
 /// `FpStub::owner_recursive`), and one that may run a loop with a contract (`FP_EXCLUDE_LOOP`,
 /// `FpStub::owner_loops`).
 const FP_EXCLUSIONS: [(u16, &str); 8] = [
@@ -341,9 +376,9 @@ const FP_EXCLUSIONS: [(u16, &str); 8] = [
         "a loop with a contract (`#[kani::loop_invariant]`) in its function or a function it calls",
     ),
 ];
-/// The exclusion list's reason for the stub of a recursive function, whose gate is never lifted:
-/// inside the proof of its footprint the stub is the induction's hypothesis, and the stub
-/// soundness proof covers no other call of it.
+/// The exclusion list's reason for the stub of a recursive function, whose gate the ungated mode
+/// never lifts: inside the proof of its footprint the stub is the induction's hypothesis, and the
+/// stub soundness proof covers no other call of it.
 const FP_EXCLUDE_RECURSIVE: u16 = 64;
 /// The exclusion list's reason for the stub of a function that may run a loop with a contract:
 /// its proof's obligations pass through the loop's abstraction, the havoc of a state that the stub
@@ -356,12 +391,21 @@ const CONTRACT_MODE_REPLACE: u128 = 3;
 /// (`kani::internal::SIMPLE_CHECK`): the call that starts the check of the function under contract
 /// verification.
 const CONTRACT_MODE_CHECK: u128 = 2;
-/// The mark that ends a stub on the exclusion list, with the reasons in its low bits
-/// (`kani_macros`' `MARK_GATE_EXCLUDED`).
+/// The mode `SECOND_CHECK` of `kani::internal::contract_check_mode`
+/// (`kani::internal::SECOND_CHECK`): a call that would start a second check, after the check of an
+/// earlier call ended. Kani's contract instrumentation fails verification there.
+const CONTRACT_MODE_SECOND_CHECK: u128 = 6;
+/// The mode `UNENFORCED_CHECK` of `kani::internal::contract_check_mode`
+/// (`kani::internal::UNENFORCED_CHECK`): the first check starts on an instance whose `modifies`
+/// clause the contract instrumentation does not enforce. Kani's contract instrumentation fails
+/// verification there.
+const CONTRACT_MODE_UNENFORCED_CHECK: u128 = 7;
+/// The mark that ends a stub on the ungated mode's exclusion list, with the reasons in its low
+/// bits (`kani_macros`' `MARK_GATE_EXCLUDED`).
 const FP_MARK_GATE_EXCLUDED: u8 = 0x80;
 
-/// The gate's message for a stub on the exclusion list where the gate is lifted (not in this
-/// version), for the reasons `reasons` (bits of `FP_EXCLUSIONS`; an unknown bit is named as such).
+/// The gate's message in the ungated mode for the stub of a footprint on its exclusion list,
+/// for the reasons `reasons` (bits of `FP_EXCLUSIONS`; an unknown bit is named as such).
 fn fp_excluded_gate_msg(reasons: u16) -> String {
     let mut names: Vec<&str> =
         FP_EXCLUSIONS.iter().filter(|(bit, _)| reasons & bit != 0).map(|(_, name)| *name).collect();
@@ -372,12 +416,12 @@ fn fp_excluded_gate_msg(reasons: u16) -> String {
     let list = match names.split_last() {
         Some((last, [])) => last.to_string(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => "an item that the stub soundness proof does not cover".to_string(),
+        None => "an item the ungated mode does not cover".to_string(),
     };
     format!(
         "Footprint stub used: the aliasing checks rely on a function's footprint here, and the \
-         gate is not lifted for a footprint with {list}, whose stubs are not proved sound yet \
-         (the footprint gate)"
+         ungated mode does not lift the gate of a footprint with {list}, whose stubs are not \
+         proved sound yet (the footprint gate)"
     )
 }
 const MSG_FP_CONDITIONAL: &str = "Footprint stub used whose proof replaced functions with \
@@ -478,12 +522,15 @@ pub struct AliasingPass {
     /// Without `-Z aliasing-footprints`, the function with a footprint whose proof this unit runs
     /// (`footprint_unchecked`): its harnesses fail closed.
     pub footprint_unchecked: Option<String>,
-    /// Lifting the gate, which this version does not do (`footprints_lift_gate`): a footprint
-    /// stub's gate check passes where the call's placement is one its proof covered.
-    pub footprints_lift_gate: bool,
+    /// The ungated mode (`-Z aliasing-footprints-ungated`): a footprint stub's gate check passes
+    /// where the call's placement is one its proof covered.
+    pub footprints_ungated: bool,
     /// A harness of the unit expects a panic (`footprints_should_panic`): no footprint stub passes
     /// its gate there.
     pub footprints_should_panic: bool,
+    /// The checks of values that run with the aliasing checks (`value_checks`), which decide what
+    /// a footprint stub's value havocs must produce (`stub_havoc_complete`).
+    pub value_checks: ValueChecks,
     /// The `kani_loop_modifies` bindings of the body being transformed, with the register
     /// function of their loop (from the loop contract pass, `note_loop_modifies_bindings`).
     pub loop_bindings: Vec<(Local, Instance)>,
@@ -498,6 +545,25 @@ pub struct AliasingPass {
     pub contracts_original: bool,
     /// The results of `ReadOnlyCheck` for the functions it read, by function.
     pub read_only_cache: HashMap<Instance, bool>,
+}
+
+/// The checks of values that Kani runs besides the aliasing checks: of valid values
+/// (`-Z valid-value-checks`) and of initialization (`-Z uninit-checks`). With them, a body's
+/// output that a value havoc does not produce is undefined behavior Kani reports where it is
+/// read: a byte pattern invalid for the target's type, or an uninitialized byte.
+#[derive(Debug, Clone, Copy)]
+pub struct ValueChecks {
+    pub valid: bool,
+    pub uninit: bool,
+}
+
+/// The checks of values of this run (`ValueChecks`).
+pub fn value_checks(queries: &QueryDb) -> ValueChecks {
+    let checks = &queries.args().ub_check;
+    ValueChecks {
+        valid: checks.contains(&ExtraChecks::Validity),
+        uninit: checks.contains(&ExtraChecks::Uninit),
+    }
 }
 
 /// Whether `unit` replaces function bodies: stubs, or a harness that replaces functions by their
@@ -653,11 +719,15 @@ pub fn footprints_should_panic(unit: &CodegenUnit) -> bool {
     })
 }
 
-/// Whether footprint stubs whose call placement their proof covered count as verified: never in
-/// this version, whatever the compiler's arguments say (kani-driver rejects the flag, and the
-/// user's `RUSTFLAGS` must not lift the gate either).
-pub fn footprints_lift_gate(_queries: &QueryDb) -> bool {
-    false
+/// Whether footprint stubs whose call placement their proof covered count as verified
+/// (`-Z aliasing-footprints-ungated`).
+pub fn footprints_ungated(queries: &QueryDb) -> bool {
+    footprints_enabled(queries)
+        && queries
+            .args()
+            .unstable_features
+            .iter()
+            .any(|feature| feature == "aliasing-footprints-ungated")
 }
 
 /// What the crate's `proof_for_contract` harnesses prove about a function with a footprint.
@@ -931,7 +1001,7 @@ impl TransformPass for AliasingPass {
         let replacement = contract_replacement(tcx, instance);
         let mut fp = self.footprint_context(tcx, instance, replacement);
         if let Some(stub) = &mut fp.stub {
-            stub.havoc_complete = stub_havoc_complete(tcx, &body);
+            stub.havoc_complete = stub_havoc_complete(tcx, &body, self.value_checks);
             stub.clause_assumes = stub_clause_effects(tcx, &body);
         }
         let body =
@@ -966,6 +1036,7 @@ impl TransformPass for AliasingPass {
             instrumenter.release_spec_addresses(&body);
         }
         instrumenter.automatic_footprint = automatic_footprint_target(tcx, instance);
+        instrumenter.stub_start = stub_start;
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -1049,9 +1120,9 @@ struct FpContext {
     /// the closures and helpers, and are not retags of the function either.
     machinery: bool,
     /// The body is a function that a footprint stub replaces in this unit: at its entry, after
-    /// its entry retags, the placement check for lifting the gate (not done in this version) runs
-    /// on its pointer arguments, with the window of the generated pointer harnesses that prove it
-    /// at this instantiation (0 if none, `Action::FpArg`).
+    /// its entry retags, the placement check of the ungated mode runs on its pointer arguments,
+    /// with the window of the generated pointer harnesses that prove it at this instantiation
+    /// (0 if none, `Action::FpArg`).
     stub_args: Option<u64>,
     /// The body is contract machinery of the function whose footprint the unit proves, and that
     /// function may call itself (`reenters`): its re-entries run its stub
@@ -1088,21 +1159,21 @@ struct FpStub {
     /// The function is generic (for the message when no harness proves the footprint).
     generic: bool,
     /// Every value havoc of the replacement can produce every value of its type
-    /// (`stub_havoc_complete`): only then may the gate be lifted (not in this version).
+    /// (`stub_havoc_complete`): the ungated mode passes the gate only then.
     havoc_complete: bool,
     /// The replacement's clauses may reach `kani::assume`, other than the assumption of the
     /// postconditions, or may write memory outside its own frames (`stub_clause_effects`): the
-    /// gate is never lifted then.
+    /// ungated mode never passes the gate then.
     clause_assumes: bool,
     /// The instantiation the stub replaces, as the covers name it (`fp_owner_instance_id`).
     instance_id: String,
     /// The function may call itself (`reenters`, with the unit's stubs): its proof relies on its
-    /// own stub at its inner calls, which the stub soundness proof does not cover, so the gate is
-    /// never lifted (`FP_EXCLUDE_RECURSIVE`). Lifting it needs the recursion of the proofs' own
-    /// units, whose stubs may differ.
+    /// own stub at its inner calls, which the stub soundness proof does not cover, so the ungated
+    /// mode never passes the gate (`FP_EXCLUDE_RECURSIVE`). Passing it needs the recursion of the
+    /// proofs' own units, whose stubs may differ.
     owner_recursive: bool,
     /// The function, or a function it may call, runs a loop with a contract
-    /// (`may_run_loop_contract`): the gate is never lifted (`FP_EXCLUDE_LOOP`).
+    /// (`may_run_loop_contract`): the ungated mode never passes the gate (`FP_EXCLUDE_LOOP`).
     owner_loops: bool,
 }
 
@@ -1353,11 +1424,15 @@ impl AliasingPass {
     /// the answer (`kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER`). The record does not count a
     /// generated proof whose results satisfy it: the buffer's extent is not a caller's, so a
     /// clause that sees it can cut, at a placement, executions that a caller's state runs, and
-    /// the placement covers cannot tell.
+    /// the placement covers cannot tell. The same for bytes outside the allocation the query's
+    /// pointer points into (`watched_fp_gen_outside`, `FOOTPRINT_PROOF_OUTSIDE_COVER`), for the
+    /// separate-allocations case too: the separate cover's allocations end where their pointees do.
     fn cover_extent_queries(&self, body: &mut MutableBody) {
         let hook = self.kani_functions[&KaniFunction::Hook(KaniHook::IsAllocated)];
         let extent_def = self.kani_functions[&KaniFunction::Model(KaniModel::WatchedFpGenExtent)];
         let extent = Instance::resolve(extent_def, &GenericArgs(vec![])).unwrap();
+        let outside_def = self.kani_functions[&KaniFunction::Model(KaniModel::WatchedFpGenOutside)];
+        let outside = Instance::resolve(outside_def, &GenericArgs(vec![])).unwrap();
         let cover_def = self.kani_functions[&KaniFunction::Hook(KaniHook::FootprintCover)];
         let cover = Instance::resolve(cover_def, &GenericArgs(vec![])).unwrap();
         let calls: Vec<usize> = (0..body.blocks().len())
@@ -1396,6 +1471,25 @@ impl AliasingPass {
                 &mut source,
                 InsertPosition::Before,
                 vec![Operand::Move(Place::from(beyond)), msg],
+                ret,
+            );
+            // And whether it asks about bytes outside the allocation it points into, which the
+            // separate cover's allocations end at (`watched_fp_gen_outside`).
+            let out = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+            body.insert_call(
+                &outside,
+                &mut source,
+                InsertPosition::Before,
+                vec![copy(&args[0]), copy(&args[1])],
+                Place::from(out),
+            );
+            let msg = body.new_str_operand(kani_metadata::FOOTPRINT_PROOF_OUTSIDE_COVER, span);
+            let ret = unit_place(body, span);
+            body.insert_call(
+                &cover,
+                &mut source,
+                InsertPosition::Before,
+                vec![Operand::Move(Place::from(out)), msg],
                 ret,
             );
         }
@@ -1445,6 +1539,26 @@ impl AliasingPass {
             &mut source,
             InsertPosition::Before,
         );
+        // The window of `n` bytes at the buffer's start or at its end (`footprint_gen_buffer`):
+        // some execution of the proof has each generated pointer's allocation start where its
+        // pointee does, and some has it end there, as a caller's allocation may.
+        let window_def = self.kani_functions[&KaniFunction::Model(KaniModel::FootprintGenBuffer)];
+        let window_fn = Instance::resolve(window_def, &GenericArgs(vec![])).unwrap();
+        let window_ptr = body.new_local(
+            Ty::new_ptr(Ty::unsigned_ty(UintTy::U8), Mutability::Mut),
+            span,
+            Mutability::Mut,
+        );
+        let buf_size = body.new_uint_operand((words * 16) as u128, UintTy::Usize, span);
+        let window_len = body.new_uint_operand(n as u128, UintTy::Usize, span);
+        body.insert_call(
+            &window_fn,
+            &mut source,
+            InsertPosition::Before,
+            vec![Operand::Copy(Place::from(buf_ptr)), buf_size, window_len],
+            Place::from(window_ptr),
+        );
+        let buf_ptr = window_ptr;
         // The calls are found again by their terminator: inserting before one moves it to a new
         // block.
         for bb in calls {
@@ -1508,7 +1622,7 @@ impl AliasingPass {
             }
             body.replace_terminator(&source, terminator);
             // After the call returns: the generated proof of `n` bytes returned from a call of
-            // this instantiation (for the proof record of a later version that lifts the gate).
+            // this instantiation (the ungated mode's record needs it for placements in the window).
             if let Some(callee) = callee {
                 let cover_def = self.kani_functions[&KaniFunction::Hook(KaniHook::FootprintCover)];
                 let cover = Instance::resolve(cover_def, &GenericArgs(vec![])).unwrap();
@@ -1709,8 +1823,8 @@ fn footprint_args_generated(
 /// `Instrumenter::is_unpin`: a manual `Unpin` impl on a type that holds a `PhantomPinned` does not
 /// make its `&mut` protected), `&T` with `T: Freeze` (the stub's placement check does not count
 /// it). Its pointee must also hold no pointers: the generated pointer harness places the
-/// reference, not the pointers stored in its pointee, which the placement check for lifting the
-/// gate (not done in this version) counts as pointers it does not generate (`stored_pointers`).
+/// reference, not the pointers stored in its pointee, which the ungated mode's placement check
+/// counts as pointers it does not generate (`stored_pointers`).
 fn protected_reference<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
     use rustc_middle::ty::TyKind as InternalTyKind;
     let typing_env = TypingEnv::fully_monomorphized();
@@ -2014,6 +2128,63 @@ enum Action {
     /// `guard` has its variant. `outlives_frame` if the memory may outlive the function, so that
     /// the tag must outlive it too.
     StoreTag { place: Place, tag: TagValue, guard: Guard, outlives_frame: bool },
+    /// The ungated mode's escape bit: the pointer at `place` was just stored in memory, or is
+    /// about to be converted into a union value (if every place of `guard` has its variant). If
+    /// it points into the tracked object, the bit is set (`watched_fp_escape`). `frame`: the
+    /// store's place is a local of this function, which dies with its frame (a footprint stub's
+    /// return forgets what its own frames stored, `Action::FpEscapeRestore`). `meta`: the place is
+    /// a `dyn` pointer, whose metadata word is checked too.
+    FpEscape { place: Place, guard: Guard, frame: bool, meta: bool },
+    /// The ungated mode's placement check of a word of a footprint stub's argument that may carry
+    /// a pointer's provenance that `Action::FpArg` does not count: word `word` at `place` (a
+    /// function pointer's, or the metadata of a `dyn` pointer), if every place of `guard` has its
+    /// variant (`watched_fp_arg_word`).
+    FpArgWord { place: Place, word: u64, guard: Guard },
+    /// A footprint stub's havoc of the `modifies` target at `ptr` (`watched_fp_havoc`).
+    FpHavoc { ptr: Operand },
+    /// A pointer of a stubbed call whose pointee the footprint's proof covered with values of its
+    /// type only: the placement is unknown unless the pointee holds one (`watched_fp_arg_valid`).
+    FpArgValid { ptr: Place },
+    /// The range of an item of a stubbed call's footprint (elements `lo..hi` of `elem_ty`, `unit`
+    /// 1, or bytes `lo..hi`, `unit` 2, from `ptr`) where the footprint's proof covered it with
+    /// values of the elements' type only: the placement is not covered unless each element it
+    /// touches holds one (`watched_fp_range_valid`).
+    FpRangeValid { ptr: Place, pointee: Ty, elem_ty: Ty, lo: Operand, hi: Operand, unit: u8 },
+    /// The same for a range whose elements' values the checks cannot tell (`ValueCheck::Unknown`):
+    /// the placement is not covered (`watched_fp_range_unknown`).
+    FpRangeUnknown,
+    /// The value of the argument `local` of a stubbed call, which the footprint's proof covered
+    /// with values of its type only: the placement is unknown unless it holds one (as
+    /// `FpArgValid`, through the argument's address).
+    FpArgValueValid { local: Local },
+    /// The length of the slice reference at `ptr`, an argument's pointer, whose elements have
+    /// `elem` bytes: the placement is unknown unless its pointee fits in `isize::MAX` bytes, as
+    /// a reference's must (`watched_fp_len_valid`).
+    FpArgLenValid { ptr: Place, elem: u64 },
+    /// The return of the function whose footprint the unit proves: its result must be a value of
+    /// its type, which its stubs' havoc stands for (`watched_fp_result_valid`).
+    FpResultValid,
+    /// The same for a value whose pointers the paths cannot list: the bit is set.
+    FpEscapeUnknown { frame: bool },
+    /// The ungated mode's escape bit where bytes are copied from `ptr` without their type: the
+    /// bit is set where `ptr` is in a global whose initial data points into the tracked object
+    /// (`watched_fp_escape_idata`).
+    FpEscapeIdata { ptr: Operand },
+    /// The same for a read of `place`, behind a pointer, of a value that holds a union, whose
+    /// copy keeps the bytes of the union, pointers included.
+    FpEscapeIdataPlace { place: Place },
+    /// The return of a footprint stub (its replacement closure): the escape bit goes back to its
+    /// value at the call (`Action::FpEscapeAtCall`), with what the stub's specifications and keeps
+    /// stored since (`watched_fp_escape_restore`). The rest was stored by the frames of the
+    /// replaced function and of its contract's closures and helpers, which end with the call.
+    FpEscapeRestore,
+    /// The ungated mode's escape bit where a footprint stub's keep stores a kept pointer, which
+    /// outlives the stub (`watched_fp_escape_keep`).
+    FpEscapeKeep { place: Place },
+    /// The call of a function that a footprint stub replaces, before the function's own stores
+    /// (its arguments whose address is taken, the closures of its contract): the escape bit as
+    /// the caller left it, which the gate checks (`watched_fp_escape_at_call`).
+    FpEscapeAtCall,
     /// Memory at `ptr` is written without tags: forget every tag stored in its object.
     ForgetTags { ptr: Operand },
     /// Memory may be written without instrumentation: forget every stored tag.
@@ -2212,8 +2383,8 @@ enum Action {
     /// replaces, at `site`: the driver fails the harness if an execution reaches the call and none
     /// returns from it, since the stub's postcondition then makes every later check vacuous.
     FpCover { returned: bool, site: String },
-    /// The start of the placement check of a call that a footprint stub replaces, for lifting the
-    /// gate (which this version does not do), in the replaced function's body.
+    /// The start of the placement check of a call that a footprint stub replaces (the ungated
+    /// mode, `-Z aliasing-footprints-ungated`), in the replaced function's body.
     FpArgsBegin,
     /// One pointer of the arguments of that call, with its tag: whether it points into the
     /// tracked object, where, and whether the generated pointer harness generates it. `ptr` is
@@ -2226,7 +2397,8 @@ enum Action {
     /// footprint the unit proves.
     FpAssume { on: bool },
     /// The start of the check, at the top-level call of the function whose footprint the unit
-    /// proves, that each pointer of its arguments is alone in its allocation.
+    /// proves, that each pointer of its arguments is alone in its allocation, at its start, and
+    /// that the allocation ends where the pointee or the footprint's last range in it ends.
     FpSepBegin,
     /// One pointer of those arguments (`None` for one the check cannot find, which fails it).
     FpSep { ptr: Option<Place> },
@@ -2295,7 +2467,10 @@ enum Action {
     /// Recursion: the mode `mode` of a call of the proof's target was just picked
     /// (`kani::internal::contract_check_mode`). The top-level call (status 1) must start the check
     /// (`SIMPLE_CHECK`), whose closure runs the proof, and an inner call (status 2) must be a
-    /// re-entry that the target's stub replaces (`REPLACE`): any other mode fails closed.
+    /// re-entry that the target's stub replaces (`REPLACE`): any other mode fails closed, and
+    /// stops the execution. The modes by which Kani's contract instrumentation fails a call
+    /// (`SECOND_CHECK`, `UNENFORCED_CHECK`) fail with their own messages, before the others, since
+    /// the instrumentation's own check of them comes after this one.
     FpReentry { mode: Place },
 }
 
@@ -2398,6 +2573,10 @@ struct Instrumenter<'a, 'tcx> {
     /// For the same function: whether this call has each pointer of its arguments alone in its
     /// allocation (`Action::FpSepEnd`), for the cover at its return.
     fp_sep: Option<Local>,
+    /// For the same function: whether this call's pointers are all the harness's own, none in
+    /// the generated pointer harness's buffer (`Action::FpSepEnd`), for the cover at its return
+    /// that the separate case must not satisfy.
+    fp_sep_own: Option<Local>,
     /// For a body that brackets contract clauses: the depth of specification mode at its entry
     /// (`Action::SpecDepth`).
     spec_depth: Option<Local>,
@@ -2419,6 +2598,9 @@ struct Instrumenter<'a, 'tcx> {
     automatic_footprint: Option<String>,
     /// The name of the instrumented function, for the covers around footprint stubs.
     name: String,
+    /// The body starts a footprint stub (the replacement closure that holds the stub's start):
+    /// in the ungated mode, it returns with `Action::FpEscapeRestore`.
+    stub_start: bool,
 }
 
 impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
@@ -2480,6 +2662,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             fp_status: None,
             fp_reentry: false,
             fp_sep: None,
+            fp_sep_own: None,
             spec_depth: None,
             fp_gate_ran: None,
             fp_keeps_ran: None,
@@ -2487,11 +2670,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             instance_id: instance_cover_id(instance),
             proof_harness: false,
             automatic_footprint: None,
+            stub_start: false,
         }
     }
 
     fn run(mut self, body: &mut MutableBody, is_harness: bool) {
         let span = body.blocks()[0].terminator.source_info.span;
+        let loop_effects = loop_contract_effects(self.tcx, body);
+        let loop_should_panic =
+            self.pass.footprints_should_panic && loop_contract_present(self.tcx, body);
         self.proof_harness = is_harness && self.fp.proof_unit;
         // A body that brackets contract clauses (`enter_contract_clause_guard`, which only the
         // contract macros may call) must leave specification mode as it found it: a bracket
@@ -2511,6 +2698,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             self.fp_status =
                 Some(body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Mut));
             self.fp_sep = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
+            self.fp_sep_own = Some(body.new_local(Ty::bool_ty(), span, Mutability::Mut));
             self.fp_reentry = body.blocks().iter().any(|block| match &block.terminator.kind {
                 TerminatorKind::Call { func, .. } => direct_callee(body, func).is_some_and(|f| {
                     KaniFunction::try_from(f)
@@ -3363,7 +3551,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // Recursion: a recursive function whose footprint keeps pointers or frees memory fails
         // closed in its proof and at the stubs of its inner calls there (the induction covers
         // neither yet). Its stubs at the calls of other functions are the usual ones with keeps or
-        // `frees`, whose gate is never lifted (`FpStub::owner_recursive`).
+        // `frees`, which never pass the gate of the ungated mode (`FpStub::owner_recursive`).
         let keeps_or_frees = self.fp.owner_recursive
             && self.fp.stub.as_ref().is_none_or(|stub| stub.recursion)
             && work.iter().flat_map(|(_, before, after)| before.iter().chain(after)).any(
@@ -3396,6 +3584,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // tags in use, picks up the tags of its pointer arguments and gives every other pointer
         // local the unknown tag.
         let mut source = SourceInstruction::Terminator { bb: 0 };
+        // A function that a footprint stub replaces, in the ungated mode: the escape bit at the
+        // call, before anything this function stores (`Action::FpEscapeAtCall`).
+        if self.fp.stub_args.is_some() && self.pass.footprints_ungated {
+            self.insert(body, Action::FpEscapeAtCall, &mut source, InsertPosition::Before);
+        }
         if let Some(depth) = self.spec_depth {
             self.insert(body, Action::SpecDepth { depth }, &mut source, InsertPosition::Before);
         }
@@ -3407,7 +3600,24 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let msg = MSG_FP_RECURSION_KEEPS.to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
+        // A loop whose contract's clauses have an effect fails closed where the function starts,
+        // whether or not the loop runs (`loop_contract_effects`).
+        if loop_effects {
+            let msg = MSG_LOOP_CONTRACT_EFFECT.to_string();
+            self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+        }
+        // In a unit with a harness that expects a panic, any loop contract: a clause that panics or
+        // fails a check would pass for the expected panic and cut the run.
+        if loop_should_panic {
+            let msg = MSG_LOOP_CONTRACT_SHOULD_PANIC.to_string();
+            self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+        }
         if is_harness {
+            // Once per execution: a harness that the run calls as a function fails closed here
+            // rather than start the checks over (`aliasing_run_start`).
+            let start = self.model(KaniModel::AliasingRunStart, vec![]);
+            let ret = unit_place(body, span);
+            body.insert_call(&start, &mut source, InsertPosition::Before, vec![], ret);
             let init = self.model(KaniModel::AliasingInitialize, vec![]);
             let ret = unit_place(body, span);
             // The watched-tag monitor's version and number of exposure slots (`watched_config`),
@@ -3424,8 +3634,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             if self.fp.enabled {
                 let init = self.model(KaniModel::WatchedFpInit, vec![]);
                 let ret = unit_place(body, span);
-                let lift_gate = bool_operand(self.pass.footprints_lift_gate, span);
-                body.insert_call(&init, &mut source, InsertPosition::Before, vec![lift_gate], ret);
+                let ungated = bool_operand(self.pass.footprints_ungated, span);
+                body.insert_call(&init, &mut source, InsertPosition::Before, vec![ungated], ret);
             }
             // The harness of a footprint proof: kani-driver fails it if no execution reaches the
             // proof's end check (`kani_metadata::FOOTPRINT_PROOF_HARNESS_COVER`).
@@ -3700,21 +3910,41 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .filter(|((key_local, _), _)| *key_local == local)
                 .map(|((_, path), tag_local)| (path.clone(), TagValue::Local(*tag_local)))
                 .collect();
-            if tags.is_empty() {
+            // An argument whose address is taken reaches memory at the function's entry.
+            let ty = body.locals()[local].ty;
+            let in_memory = !tags.is_empty() || self.in_memory.contains(&local);
+            if !(in_memory && self.stores_value(ty, &tags)) {
                 continue;
             }
             let mut actions = vec![];
-            self.store_tags(&Place::from(local), body.locals()[local].ty, tags, &mut actions);
+            self.store_tags(&Place::from(local), ty, tags, &mut actions);
             for action in actions {
                 self.insert(body, action, &mut source, InsertPosition::Before);
             }
         }
-        // A function that a footprint stub replaces: the placement check for lifting the gate
-        // (which this version does not do) on the pointers of its arguments, and on those stored
-        // in their pointees (`stored_pointers`), after their entry retags and once the tags of
-        // those whose address is taken are in shadow memory (`Action::FpArg`).
+        // A function that a footprint stub replaces: the placement check of the ungated mode on
+        // the pointers of its arguments, and on those stored in their pointees
+        // (`stored_pointers`), after their entry retags and once the tags of those whose address
+        // is taken are in shadow memory (`Action::FpArg`).
         if let Some(window) = self.fp.stub_args {
             self.insert(body, Action::FpArgsBegin, &mut source, InsertPosition::Before);
+            // The generated pointer harness has one buffer: it covers byte by byte the pointee of
+            // one raw pointer argument, not of two in separate allocations of the caller. So the
+            // window exempts a pointer from the check of its pointee's value (`fp_input_valid`)
+            // only where no other argument pointer could be exempt with it.
+            let window_ptrs =
+                (1..=body.arg_count())
+                    .filter(|local| {
+                        let ty = body.locals()[*local].ty;
+                        generated_pointer(ty)
+                            && ty.kind().builtin_deref(true).is_some_and(|deref| {
+                                deref.ty.layout().is_ok_and(|layout| {
+                                    layout.shape().size.bytes() as u64 <= window
+                                }) && value_check(self.tcx, deref.ty, false) != ValueCheck::None
+                            })
+                    })
+                    .count();
+            let exempt = if window_ptrs == 1 { window } else { 0 };
             for local in 1..=body.arg_count() {
                 let ty = body.locals()[local].ty;
                 for path in self.flat_paths(ty) {
@@ -3732,16 +3962,27 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         .unwrap_or(1);
                     let generated = path.is_empty() && generated_pointer(ty);
                     let ptr = if pointee.is_some() { ptr } else { None };
+                    let valid = ptr.as_ref().and_then(|ptr| {
+                        self.fp_input_valid(body, ptr, if generated { exempt } else { 0 })
+                    });
+                    let length =
+                        ptr.as_ref().and_then(|ptr| self.fp_len_valid(body, ty, &path, ptr));
                     self.insert(
                         body,
                         Action::FpArg { tag, ptr, generated, align },
                         &mut source,
                         InsertPosition::Before,
                     );
+                    for check in valid.into_iter().chain(length) {
+                        self.insert(body, check, &mut source, InsertPosition::Before);
+                    }
                     // The pointers stored in its pointee, which no harness generates.
                     for stored in self.stored_pointers(body, &Place::from(local), ty, &path) {
                         let action = match stored {
                             Some((tag, ptr, align)) => {
+                                if let Some(valid) = self.fp_input_valid(body, &ptr, 0) {
+                                    self.insert(body, valid, &mut source, InsertPosition::Before);
+                                }
                                 Action::FpArg { tag, ptr: Some(ptr), generated: false, align }
                             }
                             None => Action::FpArg {
@@ -3754,9 +3995,58 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         self.insert(body, action, &mut source, InsertPosition::Before);
                     }
                 }
-                // A pointer that the paths do not list (in a union, too deep, past the path
-                // bound) is not counted: the argument is unknown, and the call stays GATED.
-                if !self.flat_paths_complete(ty) {
+                // The argument's own value, where it is no pointer (a pointer's is the placement's):
+                // the proof's harness covers it with values of its type only, and a caller may
+                // pass others, which the body can branch on.
+                if let Some(check) = self.fp_value_valid(local, ty) {
+                    self.insert(body, check, &mut source, InsertPosition::Before);
+                }
+                // The words of the argument's value that may carry a pointer's provenance and that
+                // `FpArg` does not count: its function pointers, and the metadata of its `dyn`
+                // pointers (`Action::FpArgWord`). Only the ungated mode's gate may pass.
+                let word_paths =
+                    if self.pass.footprints_ungated { self.prov_paths(ty) } else { vec![] };
+                for path in word_paths {
+                    let (place, guard) = match self.path_place_from(&Place::from(local), ty, &path)
+                    {
+                        Some(found) => found,
+                        None => {
+                            self.insert(
+                                body,
+                                Action::FpArg {
+                                    tag: TagValue::Const(UNKNOWN_TAG),
+                                    ptr: None,
+                                    generated: false,
+                                    align: 1,
+                                },
+                                &mut source,
+                                InsertPosition::Before,
+                            );
+                            continue;
+                        }
+                    };
+                    let leaf = place.ty(body.locals()).ok();
+                    let word = match leaf {
+                        Some(leaf) if is_fn_ptr(leaf) => Some(0),
+                        Some(leaf) if self.is_dyn_wide(leaf) => Some(1),
+                        Some(_) => None,
+                        None => Some(0),
+                    };
+                    if let Some(word) = word {
+                        self.insert(
+                            body,
+                            Action::FpArgWord { place, word, guard },
+                            &mut source,
+                            InsertPosition::Before,
+                        );
+                    }
+                }
+                // A value that the paths do not list (in a union, too deep, past the path bound,
+                // of a kind the walk does not enter) is not counted: the argument is unknown, and
+                // the call stays GATED.
+                if !self.flat_paths_complete(ty)
+                    || (self.pass.footprints_ungated && !self.prov_complete(ty, false))
+                {
                     self.insert(
                         body,
                         Action::FpArg {
@@ -3774,8 +4064,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
         // The function whose footprint the unit proves: whether its top-level call has each pointer
         // of its arguments, and each one stored in their pointees (`stored_pointers`), alone in its
-        // allocation, a cover for a later version that lifts the gate (where at most one pointer
-        // points into the tracked object, its placement check assumes the proof had such a call).
+        // allocation, at its start, the allocation ending where the pointee or the footprint's last
+        // range in it ends, a cover that the ungated mode's record requires (where at most one
+        // pointer points into the tracked object, its placement check and its extent check assume
+        // the proof had such a call).
         if self.fp_status.is_some() {
             self.insert(body, Action::FpSepBegin, &mut source, InsertPosition::Before);
             for local in 1..=body.arg_count() {
@@ -4093,7 +4385,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             Some(_) => (if self.is_unpin(pointee) { 1 } else { 0 }, 0),
         };
-        vec![Action::FpItem {
+        let generated = own_value && suffix.is_empty() && generated_pointer(holder_ty);
+        let valid = (phase == 1)
+            .then(|| self.fp_range_valid(&ptr, pointee, &args[1], &args[2], unit))
+            .flatten();
+        let item = Action::FpItem {
             phase: phase as u8,
             ptr,
             pointee,
@@ -4109,8 +4405,47 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             psize,
             align,
             source: source as u8,
-            generated: own_value && suffix.is_empty() && generated_pointer(holder_ty),
-        }]
+            generated,
+        };
+        std::iter::once(item).chain(valid).collect()
+    }
+
+    /// The check that the elements a range of a stubbed call's footprint touches hold values of
+    /// their type (`Action::FpRangeValid`), in the ungated mode, through every source: a range of
+    /// elements or bytes (an item of the whole pointee is the pointee's, which the placement
+    /// check's lowering checks, `fp_input_valid`) whose elements have invalid byte patterns. The
+    /// elements are those of the source's pointee for an array or a slice, else the pointee
+    /// itself: past the pointee, the proof's harness put there what it chose, of that type at
+    /// best. Where the checks cannot tell the elements' values (`ValueCheck::Unknown`), the
+    /// placement is not covered (`Action::FpRangeUnknown`).
+    fn fp_range_valid(
+        &self,
+        ptr: &Place,
+        pointee: Ty,
+        lo: &Operand,
+        hi: &Operand,
+        unit: u8,
+    ) -> Option<Action> {
+        if !self.pass.footprints_ungated || !matches!(unit, 1 | 2) {
+            return None;
+        }
+        let elem_ty = match pointee.kind().rigid() {
+            Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => *elem,
+            Some(RigidTy::Str) => return None,
+            _ => pointee,
+        };
+        match value_check(self.tcx, elem_ty, false) {
+            ValueCheck::None => None,
+            ValueCheck::Exact => Some(Action::FpRangeValid {
+                ptr: ptr.clone(),
+                pointee,
+                elem_ty,
+                lo: lo.clone(),
+                hi: hi.clone(),
+                unit,
+            }),
+            ValueCheck::Unknown => Some(Action::FpRangeUnknown),
+        }
     }
 
     /// The size of the element of a footprint range in `unit`s (see `footprint_item`) over a
@@ -4356,6 +4691,52 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// Whether a value of type `ty` may hold a pointer of any kind (a reference or a raw pointer,
     /// a `Box`'s included), unions and closures included: `true` past `depth` levels, and for
     /// types whose content is not known here (trait objects, coroutines, foreign types).
+    /// Whether a value of `ty` may hold a union (past `depth` levels, or in a type whose fields
+    /// it cannot list, it may): its typed copies keep the bytes of the union, which may hold a
+    /// pointer that no pointer path lists.
+    fn may_hold_union(&self, ty: Ty, depth: usize) -> bool {
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let fields: Vec<Ty> = match internal.kind() {
+            K::Adt(def, _) if def.is_union() => return true,
+            K::Bool
+            | K::Char
+            | K::Int(_)
+            | K::Uint(_)
+            | K::Float(_)
+            | K::Str
+            | K::Never
+            | K::FnDef(..)
+            | K::FnPtr(..)
+            | K::RawPtr(..)
+            | K::Ref(..) => return false,
+            K::Tuple(tys) => {
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
+            }
+            K::Adt(def, args) => {
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+            }
+            K::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                .collect(),
+            K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
+                vec![normalize(Unnormalized::new(*inner))]
+            }
+            _ => return true,
+        };
+        if fields.is_empty() {
+            return false;
+        }
+        depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_union(field_ty, depth - 1))
+    }
+
     fn may_hold_pointer(&self, ty: Ty, depth: usize) -> bool {
         if is_pointer(ty) {
             return true;
@@ -4399,16 +4780,280 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         depth == 0 || fields.into_iter().any(|field_ty| self.may_hold_pointer(field_ty, depth - 1))
     }
 
+    /// The ungated mode's paths to the values inside a value of type `ty` that may carry a
+    /// pointer's provenance and that the checks read as one pointer word (`is_prov_leaf`): the
+    /// pointers of `flat_paths`, in its order and within its bounds, and the function pointers,
+    /// which a `transmute` lets hold any pointer. `prov_complete` says whether they are all of
+    /// them. Each case of the type's kind is listed, so that a new kind fails to compile.
+    fn prov_paths(&self, ty: Ty) -> Vec<Vec<PathElem>> {
+        let mut out = vec![];
+        self.prov_walk(ty, vec![], MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, &mut out);
+        out
+    }
+
+    fn prov_walk(
+        &self,
+        ty: Ty,
+        prefix: Vec<PathElem>,
+        depth: usize,
+        max_paths: usize,
+        out: &mut Vec<Vec<PathElem>>,
+    ) {
+        if out.len() >= max_paths || (depth == 0 && !is_prov_leaf(ty)) {
+            return;
+        }
+        if is_prov_leaf(ty) {
+            out.push(prefix);
+            return;
+        }
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let mut push = |elems: Vec<PathElem>, field_ty: Ty| {
+            let mut path = prefix.clone();
+            path.extend(elems);
+            self.prov_walk(field_ty, path, depth - 1, max_paths, out);
+        };
+        match internal.kind() {
+            K::Tuple(tys) => {
+                for (index, field_ty) in tys.iter().enumerate() {
+                    push(vec![PathElem::Field(index)], normalize(Unnormalized::new(field_ty)));
+                }
+            }
+            K::Adt(def, args) if !def.is_union() => {
+                for (variant_index, variant) in def.variants().iter_enumerated() {
+                    for (field_index, field) in variant.fields.iter_enumerated() {
+                        let mut elems = vec![];
+                        if def.is_enum() {
+                            elems.push(PathElem::Downcast(variant_index.as_usize()));
+                        }
+                        elems.push(PathElem::Field(field_index.as_usize()));
+                        push(elems, normalize(field.ty(self.tcx, *args)));
+                    }
+                }
+            }
+            K::Closure(_, args) => {
+                for (index, field_ty) in args.as_closure().upvar_tys().iter().enumerate() {
+                    push(vec![PathElem::Field(index)], normalize(Unnormalized::new(field_ty)));
+                }
+            }
+            K::Pat(inner, _) => {
+                push(vec![PathElem::Field(0)], normalize(Unnormalized::new(*inner)))
+            }
+            K::Array(elem, len) => {
+                let elem = normalize(Unnormalized::new(*elem));
+                let len = len.try_to_target_usize(self.tcx).unwrap_or(0);
+                for index in 0..len.min(max_paths as u64) {
+                    push(vec![PathElem::Index(index as usize)], elem);
+                }
+            }
+            // Leaves (`is_prov_leaf` took them), values without provenance, and values the paths
+            // do not enter: unions, unsized values, coroutines, and the kinds a monomorphic body
+            // does not have (`prov_complete` counts them as holding a pointer).
+            K::RawPtr(..)
+            | K::Ref(..)
+            | K::FnPtr(..)
+            | K::Bool
+            | K::Char
+            | K::Int(_)
+            | K::Uint(_)
+            | K::Float(_)
+            | K::Str
+            | K::Never
+            | K::FnDef(..)
+            | K::Adt(..)
+            | K::Foreign(_)
+            | K::Slice(_)
+            | K::Dynamic(..)
+            | K::UnsafeBinder(_)
+            | K::CoroutineClosure(..)
+            | K::Coroutine(..)
+            | K::CoroutineWitness(..)
+            | K::View(..)
+            | K::Alias(..)
+            | K::Param(_)
+            | K::Bound(..)
+            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => {}
+        }
+    }
+
+    /// Whether `prov_paths(ty)` lists every value inside a value of type `ty` that may carry a
+    /// pointer's provenance: nothing that may (`may_carry_provenance`) is past the bounds, in an
+    /// array past them, unsized, a coroutine, or of a kind the walk does not enter. With
+    /// `unions`, a union counts as listed (the escape bit sees the pointers converted into it);
+    /// without, a union with bytes may hold any pointer. Each case of the type's kind is listed.
+    fn prov_complete(&self, ty: Ty, unions: bool) -> bool {
+        let mut count = 0;
+        self.prov_complete_at(ty, MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, unions, &mut count)
+    }
+
+    fn prov_complete_at(
+        &self,
+        ty: Ty,
+        depth: usize,
+        max_paths: usize,
+        unions: bool,
+        count: &mut usize,
+    ) -> bool {
+        if *count >= max_paths || (depth == 0 && !is_prov_leaf(ty)) {
+            return !self.may_carry_provenance(ty, MAX_RETAG_SEARCH_DEPTH);
+        }
+        if is_prov_leaf(ty) {
+            *count += 1;
+            return true;
+        }
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let all = |tys: Vec<Ty>, count: &mut usize| {
+            tys.into_iter().all(|field_ty| {
+                self.prov_complete_at(field_ty, depth - 1, max_paths, unions, count)
+            })
+        };
+        match internal.kind() {
+            K::Adt(def, _) if def.is_union() => unions || !self.may_carry_provenance(ty, 1),
+            K::Tuple(tys) => all(
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect(),
+                count,
+            ),
+            K::Adt(def, args) => all(
+                def.variants()
+                    .iter()
+                    .flat_map(|variant| variant.fields.iter())
+                    .map(|field| normalize(field.ty(self.tcx, *args)))
+                    .collect(),
+                count,
+            ),
+            K::Closure(_, args) => all(
+                args.as_closure()
+                    .upvar_tys()
+                    .iter()
+                    .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                    .collect(),
+                count,
+            ),
+            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(*inner))], count),
+            K::Array(elem, len) => {
+                let elem = normalize(Unnormalized::new(*elem));
+                let known_len = len.try_to_target_usize(self.tcx);
+                let len = known_len.unwrap_or(0);
+                let listed = all(vec![elem; len.min(max_paths as u64) as usize], count);
+                listed
+                    && !((known_len.is_none() || len > max_paths as u64)
+                        && self.may_carry_provenance(elem, MAX_RETAG_SEARCH_DEPTH))
+            }
+            K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) | K::Str | K::Never => true,
+            K::FnDef(..) => true,
+            // `is_prov_leaf` took them.
+            K::RawPtr(..) | K::Ref(..) | K::FnPtr(..) => true,
+            K::Foreign(_)
+            | K::Slice(_)
+            | K::Dynamic(..)
+            | K::UnsafeBinder(_)
+            | K::CoroutineClosure(..)
+            | K::Coroutine(..)
+            | K::CoroutineWitness(..)
+            | K::View(..)
+            | K::Alias(..)
+            | K::Param(_)
+            | K::Bound(..)
+            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => !self.may_carry_provenance(ty, MAX_RETAG_SEARCH_DEPTH),
+        }
+    }
+
+    /// Whether a value of type `ty` may carry a pointer's provenance (past `depth` levels it
+    /// may): a pointer, a function pointer, a union with bytes (a union keeps the bytes it is
+    /// given, provenance included), what holds one, and every kind whose values the checks cannot
+    /// list. Integers, floats, `bool`, `char` and `str` carry none: a typed copy at such a type
+    /// drops the provenance. Each case of the type's kind is listed.
+    fn may_carry_provenance(&self, ty: Ty, depth: usize) -> bool {
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let fields: Vec<Ty> = match internal.kind() {
+            K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) | K::Str | K::Never => {
+                return false;
+            }
+            K::FnDef(..) => return false,
+            K::RawPtr(..) | K::Ref(..) | K::FnPtr(..) => return true,
+            K::Adt(def, _) if def.is_union() => {
+                return ty.layout().map_or(true, |layout| layout.shape().size.bytes() != 0);
+            }
+            K::Tuple(tys) => {
+                tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
+            }
+            K::Adt(def, args) => {
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+            }
+            K::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .map(|field_ty| normalize(Unnormalized::new(field_ty)))
+                .collect(),
+            K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
+                vec![normalize(Unnormalized::new(*inner))]
+            }
+            K::Foreign(_)
+            | K::Dynamic(..)
+            | K::UnsafeBinder(_)
+            | K::CoroutineClosure(..)
+            | K::Coroutine(..)
+            | K::CoroutineWitness(..)
+            | K::View(..)
+            | K::Alias(..)
+            | K::Param(_)
+            | K::Bound(..)
+            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => return true,
+        };
+        if fields.is_empty() {
+            return false;
+        }
+        depth == 0
+            || fields.into_iter().any(|field_ty| self.may_carry_provenance(field_ty, depth - 1))
+    }
+
     /// Whether `flat_paths(ty)` lists every pointer a value of type `ty` may hold, raw pointers
     /// included: nothing that may hold one is past its depth or path bounds, in a union, an
     /// array past the bound, an unsized value, a coroutine or a type it does not walk. The walk
     /// is `pointer_paths`'s, in its order.
     fn flat_paths_complete(&self, ty: Ty) -> bool {
         let mut count = 0;
-        self.paths_complete(ty, MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, &mut count)
+        self.paths_complete(ty, MAX_PATH_DEPTH, MAX_PATHS_PER_LOCAL, false, &mut count)
     }
 
-    fn paths_complete(&self, ty: Ty, depth: usize, max_paths: usize, count: &mut usize) -> bool {
+    /// Whether the paths of `ty` within `depth` levels and `max_paths` paths list every pointer
+    /// it may hold; with `unions`, the pointers inside a union count as listed.
+    fn paths_complete(
+        &self,
+        ty: Ty,
+        depth: usize,
+        max_paths: usize,
+        unions: bool,
+        count: &mut usize,
+    ) -> bool {
+        if unions
+            && let rustc_middle::ty::TyKind::Adt(def, _) =
+                rustc_internal::internal(self.tcx, ty).kind()
+            && def.is_union()
+        {
+            return true;
+        }
         if *count >= max_paths || (depth == 0 && !is_pointer(ty)) {
             return !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH);
         }
@@ -4424,7 +5069,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         };
         let all = |tys: Vec<Ty>, count: &mut usize| {
             tys.into_iter()
-                .all(|field_ty| self.paths_complete(field_ty, depth - 1, max_paths, count))
+                .all(|field_ty| self.paths_complete(field_ty, depth - 1, max_paths, unions, count))
         };
         match internal.kind() {
             K::Tuple(tys) => all(
@@ -4466,21 +5111,125 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             | K::Never
             | K::FnDef(..)
             | K::FnPtr(..) => true,
-            // Unions, unsized values, trait objects, coroutines: `pointer_paths` lists none of
-            // their pointers.
-            _ => !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH),
+            // Unions, unsized values, trait objects, coroutines, the pointers that `is_pointer`
+            // took, and the kinds a monomorphic body does not have: `pointer_paths` lists none
+            // of their pointers. Each kind is listed, so that a new one fails to compile.
+            K::Adt(..)
+            | K::Foreign(_)
+            | K::Slice(_)
+            | K::RawPtr(..)
+            | K::Ref(..)
+            | K::UnsafeBinder(_)
+            | K::Dynamic(..)
+            | K::CoroutineClosure(..)
+            | K::Coroutine(..)
+            | K::CoroutineWitness(..)
+            | K::View(..)
+            | K::Alias(..)
+            | K::Param(_)
+            | K::Bound(..)
+            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH),
         }
     }
 
+    /// The check that the pointee of `ptr`, a pointer of a stubbed call, holds a value of its type
+    /// (`Action::FpArgValid`), where the footprint's proof covered it with values of its type
+    /// only: a caller may leave any bytes in memory, which the body can read through a cast pointer
+    /// and branch on, and the proof's harness writes `kani::any()` values there. The generated
+    /// pointer harness covers a raw pointer's pointee byte by byte where it fits in its `window`
+    /// (its buffer holds any bytes); a reference's, a `Box`'s, a raw pointer's past the window and
+    /// a pointer's stored in an argument's pointee (`window` 0) are the harness's own. A pointee
+    /// whose every byte pattern is a value needs no check (`havoc_complete` with `any_bytes`, or
+    /// `str`, whose bytes have no validity requirement); an unsized one that does counts as an
+    /// unknown pointer.
+    fn fp_input_valid(&self, body: &MutableBody, ptr: &Place, window: u64) -> Option<Action> {
+        let ptr_ty = ptr.ty(body.locals()).ok()?;
+        let pointee = ptr_ty.kind().builtin_deref(true)?.ty;
+        let unknown = Action::FpArg {
+            tag: TagValue::Const(UNKNOWN_TAG),
+            ptr: None,
+            generated: false,
+            align: 1,
+        };
+        let size = pointee
+            .layout()
+            .ok()
+            .filter(|layout| layout.shape().is_sized())
+            .map(|layout| layout.shape().size.bytes() as u64);
+        let Some(size) = size else {
+            let free = havoc_complete(self.tcx, pointee, true, 0)
+                || matches!(pointee.kind().rigid(), Some(RigidTy::Str));
+            return if free { None } else { Some(unknown) };
+        };
+        match value_check(self.tcx, pointee, false) {
+            ValueCheck::None => None,
+            _ if ptr_ty.kind().is_raw_ptr() && size <= window => None,
+            ValueCheck::Exact => Some(Action::FpArgValid { ptr: ptr.clone() }),
+            ValueCheck::Unknown => Some(unknown),
+        }
+    }
+
+    /// The check of the value of the argument `local`, of type `ty`, of a stubbed call (ungated
+    /// mode, `Action::FpArgValueValid`), unless it is a pointer or a `Box`, whose value is the
+    /// placement's: none where every byte pattern is a value, an unknown placement where the
+    /// checks cannot tell its values (its slice references count, as their lengths are checked at
+    /// their own paths, `fp_len_valid`).
+    fn fp_value_valid(&self, local: Local, ty: Ty) -> Option<Action> {
+        if !self.pass.footprints_ungated
+            || is_pointer(ty)
+            || matches!(ty.kind().rigid(), Some(RigidTy::Adt(def, _)) if def.is_box())
+        {
+            return None;
+        }
+        match value_check(self.tcx, ty, true) {
+            ValueCheck::None => None,
+            ValueCheck::Exact => Some(Action::FpArgValueValid { local }),
+            ValueCheck::Unknown => Some(Action::FpArg {
+                tag: TagValue::Const(UNKNOWN_TAG),
+                ptr: None,
+                generated: false,
+                align: 1,
+            }),
+        }
+    }
+
+    /// The check of the length of the pointer `ptr`, at `path` in an argument of type `ty`, of a
+    /// stubbed call (ungated mode, `Action::FpArgLenValid`), where it is a slice reference or a
+    /// `Box`'s slice pointer: a reference's pointee fits in `isize::MAX` bytes, which the proof's
+    /// harness never exceeds and the valid-value predicate does not check.
+    fn fp_len_valid(
+        &self,
+        body: &MutableBody,
+        ty: Ty,
+        path: &[PathElem],
+        ptr: &Place,
+    ) -> Option<Action> {
+        if !self.pass.footprints_ungated {
+            return None;
+        }
+        let ptr_ty = ptr.ty(body.locals()).ok()?;
+        if !ptr_ty.kind().is_ref() && !self.is_box_pointer(ty, path) {
+            return None;
+        }
+        let elem = match ptr_ty.kind().builtin_deref(true)?.ty.kind().rigid() {
+            Some(RigidTy::Slice(elem)) => elem.layout().ok()?.shape().size.bytes() as u64,
+            Some(RigidTy::Str) => 1,
+            _ => return None,
+        };
+        Some(Action::FpArgLenValid { ptr: ptr.clone(), elem })
+    }
+
     /// The pointers stored by value in the pointee of the pointer at `path` inside the argument
-    /// `base`, of type `ty`, for the placement check (`Action::FpArg`) and the proof's separate
-    /// cover (`Action::FpSep`), which lifting the gate needs (this version does not lift it). The
-    /// body can read them through the argument's own pointer without failing its proof, and compare
-    /// them with its other pointers, so they count as the arguments' own do: a proof whose harness
-    /// stored a pointer to a separate object there never runs a placement where the stored pointer
-    /// meets another pointer of the call. One level is enough: a pointer stored behind one of these
-    /// is read through a pointer whose tag the proof forgot (`aliasing_forget_all`), which fails as
-    /// undecided where its bytes are tracked.
+    /// `base`, of type `ty`, for the placement check of the ungated mode (`Action::FpArg`) and the
+    /// proof's separate cover (`Action::FpSep`). The body can read them through the argument's
+    /// own pointer without failing its proof, and compare them with its other pointers, so they
+    /// count as the arguments' own do: a proof whose harness stored a pointer to a separate
+    /// object there never runs a placement where the stored pointer meets another pointer of the
+    /// call. One level is enough: a pointer stored behind one of these is read through a
+    /// pointer whose tag the proof forgot (`aliasing_forget_all`), which fails as undecided
+    /// where its bytes are tracked.
     ///
     /// Each is the place of the stored pointer, behind the argument's pointer, with its tag (in
     /// shadow memory) and its pointee's alignment, where the argument's pointee is
@@ -5589,6 +6338,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         }
     }
 
+    /// The ungated mode's escape bit at a copy of bytes from `ptr` (`Action::FpEscapeIdata`).
+    fn escape_idata(&self, ptr: &Operand, actions: &mut Vec<Action>) {
+        if self.pass.footprints_ungated {
+            actions.push(Action::FpEscapeIdata { ptr: ptr.clone() });
+        }
+    }
+
     fn write(&self, body: &MutableBody, place: &Place, actions: &mut Vec<Action>) {
         if let Some(tag) = self.place_tag(body, place) {
             actions.push(Action::Access {
@@ -5624,9 +6380,31 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// The reads of evaluating `operand`: its place's evaluation (`eval_place`), then the read of
     /// the place.
     fn read_operand(&self, body: &MutableBody, operand: &Operand, actions: &mut Vec<Action>) {
+        // A constant that may hold a union carries the pointers of its allocation into whatever
+        // holds its value next, which need not be memory (a call's argument, a returned value):
+        // the escape bit is set where it may hold one, as the stores of a union value set it.
+        if let Operand::Constant(constant) = operand
+            && self.pass.footprints_ungated
+            && self.may_hold_union(constant.const_.ty(), MAX_RETAG_SEARCH_DEPTH)
+            && self.const_may_carry(constant)
+        {
+            actions.push(Action::FpEscapeUnknown { frame: false });
+        }
         if let Operand::Copy(place) | Operand::Move(place) = operand {
             self.eval_place(body, place, actions);
             self.read(body, place, actions);
+            // The ungated mode's escape bit: the copy of a value that holds a union, read behind
+            // a pointer (a global's memory is behind one), keeps the bytes of the union, pointers
+            // included (`Action::FpEscapeIdataPlace`). Not in `read`, which reborrows use too,
+            // and which leaves the access last for them to adjust.
+            if self.pass.footprints_ungated
+                && place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+                && place
+                    .ty(body.locals())
+                    .is_ok_and(|ty| self.may_hold_union(ty, MAX_RETAG_SEARCH_DEPTH))
+            {
+                actions.push(Action::FpEscapeIdataPlace { place: place.clone() });
+            }
         }
     }
 
@@ -6371,6 +7149,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         for ((local, path), tag_local) in paths {
             let ty = body.locals()[*local].ty;
             if let Some((place, guard)) = self.path_place(*local, ty, path) {
+                // The captured pointer is in memory now: the ungated mode's escape bit.
+                if self.pass.footprints_ungated {
+                    let meta = place.ty(&self.locals).is_ok_and(|leaf| self.is_dyn_wide(leaf));
+                    registers.push(Action::FpEscape {
+                        place: place.clone(),
+                        guard: guard.clone(),
+                        frame: false,
+                        meta,
+                    });
+                }
                 registers.push(Action::StoreTag {
                     place,
                     tag: TagValue::Local(*tag_local),
@@ -6522,6 +7310,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             ("memcpy" | "memmove", [dst, src, count]) => {
                 access(src, count, false, before);
                 access(dst, count, true, before);
+                self.escape_idata(src, before);
             }
             ("memcmp" | "bcmp", [a, b, count]) => {
                 access(a, count, false, before);
@@ -6553,10 +7342,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             "copy" | "copy_nonoverlapping" => {
                 self.access_count(body, &args[0], Some(&args[2]), false, actions);
                 self.access_count(body, &args[1], Some(&args[2]), true, actions);
+                self.escape_idata(&args[0], actions);
             }
             "volatile_copy_memory" | "volatile_copy_nonoverlapping_memory" => {
                 self.access_count(body, &args[1], Some(&args[2]), false, actions);
                 self.access_count(body, &args[0], Some(&args[2]), true, actions);
+                self.escape_idata(&args[1], actions);
             }
             "write_bytes" | "volatile_set_memory" => {
                 self.access_count(body, &args[0], Some(&args[2]), true, actions);
@@ -6573,9 +7364,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             "typed_swap_nonoverlapping" => {
                 self.access_count(body, &args[0], None, true, actions);
                 self.access_count(body, &args[1], None, true, actions);
+                self.escape_idata(&args[0], actions);
+                self.escape_idata(&args[1], actions);
             }
             "volatile_load" | "unaligned_volatile_load" => {
                 self.access_count(body, &args[0], None, false, actions);
+                self.escape_idata(&args[0], actions);
             }
             "volatile_store" | "unaligned_volatile_store" | "nontemporal_store" => {
                 self.access_count(body, &args[0], None, true, actions);
@@ -6590,6 +7384,23 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 self.access_count(body, &args[0], None, is_write, actions);
             }
             _ => {}
+        }
+        // The ungated mode's escape bit: the value that a storing intrinsic writes to memory
+        // (`escape_operand`). Other atomics write values computed from the old one.
+        let value = if name.starts_with("atomic_store") || name.starts_with("atomic_xchg") {
+            args.get(1)
+        } else if name.starts_with("atomic_cxchg") {
+            args.get(2)
+        } else if matches!(
+            name,
+            "volatile_store" | "unaligned_volatile_store" | "nontemporal_store"
+        ) {
+            args.get(1)
+        } else {
+            None
+        };
+        if let Some(value) = value {
+            self.escape_operand(body, value, actions);
         }
     }
 
@@ -6611,7 +7422,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     }
 
     /// The instrumentation after a write of a value of type `ty` to `place` in memory: forget the
-    /// tags in its bytes, then store the tags of the pointers it holds (`tags`, by path).
+    /// tags in its bytes, then store the tags of the pointers it holds (`tags`, by path). In the
+    /// ungated mode, the escape bit sees every pointer the value holds, whatever its tag
+    /// (`escape_actions`).
     fn store_tags(
         &self,
         place: &Place,
@@ -6619,7 +7432,35 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         tags: Vec<(Vec<PathElem>, TagValue)>,
         after: &mut Vec<Action>,
     ) {
+        self.store_tags_seen(place, ty, tags, false, after)
+    }
+
+    /// Whether a value of type `ty` that reaches memory, with the tags `tags` its paths list, needs
+    /// `store_tags`: where it has tags to store, and in the ungated mode for every sized value, whose
+    /// pointers the escape bit must see whether or not the paths list them (function pointers,
+    /// pointers past the paths' bounds, coroutines, unions). The one rule of the stores that run only
+    /// where they have something to store: an argument whose address is taken, at the function's
+    /// entry, and a local whose drop glue gets its address. Every other store runs `store_tags`
+    /// unconditionally.
+    fn stores_value(&self, ty: Ty, tags: &[(Vec<PathElem>, TagValue)]) -> bool {
+        !tags.is_empty() || (self.pass.footprints_ungated && self.is_sized(ty))
+    }
+
+    /// `store_tags`, where `seen` says that the escape bit already saw every pointer of the value
+    /// (`escape_seen`): then the store needs no escape of its own.
+    fn store_tags_seen(
+        &self,
+        place: &Place,
+        ty: Ty,
+        tags: Vec<(Vec<PathElem>, TagValue)>,
+        seen: bool,
+        after: &mut Vec<Action>,
+    ) {
         after.push(Action::ClearTags { place: place.clone() });
+        let frame = !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref));
+        if !seen {
+            self.escape_actions(place, ty, frame, after);
+        }
         for (suffix, tag) in tags {
             if matches!(tag, TagValue::Const(UNKNOWN_TAG)) {
                 continue;
@@ -6631,6 +7472,334 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 after.push(Action::StoreTag { place: ptr, tag, guard, outlives_frame });
             }
         }
+    }
+
+    /// The ungated mode's escape bit (`Action::FpEscape`) for the value of type `ty` at `place`,
+    /// just stored in memory or about to be converted into a union value: each pointer it holds,
+    /// by its paths, and the bit itself where the paths cannot list them all
+    /// (`escape_paths_complete`), a union's bytes among them. Nothing outside the ungated mode,
+    /// where the gate never passes.
+    /// `frame`: the value is stored in a local of this function (`Action::FpEscape`); a value
+    /// converted into a union is not (its later stores are not seen).
+    fn escape_actions(&self, place: &Place, ty: Ty, frame: bool, out: &mut Vec<Action>) {
+        if !self.pass.footprints_ungated {
+            return;
+        }
+        for suffix in self.prov_paths(ty) {
+            if let Some((ptr, guard)) = self.path_place_from(place, ty, &suffix) {
+                let meta = ptr.ty(&self.locals).is_ok_and(|leaf| self.is_dyn_wide(leaf));
+                out.push(Action::FpEscape { place: ptr, guard, frame, meta });
+            } else {
+                out.push(Action::FpEscapeUnknown { frame });
+            }
+        }
+        if !self.escape_paths_complete(ty) {
+            out.push(Action::FpEscapeUnknown { frame });
+        }
+        // The integers of a pointer's size or more: their bits can name an object (an address a
+        // program computed from a pointer), and a later read of the bytes as a pointer uses
+        // them, so the bit reads each such word as a pointer (and the second word of a
+        // 16-byte one).
+        let (words, complete) = self.int_word_paths(ty);
+        for suffix in words {
+            if let Some((word, guard)) = self.path_place_from(place, ty, &suffix) {
+                let meta = word.ty(&self.locals).is_ok_and(|leaf| {
+                    leaf.layout().is_ok_and(|layout| layout.shape().size.bytes() > 8)
+                });
+                out.push(Action::FpEscape { place: word, guard, frame, meta });
+            } else {
+                out.push(Action::FpEscapeUnknown { frame });
+            }
+        }
+        if !complete {
+            out.push(Action::FpEscapeUnknown { frame });
+        }
+    }
+
+    /// The paths to the integers of a pointer's size or more inside a value of type `ty`
+    /// (`is_int_word`), within the bounds of the paths, and whether they are all of them: a
+    /// value whose integers the walk cannot list (past its depth or path bounds, in a kind it
+    /// does not enter) counts as incomplete. A union's bytes are unknown to the escape bit
+    /// already (`escape_paths_complete`).
+    fn int_word_paths(&self, ty: Ty) -> (Vec<Vec<PathElem>>, bool) {
+        let mut out = vec![];
+        let complete = self.int_word_walk(ty, vec![], MAX_PATH_DEPTH, &mut out);
+        (out, complete)
+    }
+
+    fn int_word_walk(
+        &self,
+        ty: Ty,
+        prefix: Vec<PathElem>,
+        depth: usize,
+        out: &mut Vec<Vec<PathElem>>,
+    ) -> bool {
+        if is_int_word(ty) {
+            if out.len() >= MAX_PATHS_PER_LOCAL {
+                return false;
+            }
+            out.push(prefix);
+            return true;
+        }
+        use rustc_middle::ty::TyKind as K;
+        let internal = rustc_internal::internal(self.tcx, ty);
+        let typing_env = TypingEnv::fully_monomorphized();
+        let normalize = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+            rustc_internal::stable(self.tcx.normalize_erasing_regions(typing_env, field_ty))
+        };
+        let mut fields: Vec<(Vec<PathElem>, Ty)> = vec![];
+        match internal.kind() {
+            K::Tuple(tys) => {
+                for (index, field_ty) in tys.iter().enumerate() {
+                    fields.push((
+                        vec![PathElem::Field(index)],
+                        normalize(Unnormalized::new(field_ty)),
+                    ));
+                }
+            }
+            K::Adt(def, args) if !def.is_union() => {
+                for (variant_index, variant) in def.variants().iter_enumerated() {
+                    for (field_index, field) in variant.fields.iter_enumerated() {
+                        let mut elems = vec![];
+                        if def.is_enum() {
+                            elems.push(PathElem::Downcast(variant_index.as_usize()));
+                        }
+                        elems.push(PathElem::Field(field_index.as_usize()));
+                        fields.push((elems, normalize(field.ty(self.tcx, *args))));
+                    }
+                }
+            }
+            K::Closure(_, args) => {
+                for (index, field_ty) in args.as_closure().upvar_tys().iter().enumerate() {
+                    fields.push((
+                        vec![PathElem::Field(index)],
+                        normalize(Unnormalized::new(field_ty)),
+                    ));
+                }
+            }
+            K::Pat(inner, _) => {
+                fields.push((vec![PathElem::Field(0)], normalize(Unnormalized::new(*inner))))
+            }
+            K::Array(elem, len) => {
+                let elem = normalize(Unnormalized::new(*elem));
+                let Some(len) = len.try_to_target_usize(self.tcx) else { return false };
+                if len > MAX_PATHS_PER_LOCAL as u64 {
+                    return !self.may_hold_int_word(elem);
+                }
+                for index in 0..len {
+                    fields.push((vec![PathElem::Index(index as usize)], elem));
+                }
+            }
+            // No integer word, or one the escape bit sees otherwise: scalars (the words took
+            // theirs above), pointers (`prov_paths`), unions (unknown), and the kinds a sized
+            // monomorphic value does not have.
+            K::RawPtr(..)
+            | K::Ref(..)
+            | K::FnPtr(..)
+            | K::Bool
+            | K::Char
+            | K::Int(_)
+            | K::Uint(_)
+            | K::Float(_)
+            | K::Never
+            | K::FnDef(..)
+            | K::Adt(..) => return true,
+            // Values the walk does not enter.
+            K::Str
+            | K::Foreign(_)
+            | K::Slice(_)
+            | K::Dynamic(..)
+            | K::CoroutineClosure(..)
+            | K::Coroutine(..)
+            | K::CoroutineWitness(..)
+            | K::UnsafeBinder(_)
+            | K::View(..)
+            | K::Alias(..)
+            | K::Param(_)
+            | K::Bound(..)
+            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => return false,
+        }
+        if fields.is_empty() {
+            return true;
+        }
+        if depth == 0 {
+            return fields.iter().all(|(_, field_ty)| !self.may_hold_int_word(*field_ty));
+        }
+        let mut complete = true;
+        for (elems, field_ty) in fields {
+            let mut path = prefix.clone();
+            path.extend(elems);
+            complete &= self.int_word_walk(field_ty, path, depth - 1, out);
+        }
+        complete
+    }
+
+    /// Whether a value of type `ty` may hold an integer of a pointer's size or more, at any depth
+    /// (`int_word_walk`'s answer past its bounds): yes for every kind it does not list.
+    fn may_hold_int_word(&self, ty: Ty) -> bool {
+        let mut out = vec![];
+        !self.int_word_walk(ty, vec![], MAX_PATH_DEPTH, &mut out) || !out.is_empty()
+    }
+
+    /// Whether the pointer type `ty` is wide with a vtable for metadata: a pointer to `dyn
+    /// Trait`, or to a struct whose last field is one.
+    fn is_dyn_wide(&self, ty: Ty) -> bool {
+        let Some(pointee) = ty.kind().builtin_deref(true).map(|deref| deref.ty) else {
+            return false;
+        };
+        let internal = rustc_internal::internal(self.tcx, pointee);
+        let tail = self.tcx.struct_tail_for_codegen(internal, TypingEnv::fully_monomorphized());
+        matches!(tail.kind(), rustc_middle::ty::TyKind::Dynamic(..))
+    }
+
+    /// The escape bit after a read-modify-write of the atomic at `ptr` (`is_atomic_rmw`): the
+    /// value it left may name any object. A pointer's (`AtomicPtr`'s `fetch_or`, `fetch_xor`,
+    /// `fetch_byte_add`, ...) counts as an unknown store; an integer word is read as a pointer,
+    /// as a store of it is (`escape_actions`); a narrower integer names no object.
+    fn escape_rmw(&self, body: &MutableBody, ptr: &Operand, out: &mut Vec<Action>) {
+        if !self.pass.footprints_ungated {
+            return;
+        }
+        let pointee = ptr
+            .ty(body.locals())
+            .ok()
+            .and_then(|ty| ty.kind().builtin_deref(true).map(|deref| deref.ty));
+        let place = match ptr {
+            Operand::Copy(place) | Operand::Move(place) => {
+                let mut place = place.clone();
+                place.projection.push(ProjectionElem::Deref);
+                Some(place)
+            }
+            _ => None,
+        };
+        match (pointee, place) {
+            (Some(pointee), Some(place)) if !is_prov_leaf(pointee) => {
+                self.escape_actions(&place, pointee, false, out)
+            }
+            _ => out.push(Action::FpEscapeUnknown { frame: false }),
+        }
+    }
+
+    /// The escape bit for the value of `operand`, before it is converted into a union value or
+    /// stored by an intrinsic: the pointers of a place's value (`escape_actions`). A constant's
+    /// pointers are into globals, which the gate's check of globals covers.
+    fn escape_operand(&self, body: &MutableBody, operand: &Operand, out: &mut Vec<Action>) {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => match place.ty(body.locals()) {
+                Ok(ty) => self.escape_actions(place, ty, false, out),
+                Err(_) => out.push(Action::FpEscapeUnknown { frame: false }),
+            },
+            // A constant's pointers are into globals, which the check of globals covers only
+            // where a pointer of the call points into them: the bit is set where the constant
+            // may hold a pointer (`const_may_carry`), whatever the tracked object.
+            Operand::Constant(constant) => {
+                if self.pass.footprints_ungated && self.const_may_carry(constant) {
+                    out.push(Action::FpEscapeUnknown { frame: false });
+                }
+            }
+            // A `bool`.
+            Operand::RuntimeChecks(_) => {}
+        }
+    }
+
+    /// Whether the value of `constant` may hold a pointer's provenance: its type may carry one
+    /// (`may_carry_provenance`), and its allocation holds a pointer, or it is not evaluated yet.
+    fn const_may_carry(&self, constant: &ConstOperand) -> bool {
+        self.may_carry_provenance(constant.const_.ty(), MAX_RETAG_SEARCH_DEPTH)
+            && match constant.const_.kind() {
+                ConstantKind::Allocated(alloc) => !alloc.provenance.ptrs.is_empty(),
+                ConstantKind::ZeroSized => false,
+                ConstantKind::Ty(_) | ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => true,
+            }
+    }
+
+    /// The ungated mode's escape bit where pointers are converted into a union value, whose later
+    /// stores the pointer paths cannot list (`escape_actions`): the operands of a union's
+    /// aggregate, and the value that a transmute converts into a type whose paths are incomplete,
+    /// before the assignment; the value written into a union's field, after it.
+    fn union_escapes(
+        &self,
+        body: &MutableBody,
+        lhs: &Place,
+        lhs_ty: Ty,
+        rvalue: &Rvalue,
+        before: &mut Vec<Action>,
+        after: &mut Vec<Action>,
+    ) {
+        if !self.pass.footprints_ungated {
+            return;
+        }
+        match rvalue {
+            Rvalue::Aggregate(AggregateKind::Adt(def, ..), operands)
+                if def.kind() == AdtKind::Union =>
+            {
+                for operand in operands {
+                    self.escape_operand(body, operand, before);
+                }
+            }
+            Rvalue::Cast(CastKind::Transmute | CastKind::BoxDerefTransmute, operand, target)
+                if !self.prov_complete(*target, false) =>
+            {
+                self.escape_operand(body, operand, before);
+            }
+            // No conversion into a union value, or one into a type whose values the paths list:
+            // the stores of the value see its pointers (`store_tags`), and the reads of a
+            // constant that may hold a union see its provenance (`read_operand`).
+            Rvalue::Aggregate(..)
+            | Rvalue::Cast(..)
+            | Rvalue::AddressOf(..)
+            | Rvalue::BinaryOp(..)
+            | Rvalue::CheckedBinaryOp(..)
+            | Rvalue::CopyForDeref(..)
+            | Rvalue::Discriminant(..)
+            | Rvalue::Len(..)
+            | Rvalue::Ref(..)
+            | Rvalue::Repeat(..)
+            | Rvalue::ThreadLocalRef(..)
+            | Rvalue::UnaryOp(..)
+            | Rvalue::Use(..)
+            | Rvalue::Reborrow(..) => {}
+        }
+        if through_union_field(body, lhs) {
+            self.escape_actions(lhs, lhs_ty, false, after);
+        }
+    }
+
+    /// Whether the escape bit saw every pointer of the value that an assignment of `rvalue` stores,
+    /// before the store: a union's aggregate, whose one operand `union_escapes` escapes before the
+    /// assignment (the union's other bytes are uninitialized), and a constant, or a repeat of one,
+    /// whose allocation holds no pointer (`const_may_carry`). Every other value is escaped where
+    /// it is stored (`escape_actions`), and a union's bytes count as unknown there.
+    fn escape_seen(&self, rvalue: &Rvalue) -> bool {
+        match rvalue {
+            Rvalue::Aggregate(AggregateKind::Adt(def, ..), _) => def.kind() == AdtKind::Union,
+            Rvalue::Use(Operand::Constant(constant), _)
+            | Rvalue::Repeat(Operand::Constant(constant), _) => !self.const_may_carry(constant),
+            Rvalue::Aggregate(..)
+            | Rvalue::Cast(..)
+            | Rvalue::AddressOf(..)
+            | Rvalue::BinaryOp(..)
+            | Rvalue::CheckedBinaryOp(..)
+            | Rvalue::CopyForDeref(..)
+            | Rvalue::Discriminant(..)
+            | Rvalue::Len(..)
+            | Rvalue::Ref(..)
+            | Rvalue::Repeat(..)
+            | Rvalue::ThreadLocalRef(..)
+            | Rvalue::UnaryOp(..)
+            | Rvalue::Use(..)
+            | Rvalue::Reborrow(..) => false,
+        }
+    }
+
+    /// Whether the paths of `ty` list every value inside it that may carry a pointer's provenance
+    /// (`prov_complete`): not if it holds a union with bytes (a `MaybeUninit` among them), whose
+    /// bytes may hold any pointer whatever the conversions into it, nor anything a walk cannot
+    /// follow (a kind of type it does not enter, past its depth or path bounds).
+    fn escape_paths_complete(&self, ty: Ty) -> bool {
+        self.prov_complete(ty, false)
     }
 
     /// The instrumentation before and after a statement.
@@ -6976,9 +8145,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         }
                         tags.push((suffix, tag));
                     }
-                    self.store_tags(lhs, lhs_ty, tags, &mut after);
+                    let seen = self.escape_seen(rvalue);
+                    self.store_tags_seen(lhs, lhs_ty, tags, seen, &mut after);
                     untracked_copy_retags(untracked, untracked_msg, &mut after);
                 }
+                self.union_escapes(body, lhs, lhs_ty, rvalue, &mut actions, &mut after);
             }
             StatementKind::SetDiscriminant { place, variant_index } => {
                 // Setting the discriminant writes the tag, unless the variant is the one a niche
@@ -7005,6 +8176,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
                 self.access_count(body, &copy.src, Some(&copy.count), false, &mut actions);
                 self.access_count(body, &copy.dst, Some(&copy.count), true, &mut actions);
+                self.escape_idata(&copy.src, &mut actions);
                 self.transfer_tags(
                     body,
                     &[(&copy.src, &copy.dst)],
@@ -7122,6 +8294,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 self.retag_pointee_in_memory(body, arg, &mut after);
                             }
                         }
+                        // A read-modify-write of an atomic leaves in memory a value it computed
+                        // from the old one and its operand, which no store site sees (the escape
+                        // bit's): a pointer's is unknown, and an integer word is read as a pointer
+                        // once written.
+                        name if is_atomic_rmw(name) => self.escape_rmw(body, &args[0], &mut after),
                         _ => {}
                     }
                 }
@@ -7254,7 +8431,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     let mut pointee = ptr.clone();
                     pointee.projection.push(ProjectionElem::Deref);
                     // In a footprint stub, the footprint's accesses are the function's whole
-                    // effect on the borrow state: the havoc writes values only.
+                    // effect on the borrow state: the havoc writes values only. Those stand for
+                    // whatever the function stored, pointers included, for the escape bit
+                    // (`Action::FpHavoc`).
                     if self.fp.stub.is_none() {
                         before.push(Action::Access {
                             place: pointee,
@@ -7262,6 +8441,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             is_write: true,
                             guard: vec![],
                         });
+                    } else if self.pass.footprints_ungated {
+                        before.push(Action::FpHavoc { ptr: args[0].clone() });
                     }
                     // The models write through code that the checks instrument, without the
                     // pointer's tag: they run in specification mode, since the write is checked
@@ -7560,7 +8741,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // A local whose address is not otherwise taken is only reached through this
                 // reference, a child of its allocation's root.
                 let parent = self.place_tag(body, place).unwrap_or(TagValue::Const(ROOT_TAG));
-                // The drop glue reads the pointers of a local with tag locals from memory.
+                // The drop glue gets the address of a local that is not otherwise in memory: the
+                // local's value reaches memory, and the glue reads its pointers from there.
                 if !self.is_memory(place) && self.is_sized(ty) {
                     let tags: Vec<_> = self
                         .flat_paths(ty)
@@ -7570,7 +8752,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             (suffix, tag)
                         })
                         .collect();
-                    if !tags.is_empty() {
+                    if self.stores_value(ty, &tags) {
                         self.store_tags(place, ty, tags, &mut before);
                     }
                 }
@@ -7603,6 +8785,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         msg: MSG_FP_PROOF_EARLY_RETURN,
                     });
                 }
+                // The return of a footprint stub, in the ungated mode: the escape bit forgets what
+                // the frames of the stub stored (`Action::FpEscapeRestore`).
+                if self.stub_start && self.pass.footprints_ungated {
+                    before.push(Action::FpEscapeRestore);
+                }
                 // The return of a footprint stub, after its postconditions: see `FpMark` 3.
                 if self.fp.stub.is_some() {
                     before.push(Action::FpCover {
@@ -7621,6 +8808,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // where the call left the tracked byte alone and failing as undecided at the byte
                 // otherwise, with the returned pointers' bits forgotten (`watched_fp_leave`, after
                 // the return's record of them).
+                // The result of the function whose footprint the unit proves, in the ungated mode:
+                // a value of its type, which its stubs' havoc stands for (a caller would see the
+                // body's invalid value, and the default checks report some of its uses, such as an
+                // unreachable arm). Where the checks cannot tell its values, its stubs stay gated
+                // (`stub_havoc_complete`).
+                if self.fp.target
+                    && self.pass.footprints_ungated
+                    && value_check(self.tcx, body.locals()[0].ty, false) == ValueCheck::Exact
+                {
+                    before.push(Action::FpResultValid);
+                }
                 if self.fp.target {
                     before.push(Action::FpAssume { on: true });
                 }
@@ -7822,6 +9020,64 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ret = unit_place(body, span);
                 let args = vec![enabled, slot, tag, bool_operand(outlives_frame, span)];
                 body.insert_call(&store, source, position, args, ret);
+            }
+            Action::FpEscape { place, guard, frame, meta } => {
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let slot = self.byte_address(body, place, source, position);
+                let model = self.model(KaniModel::WatchedFpEscape, vec![]);
+                let ret = unit_place(body, span);
+                let args = vec![enabled, slot, bool_operand(frame, span), bool_operand(meta, span)];
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpArgWord { place, word, guard } => {
+                let enabled = self.guard_operand(body, &guard, source, position);
+                let slot = self.byte_address(body, place, source, position);
+                let model = self.model(KaniModel::WatchedFpArgWord, vec![]);
+                let ret = unit_place(body, span);
+                let word = body.new_uint_operand(word as u128, UintTy::Usize, span);
+                body.insert_call(&model, source, position, vec![enabled, slot, word], ret);
+            }
+            Action::FpHavoc { ptr } => {
+                let ptr_ty = ptr.ty(body.locals()).unwrap();
+                let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                let ptr = self.raw_ptr_operand(body, ptr, pointee, source, position);
+                let model = self.model(KaniModel::WatchedFpHavoc, vec![pointee]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![ptr], ret);
+            }
+            Action::FpEscapeUnknown { frame } => {
+                let model = self.model(KaniModel::WatchedFpEscapeUnknown, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![bool_operand(frame, span)], ret);
+            }
+            Action::FpEscapeAtCall => {
+                let model = self.model(KaniModel::WatchedFpEscapeAtCall, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpEscapeRestore => {
+                let model = self.model(KaniModel::WatchedFpEscapeRestore, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpEscapeKeep { place } => {
+                let slot = self.byte_address(body, place, source, position);
+                let model = self.model(KaniModel::WatchedFpEscapeKeep, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![slot], ret);
+            }
+            Action::FpEscapeIdata { ptr } => {
+                let src =
+                    self.raw_ptr_operand(body, ptr, Ty::unsigned_ty(UintTy::U8), source, position);
+                let model = self.model(KaniModel::WatchedFpEscapeIdata, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![src], ret);
+            }
+            Action::FpEscapeIdataPlace { place } => {
+                let src = self.byte_address(body, place, source, position);
+                let model = self.model(KaniModel::WatchedFpEscapeIdata, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![src], ret);
             }
             Action::ForgetTags { ptr } => {
                 let ptr =
@@ -8597,6 +9853,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         body.insert_call(&model, source, position, args, ret);
                     }
                     1 => {
+                        // The range inside its source's allocation (a failed safety check if
+                        // not), and the extent check.
+                        let extent = self.model(KaniModel::WatchedFpExtentItem, vec![pointee]);
+                        let extent_args = vec![
+                            Operand::Copy(Place::from(raw)),
+                            args[2].clone(),
+                            args[3].clone(),
+                            body.new_uint_operand(elem as u128, UintTy::Usize, span),
+                            body.new_uint_operand(unit as u128, UintTy::U8, span),
+                            body.new_uint_operand(psize as u128, UintTy::Usize, span),
+                            body.new_uint_operand(align as u128, UintTy::Usize, span),
+                        ];
+                        let ret = unit_place(body, span);
+                        body.insert_call(&extent, source, position, extent_args, ret);
                         args.push(body.new_uint_operand(prot as u128, UintTy::U8, span));
                         args.push(body.new_uint_operand(cell_mask as u128, UintTy::U64, span));
                         args.push(bool_operand(freeze, span));
@@ -8704,7 +9974,16 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let tag = body.new_local(Ty::unsigned_ty(UintTy::U8), span, Mutability::Not);
                 body.insert_call(&model, source, position, args, Place::from(tag));
                 // The kept pointer is in memory (the stub's result, whose address the keep
-                // takes, or a stored place): its tag goes to shadow memory.
+                // takes, or a stored place): its tag goes to shadow memory, and the ungated
+                // mode's escape bit sees it.
+                if self.pass.footprints_ungated {
+                    self.insert(
+                        body,
+                        Action::FpEscapeKeep { place: ptr.clone() },
+                        source,
+                        position,
+                    );
+                }
                 self.insert(
                     body,
                     Action::StoreTag {
@@ -8735,8 +10014,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     source,
                     position,
                 );
-                // The instantiation the stub replaces, for the proof record: lifting the gate, not
-                // done in this version, needs a proof that covers it.
+                // The instantiation the stub replaces, for the record of the ungated mode, which
+                // asks for a proof that covers it.
                 self.insert_cover(
                     body,
                     bool_operand(true, span),
@@ -8789,11 +10068,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         msg,
                     );
                 }
-                // The stub can never pass its gate in this version, so the gate fails here as well,
-                // where the stub starts, before its clauses: one that panics or assumes would end
-                // the execution before the gate, and a `should_panic` caller would pass where the
-                // function's body has undefined behavior.
-                if !self.pass.footprints_lift_gate || self.pass.footprints_should_panic {
+                // Where the stub can never pass its gate (the gated mode, or a unit whose harness
+                // expects a panic), the gate fails here as well, where the stub starts, before its
+                // clauses: one that panics or assumes would end the execution before the gate, and
+                // a `should_panic` caller would pass where the function's body has undefined
+                // behavior.
+                if !self.pass.footprints_ungated || self.pass.footprints_should_panic {
                     let never = body.new_local(Ty::bool_ty(), span, Mutability::Not);
                     let replaced = self.model(KaniModel::AliasingReplacedCall, vec![]);
                     body.insert_call(&replaced, source, position, vec![], Place::from(never));
@@ -8874,6 +10154,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             Some(ok),
                             MSG_FP_PLACEMENT,
                         );
+                        // The extent check ends with the footprint's items, before the gate.
+                        let model = self.model(KaniModel::WatchedFpExtentEnd, vec![]);
+                        let window =
+                            body.new_uint_operand(stub.window as u128, UintTy::Usize, span);
+                        let ret = unit_place(body, span);
+                        body.insert_call(&model, source, position, vec![window], ret);
                     }
                     7 => {
                         let model = self.model(KaniModel::WatchedFpKeepsBegin, vec![]);
@@ -8925,19 +10211,22 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         // Phase 5, or `FP_MARK_GATE_EXCLUDED` with its reasons. The gate, and the
                         // conditional check of a stub whose proof used `#[kani::stub]`: failing
                         // checks of their own class that do not stop the execution, except while a
-                        // specification is evaluated, where nothing the stub does is an event.
-                        // Where the gate is lifted, which this version does not do, the gate check
-                        // passes where the call's placement is one the footprint's proof covered
-                        // (`Action::FpArgsEnd`), but never for a footprint on the exclusion list
-                        // (any other phase; `FP_EXCLUSIONS` names the reasons in the message),
-                        // which the stub soundness proof does not cover, and only where the stub's
-                        // value havocs can produce every value: otherwise its postcondition may cut
-                        // the executions that reach the call (the stub soundness proof requires
-                        // that it cuts none), and the caller sees fewer values than the body can
-                        // return. And only where its clauses cannot assume: a `kani::assume` in a
+                        // specification is evaluated, where nothing the stub does is an event. In
+                        // the ungated mode, the gate check passes where the call's placement is one
+                        // the footprint's proof covered (`Action::FpArgsEnd`), but never for a
+                        // footprint on the ungated mode's exclusion list (any other phase;
+                        // `FP_EXCLUSIONS` names the reasons in the message), which the stub
+                        // soundness proof does not cover, and only where the stub's value havocs
+                        // can produce every value: otherwise its postcondition may cut the
+                        // executions that reach the call (the stub soundness proof requires that it
+                        // cuts none), and the caller sees fewer values than the body can return.
+                        // And only where its clauses cannot assume: a `kani::assume` in a
                         // precondition or a postcondition cuts the caller's executions too.
-                        let lift_gate = self.pass.footprints_lift_gate
+                        // Nor with initialization checks: a caller may leave uninitialized bytes
+                        // in an input that the proof's harness initialized.
+                        let ungated = self.pass.footprints_ungated
                             && !self.pass.footprints_should_panic
+                            && !self.pass.value_checks.uninit
                             && phase == 5
                             && stub.havoc_complete
                             && !stub.clause_assumes
@@ -8949,7 +10238,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             &model,
                             source,
                             position,
-                            vec![bool_operand(lift_gate, span)],
+                            vec![bool_operand(ungated, span)],
                             Place::from(gate_ok),
                         );
                         let marked = if phase & FP_MARK_GATE_EXCLUDED != 0 {
@@ -8960,7 +10249,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         let excluded = marked
                             | if stub.owner_recursive { FP_EXCLUDE_RECURSIVE } else { 0 }
                             | if stub.owner_loops { FP_EXCLUDE_LOOP } else { 0 };
-                        let msg = if self.pass.footprints_lift_gate && excluded != 0 {
+                        let msg = if self.pass.footprints_ungated && excluded != 0 {
                             fp_excluded_gate_msg(excluded)
                         } else {
                             MSG_FP_GATE.to_string()
@@ -8972,6 +10261,43 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             Some(gate_ok),
                             &msg,
                         );
+                        // Where the gate may pass: its check of globals, with a message of its own
+                        // (`watched_fp_gate_global_ok`).
+                        if ungated {
+                            let global_ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                            let model = self.model(KaniModel::WatchedFpGateGlobalOk, vec![]);
+                            body.insert_call(
+                                &model,
+                                source,
+                                position,
+                                vec![],
+                                Place::from(global_ok),
+                            );
+                            body.insert_check(
+                                &self.pass.footprint_gate,
+                                source,
+                                position,
+                                Some(global_ok),
+                                MSG_FP_GATE_GLOBAL,
+                            );
+                            // And its check of the escape bit (`watched_fp_gate_escape_ok`).
+                            let escape_ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                            let model = self.model(KaniModel::WatchedFpGateEscapeOk, vec![]);
+                            body.insert_call(
+                                &model,
+                                source,
+                                position,
+                                vec![],
+                                Place::from(escape_ok),
+                            );
+                            body.insert_check(
+                                &self.pass.footprint_gate,
+                                source,
+                                position,
+                                Some(escape_ok),
+                                MSG_FP_GATE_ESCAPED,
+                            );
+                        }
                         let checks: Vec<(&CheckType, &str)> = stub
                             .conditional
                             .then_some((&self.pass.footprint_conditional, MSG_FP_CONDITIONAL))
@@ -9029,6 +10355,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let model = self.model(KaniModel::WatchedFpArgsBegin, vec![]);
                 let ret = unit_place(body, span);
                 body.insert_call(&model, source, position, vec![], ret);
+                // And the extent check, which counts the same pointers (`Action::FpArg`).
+                let model = self.model(KaniModel::WatchedFpExtentBegin, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
             }
             Action::FpArg { tag, ptr, generated, align } => {
                 let Some(ptr) = ptr else {
@@ -9040,6 +10370,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let ptr_ty = ptr.ty(body.locals()).unwrap();
                 let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
                 let ptr = self.raw_ptr_operand(body, Operand::Copy(ptr), pointee, source, position);
+                let ptr_copy = match &ptr {
+                    Operand::Move(place) => Operand::Copy(place.clone()),
+                    other => other.clone(),
+                };
                 let tag = self.tag_operand(body, tag, source, position);
                 let model = self.model(KaniModel::WatchedFpArg, vec![pointee]);
                 let args = vec![
@@ -9050,6 +10384,111 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 ];
                 let ret = unit_place(body, span);
                 body.insert_call(&model, source, position, args, ret);
+                // The extent check counts every pointer the placement check does.
+                let model = self.model(KaniModel::WatchedFpExtentArg, vec![pointee]);
+                let args = vec![
+                    ptr_copy,
+                    bool_operand(generated, span),
+                    body.new_uint_operand(align as u128, UintTy::Usize, span),
+                ];
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, args, ret);
+            }
+            Action::FpArgValid { ptr } => {
+                let ptr_ty = ptr.ty(body.locals()).unwrap();
+                let pointee = ptr_ty.kind().builtin_deref(true).unwrap().ty;
+                let ptr = self.raw_ptr_operand(body, Operand::Copy(ptr), pointee, source, position);
+                let model = self.model(KaniModel::WatchedFpArgValid, vec![pointee]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![ptr], ret);
+            }
+            Action::FpRangeUnknown => {
+                let model = self.model(KaniModel::WatchedFpRangeUnknown, vec![]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, vec![], ret);
+            }
+            Action::FpArgValueValid { local } => {
+                let ty = body.locals()[local].ty;
+                let raw = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(local)),
+                    source,
+                    position,
+                );
+                let model = self.model(KaniModel::WatchedFpArgValid, vec![ty]);
+                let ret = unit_place(body, span);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(raw))],
+                    ret,
+                );
+            }
+            Action::FpArgLenValid { ptr, elem } => {
+                let len = body.insert_assignment(
+                    Rvalue::UnaryOp(UnOp::PtrMetadata, Operand::Copy(ptr)),
+                    source,
+                    position,
+                );
+                let model = self.model(KaniModel::WatchedFpLenValid, vec![]);
+                let ret = unit_place(body, span);
+                let elem = body.new_uint_operand(elem as u128, UintTy::Usize, span);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(len)), elem],
+                    ret,
+                );
+            }
+            Action::FpResultValid => {
+                let ty = body.locals()[0].ty;
+                let raw = body.insert_assignment(
+                    Rvalue::AddressOf(RawPtrKind::Const, Place::from(0)),
+                    source,
+                    position,
+                );
+                let model = self.model(KaniModel::WatchedFpResultValid, vec![ty]);
+                let ret = unit_place(body, span);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![Operand::Move(Place::from(raw))],
+                    ret,
+                );
+            }
+            Action::FpRangeValid { ptr, pointee, elem_ty, lo, hi, unit } => {
+                // The source as a raw pointer to its elements (the data pointer of a slice).
+                let raw = body.insert_assignment(
+                    Rvalue::Cast(
+                        CastKind::Transmute,
+                        Operand::Copy(ptr),
+                        Ty::new_ptr(pointee, Mutability::Not),
+                    ),
+                    source,
+                    position,
+                );
+                let base = body.insert_ptr_cast(
+                    Operand::Move(Place::from(raw)),
+                    elem_ty,
+                    Mutability::Not,
+                    source,
+                    position,
+                );
+                let as_copy = |op: Operand| match op {
+                    Operand::Move(place) => Operand::Copy(place),
+                    other => other,
+                };
+                let args = vec![
+                    Operand::Move(Place::from(base)),
+                    as_copy(lo),
+                    as_copy(hi),
+                    body.new_uint_operand(unit as u128, UintTy::U8, span),
+                ];
+                let model = self.model(KaniModel::WatchedFpRangeValid, vec![elem_ty]);
+                let ret = unit_place(body, span);
+                body.insert_call(&model, source, position, args, ret);
             }
             Action::FpArgsEnd { window } => {
                 let model = self.model(KaniModel::WatchedFpArgsEnd, vec![]);
@@ -9057,8 +10496,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let generated = body.new_local(Ty::bool_ty(), span, Mutability::Not);
                 body.insert_call(&model, source, position, vec![size], Place::from(generated));
                 // Where only the generated proof covers the placement (the generated-placement
-                // case), a later version that lifts the gate needs that proof: one that verified,
-                // of at least this size, and that returned from a call of this instantiation.
+                // case), the record of the ungated mode asks for that proof: one that verified, of
+                // at least this size, and that returned from a call of this instantiation.
                 if window != 0 {
                     let id = self.instance_id.clone();
                     self.insert_cover(
@@ -9123,12 +10562,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     vec![status],
                     Place::from(self.fp_sep.unwrap()),
                 );
+                // And whether the call's pointers are all the harness's own.
+                let model = self.model(KaniModel::WatchedFpSepOwn, vec![]);
+                body.insert_call(
+                    &model,
+                    source,
+                    position,
+                    vec![],
+                    Place::from(self.fp_sep_own.unwrap()),
+                );
             }
             Action::FpProofReturned => {
                 // Both covers at the return of the top-level call, which an execution reaches
                 // only past the precondition's assumption, the body, the postconditions and the
-                // end check; each names this instantiation, which the proof record asks for each
-                // instantiation a harness stubs where the gate is lifted (not in this version).
+                // end check; each names this instantiation, which the record of the ungated mode
+                // asks for each instantiation a harness stubs.
                 let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
                 let one = body.new_uint_operand(1, UintTy::U8, span);
                 let top = body.insert_binary_op(BinOp::Eq, status, one, source, position);
@@ -9147,10 +10595,53 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     source,
                     position,
                 );
+                // And each of those allocations started at its pointer and ended where the
+                // pointee or the footprint's last range in it ended, as the snapshot saw them.
+                let tight_model = self.model(KaniModel::WatchedFpSepTight, vec![]);
+                let tight = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                body.insert_call(&tight_model, source, position, vec![], Place::from(tight));
+                let separate = body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(separate)),
+                    Operand::Copy(Place::from(tight)),
+                    source,
+                    position,
+                );
                 self.insert_cover(
                     body,
                     Operand::Copy(Place::from(separate)),
                     &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX),
+                    source,
+                    position,
+                );
+                // An execution of the top-level call with the harness's own pointers for which
+                // the separate cover's condition fails: the record's separate case asks that none
+                // returns. The stub theorem's premise is an execution with the caller's values
+                // whose pointers are each alone in a tight allocation; the separate cover only
+                // shows that one exists, for some values.
+                let not_separate = body.insert_assignment(
+                    Rvalue::UnaryOp(UnOp::Not, Operand::Copy(Place::from(separate))),
+                    source,
+                    position,
+                );
+                let not_separate = body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(not_separate)),
+                    Operand::Copy(Place::from(top)),
+                    source,
+                    position,
+                );
+                let not_separate = body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(not_separate)),
+                    Operand::Copy(Place::from(self.fp_sep_own.unwrap())),
+                    source,
+                    position,
+                );
+                self.insert_cover(
+                    body,
+                    Operand::Copy(Place::from(not_separate)),
+                    &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX),
                     source,
                     position,
                 );
@@ -9335,9 +10826,64 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             Action::FpReentry { mode } => {
                 let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
+                // The modes that Kani's contract instrumentation fails, with their own causes,
+                // outside specification mode (status 0, where the action checks nothing); the
+                // checks below leave them to these.
+                let zero = body.new_uint_operand(0, UintTy::U8, span);
+                let in_spec =
+                    body.insert_binary_op(BinOp::Eq, status.clone(), zero, source, position);
+                let mut is_failing = vec![];
+                for (code, msg) in [
+                    (CONTRACT_MODE_SECOND_CHECK, MSG_FP_SECOND_CHECK),
+                    (CONTRACT_MODE_UNENFORCED_CHECK, MSG_FP_UNENFORCED_CHECK),
+                ] {
+                    let code = body.new_uint_operand(code, UintTy::U8, span);
+                    let not_mode = body.insert_binary_op(
+                        BinOp::Ne,
+                        Operand::Copy(mode.clone()),
+                        code.clone(),
+                        source,
+                        position,
+                    );
+                    let ok = body.insert_binary_op(
+                        BinOp::BitOr,
+                        Operand::Copy(Place::from(in_spec)),
+                        Operand::Copy(Place::from(not_mode)),
+                        source,
+                        position,
+                    );
+                    body.insert_check(
+                        &self.pass.unknown_check_type,
+                        source,
+                        position,
+                        Some(ok),
+                        msg,
+                    );
+                    is_failing.push(body.insert_binary_op(
+                        BinOp::Eq,
+                        Operand::Copy(mode.clone()),
+                        code,
+                        source,
+                        position,
+                    ));
+                }
+                let failing = body.insert_binary_op(
+                    BinOp::BitOr,
+                    Operand::Copy(Place::from(is_failing[0])),
+                    Operand::Copy(Place::from(is_failing[1])),
+                    source,
+                    position,
+                );
                 let one = body.new_uint_operand(1, UintTy::U8, span);
-                let not_top =
+                let not_top_call =
                     body.insert_binary_op(BinOp::Ne, status.clone(), one, source, position);
+                let not_top = body.insert_binary_op(
+                    BinOp::BitOr,
+                    Operand::Copy(Place::from(not_top_call)),
+                    Operand::Copy(Place::from(failing)),
+                    source,
+                    position,
+                );
                 let check = body.new_uint_operand(CONTRACT_MODE_CHECK, UintTy::U8, span);
                 let checked = body.insert_binary_op(
                     BinOp::Eq,
@@ -9361,7 +10907,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     MSG_FP_TOP_MODE,
                 );
                 let two = body.new_uint_operand(2, UintTy::U8, span);
-                let not_inner = body.insert_binary_op(BinOp::Ne, status, two, source, position);
+                let not_inner_call =
+                    body.insert_binary_op(BinOp::Ne, status, two, source, position);
+                let not_inner = body.insert_binary_op(
+                    BinOp::BitOr,
+                    Operand::Copy(Place::from(not_inner_call)),
+                    Operand::Copy(Place::from(failing)),
+                    source,
+                    position,
+                );
                 let replace = body.new_uint_operand(CONTRACT_MODE_REPLACE, UintTy::U8, span);
                 let replaced = body.insert_binary_op(
                     BinOp::Eq,
@@ -13389,6 +14943,20 @@ fn is_panic_sink(tcx: TyCtxt, def: FnDef) -> bool {
     is_panic_function(&tcx, def.def_id()) || def.name() == "core::str::slice_error_fail"
 }
 
+/// Whether `place` goes through a field of a union: a write there converts its value into the
+/// union's.
+fn through_union_field(body: &MutableBody, place: &Place) -> bool {
+    (0..place.projection.len()).any(|i| {
+        matches!(place.projection[i], ProjectionElem::Field(..)) && {
+            let base = Place { local: place.local, projection: place.projection[..i].to_vec() };
+            base.ty(body.locals()).ok().is_some_and(|ty| {
+                matches!(ty.kind(), TyKind::RigidTy(RigidTy::Adt(def, _))
+                    if def.kind() == AdtKind::Union)
+            })
+        }
+    })
+}
+
 /// Whether the aliasing checks instrument `instance`: Kani functions are not instrumented, nor
 /// is any function of the aliasing model's module (its helpers and the monitor have no marker),
 /// nor any function or method of the memory initialization checks' model (`is_mem_init_model`).
@@ -13885,19 +15453,24 @@ fn invariant_uses_alias(tcx: TyCtxt, body: &MutableBody, closure: Local) -> bool
     let Some(closure_body) = body_without_tail_calls(tcx, instance) else { return false };
     closure_body.blocks.iter().any(|block| {
         let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return false };
-        let Ok(ty) = func.ty(closure_body.locals()) else { return false };
-        let TyKind::RigidTy(RigidTy::FnDef(def, _)) = ty.kind() else { return false };
-        matches!(
-            KaniFunction::try_from(def),
-            Ok(KaniFunction::Model(
-                KaniModel::AliasUsableRd
-                    | KaniModel::AliasUsableWr
-                    | KaniModel::AliasOnPath
-                    | KaniModel::AliasAbove
-                    | KaniModel::AliasKnown
-            ))
-        )
+        is_alias_predicate(closure_body.locals(), func)
     })
+}
+
+/// Whether `func`, the function a call calls, is a predicate of `kani::alias`.
+fn is_alias_predicate(locals: &[rustc_public::mir::LocalDecl], func: &Operand) -> bool {
+    let Ok(ty) = func.ty(locals) else { return false };
+    let TyKind::RigidTy(RigidTy::FnDef(def, _)) = ty.kind() else { return false };
+    matches!(
+        KaniFunction::try_from(def),
+        Ok(KaniFunction::Model(
+            KaniModel::AliasUsableRd
+                | KaniModel::AliasUsableWr
+                | KaniModel::AliasOnPath
+                | KaniModel::AliasAbove
+                | KaniModel::AliasKnown
+        ))
+    )
 }
 
 /// Whether `instance` is the function that a loop head calls to register its contract.
@@ -14111,28 +15684,47 @@ fn is_kani_model_module(
     is_model
 }
 
-/// Whether every value havoc of a contract's replacement `body` can produce every value of its
-/// type: the result (`kani::any_modifies`, which `AnyModifiesPass` makes `kani::any` or, for raw
-/// pointers, `any_raw`) and each `modifies` target (`kani::internal::write_any`, made
-/// `write_any_slim`, `write_any_slice` or `write_any_str`). A havoc that cannot produce the
-/// body's output makes the postcondition's assumption cut the executions that reach the call, and
-/// hides from the caller values the body returns. Fails closed on a call it cannot resolve.
-fn stub_havoc_complete(tcx: TyCtxt, body: &Body) -> bool {
+/// Whether every value havoc of a contract's replacement `body` can produce every output of the
+/// body that the checks of this run tell apart (`checks`): the result (`kani::any_modifies`, which
+/// `AnyModifiesPass` makes `kani::any` or, for raw pointers, `any_raw`) and each `modifies` target
+/// (`kani::internal::write_any`, made `write_any_slim`, `write_any_slice` or `write_any_str`). A
+/// havoc that cannot produce the body's output makes the postcondition's assumption cut the
+/// executions that reach the call, and hides from the caller values the body returns or leaves.
+/// A body can leave any byte pattern in a `modifies` target (a write through a cast pointer),
+/// which is no undefined behavior, and a caller can read it back as bytes, so a target's havoc
+/// counts only for a type whose every byte pattern is valid (`havoc_complete` with `any_bytes`),
+/// in every mode. For the result, every value of its type is enough without checks of values,
+/// where the footprint's proof checks that the body returns one (`Action::FpResultValid`), which
+/// needs the checks to tell the type's values (`value_check` not `Unknown`); with valid-value
+/// checks only every byte pattern is. With initialization checks, a body can leave uninitialized
+/// bytes, which no havoc produces, so no havoc counts. Fails closed on a call it cannot resolve.
+fn stub_havoc_complete(tcx: TyCtxt, body: &Body, checks: ValueChecks) -> bool {
     body.blocks.iter().all(|block| {
         let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return true };
         let Ok(fn_ty) = func.ty(body.locals()) else { return true };
         let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_ty.kind() else { return true };
         let ty = args.0.first().and_then(|arg| arg.ty()).copied();
         match KaniFunction::try_from(def) {
+            // Any thin raw pointer: every byte pattern of one is valid.
             Ok(
                 KaniFunction::Hook(KaniHook::AnyRaw) | KaniFunction::Model(KaniModel::WriteAnyRaw),
-            ) => true,
+            ) => !checks.uninit,
+            // The result.
             Ok(
-                KaniFunction::Model(
-                    KaniModel::Any | KaniModel::WriteAnySlim | KaniModel::WriteAnySlice,
-                )
-                | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny),
-            ) => ty.is_some_and(|ty| havoc_complete(tcx, ty, 0)),
+                KaniFunction::Model(KaniModel::Any)
+                | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies),
+            ) => {
+                !checks.uninit
+                    && ty.is_some_and(|ty| {
+                        havoc_complete(tcx, ty, checks.valid, 0)
+                            && value_check(tcx, ty, false) != ValueCheck::Unknown
+                    })
+            }
+            // A `modifies` target: every byte pattern, in every mode.
+            Ok(
+                KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice)
+                | KaniFunction::Intrinsic(KaniIntrinsic::WriteAny),
+            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),
             Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => false,
             _ => true,
         }
@@ -14149,10 +15741,15 @@ fn stub_havoc_complete(tcx: TyCtxt, body: &Body) -> bool {
 /// - write memory outside the frames of the functions the walk visits (a static, the caller's
 ///   memory, or memory a callee allocated), as `ClauseFrame` tracks the pointers into those
 ///   frames: a precondition that sets a static changes the caller's later execution;
-/// - call a function through a pointer or a vtable, run inline assembly, or need more than 4096
-///   functions to walk.
+/// - call a function through a pointer or a vtable, a function outside Rust (a foreign function,
+///   among them the C functions that CBMC or Kani models, such as `memset`), or one without a
+///   body, run inline assembly, or need more than 4096 functions to walk;
+/// - run a loop with a contract (a call of `kani_register_loop_contract`): the contract assumes
+///   that the loop exits, so where the loop does not exit, the clause cuts the caller's
+///   executions, which the real program goes on with.
 ///
-/// The stub soundness proof requires that the clauses do none of these: they have no effect.
+/// The stub soundness proof requires that the clauses do none of these: they have no effect, and
+/// they terminate (a loop without a contract that does not exit fails Kani's unwinding check).
 fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
     const LIMIT: usize = 4096;
     let mut visited: HashSet<(String, u64)> = HashSet::new();
@@ -14175,7 +15772,20 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                     {
                         return true;
                     }
-                    _ => {}
+                    // No write, or one into the frames (a copy into a local place). Kani checks the
+                    // condition of an `assume` intrinsic: a failure, not a cut.
+                    StatementKind::Intrinsic(
+                        NonDivergingIntrinsic::CopyNonOverlapping(_)
+                        | NonDivergingIntrinsic::Assume(_),
+                    )
+                    | StatementKind::FakeRead(..)
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType { .. }
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop => {}
                 }
             }
             let (callee, callee_mask) = match &block.terminator.kind {
@@ -14220,7 +15830,7 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                         }
                         Ok(KaniFunction::Hook(KaniHook::AnyRaw)) => continue,
                         Ok(KaniFunction::Model(KaniModel::Any)) => {
-                            if ty.is_some_and(|ty| havoc_complete(tcx, ty, 0)) {
+                            if ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0)) {
                                 continue;
                             }
                             return true;
@@ -14235,7 +15845,7 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                         ) => {
                             if root
                                 && from_kani_macros(tcx, span)
-                                && ty.is_some_and(|ty| havoc_complete(tcx, ty, 0))
+                                && ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0))
                             {
                                 continue;
                             }
@@ -14258,13 +15868,30 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                             }
                             return true;
                         }
-                        // Kani's other hooks and intrinsics are generated by Kani, and neither
-                        // assume nor write the program's memory; its models are ordinary code,
-                        // walked below.
-                        Ok(KaniFunction::Hook(_) | KaniFunction::Intrinsic(_)) => continue,
+                        // Kani's other hooks and intrinsics count as effects unless they are
+                        // known to neither assume nor write (`clause_hook_pure`,
+                        // `clause_intrinsic_pure`); its models are ordinary code, walked below.
+                        Ok(KaniFunction::Hook(hook)) => {
+                            if clause_hook_pure(hook) {
+                                continue;
+                            }
+                            return true;
+                        }
+                        Ok(KaniFunction::Intrinsic(intrinsic)) => {
+                            if clause_intrinsic_pure(intrinsic) {
+                                continue;
+                            }
+                            return true;
+                        }
                         _ => {}
                     }
                     let Ok(callee) = Instance::resolve(def, &fn_args) else { return true };
+                    // A loop with a contract (`#[kani::loop_invariant]`): its contract assumes that
+                    // the loop exits, so a clause whose loop does not exit in some state would cut
+                    // the caller's executions in that state.
+                    if is_loop_contract_register_fn(callee) {
+                        return true;
+                    }
                     (callee, local_args)
                 }
                 TerminatorKind::Drop { place, .. } => {
@@ -14274,10 +15901,22 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                     (Instance::resolve_drop_in_place(ty), mask)
                 }
                 TerminatorKind::InlineAsm { .. } => return true,
-                _ => continue,
+                // Control flow, and what Kani reports as a failure where it runs (an `Assert` whose
+                // condition fails, an unreachable block, the unwinding edges): no write and no
+                // execution cut without a report.
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::SwitchInt { .. }
+                | TerminatorKind::Resume
+                | TerminatorKind::Abort
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::Assert { .. } => continue,
             };
+            // A function outside Rust (a foreign function, or a C function that CBMC or Kani
+            // models, such as `memset`) may write any memory it is passed or names, and may
+            // assume: the walk cannot see what it does.
             if callee.is_foreign_item() {
-                continue;
+                return true;
             }
             if !matches!(callee.kind, InstanceKind::Item | InstanceKind::Shim) {
                 return true;
@@ -14292,12 +15931,363 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
             if has_explicit_tail_call(tcx, callee) {
                 return true;
             }
-            if let Some(callee_body) = callee.body() {
-                work.push((callee_body, callee_mask, false));
-            }
+            // Nor can it see a function without a body.
+            let Some(callee_body) = callee.body() else { return true };
+            work.push((callee_body, callee_mask, false));
         }
     }
     false
+}
+
+/// Whether the code that evaluates a clause of a loop contract in `body` may cut or change the
+/// executions of the function, which the program, which never evaluates its clauses, would not
+/// see: CBMC evaluates the invariant's closure where the loop starts, after it havocs the loop's
+/// targets and where each iteration ends, and the function itself runs the code between the
+/// markers of the region of a `loop_modifies` target, a `loop_decreases` measure, an argument of
+/// `on_entry` or `prev`, or the check of the invariant of a loop with `prev` (`kani_clause_start`
+/// and `kani_clause_end`, see `clause_exits`). Kani turns off CBMC's check of the side effects of
+/// loop contracts (`--disable-loop-contracts-side-effect-check`), so this is the only one.
+/// - The invariant's closure is walked as a stub's clauses are (`stub_clause_effects`): a write
+///   outside the frames it visits (a captured variable among them), `kani::assume`, a call of a
+///   foreign function (a C function such as `memset`, or an allocation), of one without a body or
+///   through a pointer, inline assembly, a loop with a contract; a closure that is not `Fn` (one
+///   that changes what it captures) is an effect too.
+/// - In a region, a write is an effect unless it goes, without a dereference, to a local that only
+///   regions write (`fresh`): their own temporaries and values, not a variable of the program.
+///   Each call and drop is walked as the closure's calls are, with no pointer argument known to
+///   point into a frame; a panic is no effect (Kani reports it as a failure).
+fn loop_contract_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
+    use crate::kani_middle::clause_exits::{CLAUSE_KINDS, END, START, successors};
+    let marker = |func: &Operand| {
+        fn_def(body, func).and_then(|(def, _)| {
+            KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker().map(|m| m.to_string())
+        })
+    };
+    // The invariants: the closure that each register call evaluates, passed by reference.
+    for block in body.blocks() {
+        let TerminatorKind::Call { func, args, .. } = &block.terminator.kind else { continue };
+        if marker(func).as_deref() != Some("kani_register_loop_contract") {
+            continue;
+        }
+        let Some(Ok(mut ty)) = args.first().map(|arg| arg.ty(body.locals())) else { return true };
+        while let Some(deref) = ty.kind().builtin_deref(true) {
+            ty = deref.ty;
+        }
+        let TyKind::RigidTy(RigidTy::Closure(def, closure_args)) = ty.kind() else { return true };
+        let Ok(instance) = Instance::resolve_closure(def, &closure_args, ClosureKind::Fn) else {
+            return true;
+        };
+        let Some(mut closure_body) = body_without_tail_calls(tcx, instance) else { return true };
+        // The predicates of `kani::alias` that the invariant calls itself are the invariant's
+        // own: the checks evaluate them as its clauses, which check them where the contract checks
+        // the invariant and assume them where it assumes it (`invariant_uses_alias`). Elsewhere
+        // they fail as unsupported.
+        let locals = closure_body.locals().to_vec();
+        for block in closure_body.blocks.iter_mut() {
+            if let TerminatorKind::Call { func, target: Some(target), .. } = &block.terminator.kind
+                && is_alias_predicate(&locals, func)
+            {
+                block.terminator.kind = TerminatorKind::Goto { target: *target };
+            }
+        }
+        if stub_clause_effects(tcx, &closure_body) {
+            return true;
+        }
+    }
+    // The regions of loop clauses: from the block after each start, up to the blocks that end
+    // it (whose statements are in it), as `clause_exits` finds them.
+    let blocks = body.blocks();
+    let region_id = |args: &[Operand]| match args.first() {
+        Some(Operand::Constant(constant)) => constant.const_.eval_target_usize().ok(),
+        _ => None,
+    };
+    let mut starts = vec![];
+    let mut ends: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let TerminatorKind::Call { func, args, target, .. } = &block.terminator.kind else {
+            continue;
+        };
+        match marker(func).as_deref() {
+            Some(name) if name == START => match (region_id(args), target) {
+                (Some(id), Some(target)) => starts.push((id, *target)),
+                _ => return true,
+            },
+            Some(name) if name == END => match region_id(args) {
+                Some(id) => ends.entry(id).or_default().push(index),
+                None => return true,
+            },
+            _ => {}
+        }
+    }
+    // The blocks of every region: whose statements are in one (`stmts`), and whose terminators
+    // are (`terms`; an end's is the marker).
+    let mut stmts = vec![false; blocks.len()];
+    let mut terms = vec![false; blocks.len()];
+    for (id, first) in starts {
+        // The targets of a function contract's `modifies` clause are no loop's.
+        if id % CLAUSE_KINDS == 0 {
+            continue;
+        }
+        let region_ends = ends.get(&id).cloned().unwrap_or_default();
+        let mut in_region = vec![false; blocks.len()];
+        let mut queue = vec![first];
+        while let Some(index) = queue.pop() {
+            if region_ends.contains(&index) || in_region[index] {
+                continue;
+            }
+            in_region[index] = true;
+            queue.extend(successors(&blocks[index].terminator.kind));
+        }
+        for index in 0..blocks.len() {
+            terms[index] |= in_region[index];
+            stmts[index] |= in_region[index] || region_ends.contains(&index);
+        }
+    }
+    region_effects(tcx, body, &stmts, &terms)
+}
+
+/// Whether `body` has a loop with a contract: a call of the register of a loop's contract, or the
+/// region of a loop clause (`kani_clause_start` of a kind other than a function contract's
+/// `modifies`).
+fn loop_contract_present(tcx: TyCtxt, body: &MutableBody) -> bool {
+    use crate::kani_middle::clause_exits::{CLAUSE_KINDS, START};
+    body.blocks().iter().any(|block| {
+        let TerminatorKind::Call { func, args, .. } = &block.terminator.kind else { return false };
+        let Some((def, _)) = fn_def(body, func) else { return false };
+        match KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker() {
+            Some(marker) if marker.as_str() == "kani_register_loop_contract" => true,
+            Some(marker) if marker.as_str() == START => match args.first() {
+                Some(Operand::Constant(constant)) => {
+                    constant.const_.eval_target_usize().is_ok_and(|id| id % CLAUSE_KINDS != 0)
+                }
+                _ => true,
+            },
+            _ => false,
+        }
+    })
+}
+
+/// Whether the code of the regions of loop clauses (the statements of the blocks of `stmts`, and
+/// the terminators of those of `terms`) may write outside the regions' own locals, or calls or
+/// drops something that may (see `loop_contract_effects`).
+fn region_effects(tcx: TyCtxt, body: &MutableBody, stmts: &[bool], terms: &[bool]) -> bool {
+    let blocks = body.blocks();
+    // The locals that the function writes outside the regions: a write to one of them in a
+    // region changes a value of the program. The arguments and the return place hold values from
+    // outside. A local that only regions write is one of the macros' (a region's value, or a
+    // binding that rustc's optimizations merged with it, such as the variable of a `prev` that
+    // two regions write): a variable of the program is initialized outside, as the program, which
+    // has no regions, must initialize it before a read. Its address may be taken outside: the
+    // invariant's closure captures a binding by reference.
+    // The loop contract transformation copies the initialization of a variable that a loop's
+    // body declares to the head of the loop around it, a region's value among them: such a copy
+    // is the region's own statement, the same span included, which no statement of the program
+    // is.
+    let region_writes: Vec<&Statement> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| stmts[*index])
+        .flat_map(|(_, block)| &block.statements)
+        .collect();
+    let mut outside: HashSet<Local> = (0..=body.arg_count()).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        let statements_outside = !stmts[index];
+        let terminator_outside = !terms[index];
+        for stmt in &block.statements {
+            let written = match &stmt.kind {
+                StatementKind::Assign(place, _) => Some(place.local),
+                StatementKind::SetDiscriminant { place, .. } => Some(place.local),
+                // The storage markers write no value: a region's own value ends its storage
+                // after the region.
+                _ => None,
+            };
+            if statements_outside
+                && let Some(local) = written
+                && !region_writes.contains(&stmt)
+            {
+                outside.insert(local);
+            }
+        }
+        if terminator_outside {
+            match &block.terminator.kind {
+                TerminatorKind::Call { destination, .. } => {
+                    outside.insert(destination.local);
+                }
+                TerminatorKind::InlineAsm { operands, .. } => {
+                    outside.extend(
+                        operands.iter().filter_map(|op| op.out_place.as_ref()).map(|p| p.local),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let fresh = |place: &Place| {
+        !outside.contains(&place.local)
+            && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+    };
+    // The walk of one call or drop, alone in a body of its own with the function's locals: no
+    // pointer argument counts as pointing into a frame the walk visits.
+    let walk = |terminator: &Terminator| {
+        let source_info = terminator.source_info.clone();
+        let span = source_info.span;
+        let kind = match &terminator.kind {
+            // A panic, which Kani reports as a failure (the check of the invariant of a loop with
+            // `prev` is an `assert!`).
+            TerminatorKind::Call { func, .. }
+                if fn_def(body, func)
+                    .and_then(|(def, args)| Instance::resolve(def, &args).ok())
+                    .is_some_and(|instance| {
+                        crate::kani_middle::is_panic_function(
+                            tcx,
+                            instance,
+                            &instance.name(),
+                            crate::kani_middle::attributes::fn_marker(instance.def).as_ref(),
+                        )
+                    }) =>
+            {
+                return false;
+            }
+            TerminatorKind::Call { func, args, destination, .. } => TerminatorKind::Call {
+                func: func.clone(),
+                args: args.clone(),
+                destination: destination.clone(),
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+            TerminatorKind::Drop { place, .. } => TerminatorKind::Drop {
+                place: place.clone(),
+                target: 1,
+                unwind: UnwindAction::Continue,
+            },
+            _ => return false,
+        };
+        let alone = Body::new(
+            vec![
+                BasicBlock {
+                    statements: vec![],
+                    terminator: Terminator { kind, source_info: source_info.clone() },
+                },
+                BasicBlock {
+                    statements: vec![],
+                    terminator: Terminator { kind: TerminatorKind::Return, source_info },
+                },
+            ],
+            body.locals().to_vec(),
+            body.arg_count(),
+            vec![],
+            None,
+            span,
+        );
+        stub_clause_effects(tcx, &alone)
+    };
+    for (index, block) in blocks.iter().enumerate() {
+        if !stmts[index] {
+            continue;
+        }
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => {
+                    if !fresh(place) {
+                        return true;
+                    }
+                }
+                // A copy into memory; Kani checks the condition of an `assume` intrinsic. A
+                // storage marker writes no value: a local whose storage starts again has no value,
+                // which only adds executions.
+                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => {
+                    return true;
+                }
+                StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
+                | StatementKind::StorageLive(_)
+                | StatementKind::StorageDead(_)
+                | StatementKind::FakeRead(..)
+                | StatementKind::PlaceMention(_)
+                | StatementKind::AscribeUserType { .. }
+                | StatementKind::Coverage(_)
+                | StatementKind::ConstEvalCounter
+                | StatementKind::Nop => {}
+            }
+        }
+        if !terms[index] {
+            continue;
+        }
+        match &block.terminator.kind {
+            TerminatorKind::Call { destination, .. } => {
+                if !fresh(destination) || walk(&block.terminator) {
+                    return true;
+                }
+            }
+            TerminatorKind::Drop { place, .. } => {
+                if !fresh(place) || walk(&block.terminator) {
+                    return true;
+                }
+            }
+            TerminatorKind::InlineAsm { .. } => return true,
+            TerminatorKind::Goto { .. }
+            | TerminatorKind::SwitchInt { .. }
+            | TerminatorKind::Resume
+            | TerminatorKind::Abort
+            | TerminatorKind::Return
+            | TerminatorKind::Unreachable
+            | TerminatorKind::Assert { .. } => {}
+        }
+    }
+    false
+}
+
+/// Whether the clause walk (`stub_clause_effects`) can take a call of the Kani hook `hook` as free
+/// of effects: it neither assumes nor writes the program's memory or the checks' state. A check
+/// that assumes its condition after checking it (`SafetyCheck`) cuts only executions whose
+/// failure Kani reports. Every hook is listed, so that a new one fails to compile until someone
+/// decides.
+fn clause_hook_pure(hook: KaniHook) -> bool {
+    match hook {
+        KaniHook::AnyRaw
+        | KaniHook::Assert
+        | KaniHook::Check
+        | KaniHook::Cover
+        | KaniHook::Exists
+        | KaniHook::Forall
+        | KaniHook::FloatToIntInRange
+        | KaniHook::FootprintConditionalCheck
+        | KaniHook::FootprintCover
+        | KaniHook::FootprintGateCheck
+        | KaniHook::InternalCover
+        | KaniHook::IsAllocated
+        | KaniHook::IsEnforcedContractInstance
+        | KaniHook::GlobalObject
+        | KaniHook::IdataPointsInto
+        | KaniHook::InertObject
+        | KaniHook::Panic
+        | KaniHook::PanicAssert
+        | KaniHook::AliasingShadowGet
+        | KaniHook::PointerObject
+        | KaniHook::PointerOffset
+        | KaniHook::SafetyCheck
+        | KaniHook::SafetyCheckNoAssume
+        | KaniHook::UnsupportedCheck
+        | KaniHook::UntrackedDeref => true,
+        KaniHook::Assume
+        | KaniHook::SliceValidityAssume
+        | KaniHook::InitContracts
+        | KaniHook::AliasingShadowDecl
+        | KaniHook::AliasingShadowSet => false,
+    }
+}
+
+/// The same for Kani's intrinsics: the queries are free of effects; the value havocs have their
+/// own rule in the walk, and the harness intrinsic is no clause's.
+fn clause_intrinsic_pure(intrinsic: KaniIntrinsic) -> bool {
+    match intrinsic {
+        KaniIntrinsic::CheckedAlignOf
+        | KaniIntrinsic::CheckedSizeOf
+        | KaniIntrinsic::IsInitialized
+        | KaniIntrinsic::ValidValue => true,
+        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny | KaniIntrinsic::AutomaticHarness => {
+            false
+        }
+    }
 }
 
 /// The pointers of a body that the clause walk (`stub_clause_effects`) knows to point only into
@@ -14442,7 +16432,7 @@ fn instance_cover_id(instance: Instance) -> String {
 
 /// `instance_cover_id` of the instantiation of `owner` that the footprint stub `instance` (a
 /// closure of `owner`'s contract) replaces; a name no proof has if it cannot be resolved, so that
-/// the proof record keeps the stub GATED even where the gate is lifted (not in this version).
+/// the record of the ungated mode keeps the stub GATED.
 fn fp_owner_instance_id(
     tcx: TyCtxt,
     owner: rustc_span::def_id::DefId,
@@ -14484,7 +16474,7 @@ fn fp_owner_instance(
 /// function it may call or drop, registers a loop's contract. It reads the bodies as rustc gives
 /// them, and answers yes beyond `MAX_LOOP_SCAN_BODIES` of them. Calls it cannot resolve (through a
 /// function pointer or `dyn`) are not followed: in the proof of a footprint they fail as undecided
-/// (the harness chose the callee), so the proof a later version needs to lift the gate fails.
+/// (the harness chose the callee), so the proof that the ungated mode requires does not verify.
 /// Functions without a body (foreign ones, Kani's hooks and intrinsics) register no loop contract.
 fn may_run_loop_contract(tcx: TyCtxt, start: Instance) -> bool {
     let mut seen: HashSet<Instance> = HashSet::new();
@@ -14537,32 +16527,265 @@ const MAX_LOOP_SCAN_BODIES: usize = 4096;
 
 /// Whether Kani's `Arbitrary` value of `ty` (or of its elements, for a slice) can be every value
 /// of the type: Kani's own implementations for scalars, and arrays, slices, tuples, `Option` and
-/// `Result` of such. User implementations, derived ones included, are not known to be.
-fn havoc_complete(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
+/// `Result` of such. User implementations, derived ones included, are not known to be. With
+/// `any_bytes`, whether it can be every byte pattern a body can leave in a place of the type:
+/// only for the types whose every byte pattern is a valid value, integers and floats, and arrays,
+/// slices and tuples of them (not `bool`, `char`, nor the tags of `Option` and `Result`).
+fn havoc_complete(tcx: TyCtxt, ty: Ty, any_bytes: bool, depth: usize) -> bool {
     if depth > 16 {
         return false;
     }
     match ty.kind().rigid() {
-        Some(
-            RigidTy::Bool | RigidTy::Char | RigidTy::Int(_) | RigidTy::Uint(_) | RigidTy::Float(_),
-        ) => true,
+        Some(RigidTy::Int(_) | RigidTy::Uint(_) | RigidTy::Float(_)) => true,
+        Some(RigidTy::Bool | RigidTy::Char) => !any_bytes,
         Some(RigidTy::Tuple(fields)) => {
-            fields.iter().all(|field| havoc_complete(tcx, *field, depth + 1))
+            fields.iter().all(|field| havoc_complete(tcx, *field, any_bytes, depth + 1))
         }
         Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => {
-            havoc_complete(tcx, *elem, depth + 1)
+            havoc_complete(tcx, *elem, any_bytes, depth + 1)
         }
         Some(RigidTy::Adt(def, args)) => {
             let internal = rustc_internal::internal(tcx, def.def_id());
-            (tcx.is_diagnostic_item(rustc_span::sym::Option, internal)
-                || tcx.is_diagnostic_item(rustc_span::sym::Result, internal))
-                && args
-                    .0
-                    .iter()
-                    .all(|arg| arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, depth + 1)))
+            !any_bytes
+                && (tcx.is_diagnostic_item(rustc_span::sym::Option, internal)
+                    || tcx.is_diagnostic_item(rustc_span::sym::Result, internal))
+                && args.0.iter().all(|arg| {
+                    arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, any_bytes, depth + 1))
+                })
         }
         _ => false,
     }
+}
+
+/// What a footprint stub's gate can check of a value of a type (`value_check`): nothing, where
+/// every byte pattern is a value; the valid-value checks' predicate (`has_valid_value`, which
+/// `ty_validity_per_offset` describes), where it tells exactly the values of the type; and
+/// otherwise nothing it can rely on, so that the value is unknown and the stub stays gated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValueCheck {
+    /// Every byte pattern is a value: the predicate has no requirement.
+    None,
+    /// The predicate holds exactly for the values of the type (`validity_exact`).
+    Exact,
+    /// The predicate does not tell the values of the type, or is not generated for it.
+    Unknown,
+}
+
+/// The check of values of type `ty` (sized) that a footprint stub's gate can rely on (`ValueCheck`).
+/// With `lengths`, a slice reference counts as exact: the check of an argument's value comes with
+/// the check of the length of each of its slice references, at their own paths (`FpArgLenValid`).
+fn value_check(tcx: TyCtxt, ty: Ty, lengths: bool) -> ValueCheck {
+    if !ty.layout().is_ok_and(|layout| layout.shape().is_sized())
+        || !validity_exact(tcx, ty, 0, lengths)
+    {
+        return ValueCheck::Unknown;
+    }
+    match crate::kani_middle::transform::check_values::ty_validity_per_offset(
+        tcx,
+        &MachineInfo::target(),
+        ty,
+        0,
+    ) {
+        Ok(reqs) if reqs.is_empty() => ValueCheck::None,
+        Ok(_) => ValueCheck::Exact,
+        Err(_) => ValueCheck::Unknown,
+    }
+}
+
+/// Whether the valid-value predicate (`has_valid_value`, from `ty_validity_per_offset`) holds for
+/// exactly the values of the sized type `ty`, up to the address bits of its pointers (a
+/// reference's or a `Box`'s alignment, which the predicate does not check, is an address bit: the
+/// placement theory's, outside these checks). The cases follow the predicate's: integers, floats
+/// and thin raw pointers have no requirement; `bool` and `char` have the ranges it checks; thin
+/// references and function pointers are non-null; a pattern type (`NonZero`, `NonNull`) over an
+/// integer or a thin raw pointer has its range; arrays, tuples, structs and closures are exact
+/// when their fields are, and unions have no requirement. An enum is exact where the predicate
+/// checks its tag against exactly the valid tags (`enum_validity_exact`). Everything else is not:
+/// wide pointers (the predicate checks neither a slice's length bound nor a vtable), `!`, function
+/// items, `dyn`, foreign types and coroutines. No uninhabited type is exact (the predicate holds
+/// for one although it has no value): `!` is not, nor is a type with an uninhabited field or
+/// element that this walk reaches, nor an enum without variants.
+fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) -> bool {
+    use rustc_middle::ty::TyKind as K;
+    if depth > 16 {
+        return false;
+    }
+    let internal = rustc_internal::internal(tcx, ty);
+    let typing_env = TypingEnv::fully_monomorphized();
+    let stable = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+        rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field_ty))
+    };
+    let thin = |pointee: rustc_middle::ty::Ty<'tcx>| {
+        rustc_internal::stable(pointee).layout().is_ok_and(|layout| layout.shape().is_sized())
+            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))
+    };
+    match internal.kind() {
+        K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,
+        K::RawPtr(pointee, _) | K::Ref(_, pointee, _) => thin(*pointee),
+        K::FnPtr(..) => true,
+        K::Pat(base, _) => match base.kind() {
+            K::Int(_) | K::Uint(_) => true,
+            K::RawPtr(pointee, _) => thin(*pointee),
+            _ => false,
+        },
+        K::Array(elem, _) => {
+            validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, lengths)
+        }
+        K::Tuple(fields) => fields
+            .iter()
+            .all(|field| validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths)),
+        K::Closure(_, args) => {
+            args.as_closure().upvar_tys().iter().all(|field| {
+                validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths)
+            })
+        }
+        K::Adt(def, _) if def.is_union() => true,
+        K::Adt(def, args) if def.is_struct() => def
+            .all_fields()
+            .all(|field| validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths)),
+        K::Adt(def, args) if def.is_enum() => {
+            enum_validity_exact(tcx, ty, *def, *args, depth, lengths)
+        }
+        K::Adt(..)
+        | K::Never
+        | K::FnDef(..)
+        | K::Str
+        | K::Slice(_)
+        | K::Dynamic(..)
+        | K::Foreign(_)
+        | K::CoroutineClosure(..)
+        | K::Coroutine(..)
+        | K::CoroutineWitness(..)
+        | K::UnsafeBinder(_)
+        | K::View(..)
+        | K::Alias(..)
+        | K::Param(_)
+        | K::Bound(..)
+        | K::Placeholder(_)
+        | K::Infer(_)
+        | K::Error(_) => false,
+    }
+}
+
+/// `validity_exact` for an enum, by its layout: whether the valid-value predicate
+/// (`ty_validity_per_offset`) holds for exactly the enum's values. The predicate checks the tag of
+/// a directly tagged enum, and the scalar of a niche-encoded one, against the valid range of the
+/// layout's first scalar, which can also hold values that encode no variant. It tells exactly:
+/// - one variant (`Single`) without a stored tag (no `repr` of an integer or of C, whose tag the
+///   predicate does not check): the variant's fields, as a struct's;
+/// - a directly tagged enum (`Direct`) whose tag is the layout's first scalar (a `Scalar` or a
+///   `ScalarPair` layout), whose variants' discriminants fill the tag's valid range without a
+///   gap, and whose variants' fields are all exact and have no requirements of their own (or the
+///   predicate is not generated);
+/// - a niche-encoded enum (`Niche`) whose layout is a single scalar, whose variants other than the
+///   untagged one have no fields, whose untagged variant's fields are exact, and whose niche
+///   variants do not include the untagged variant: the niche values then encode exactly those
+///   variants, next to the untagged variant's valid range (the predicate also needs that range to
+///   be a single range, or it is not generated).
+///
+/// Every other enum is not exact, so that the checks that rely on the predicate keep the stubs
+/// gated. Of those, a predicate that checks a tag against the discriminants of the inhabited
+/// variants, and a niche scalar against the values that encode a valid variant, tells exactly:
+/// - directly tagged enums with a gap between their discriminants, with an uninhabited variant,
+///   or whose tag is not the layout's first scalar (an `Aggregate` layout);
+/// - niche-encoded enums with a single-scalar layout whose untagged variant is among the niche
+///   variants (its value in the niche range encodes nothing), whose other variants have fields
+///   (zero-sized or uninhabited ones), or whose untagged variant's validity is not one range
+///   (`char`).
+///
+/// Not even such a predicate tells: niche-encoded enums whose layout is not a single scalar,
+/// directly tagged enums whose fields have requirements of their own, and uninhabited enums
+/// (`Empty`), for which the predicate holds although no value is valid.
+fn enum_validity_exact<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: Ty,
+    def: rustc_middle::ty::AdtDef<'tcx>,
+    args: rustc_middle::ty::GenericArgs<'tcx>,
+    depth: usize,
+    lengths: bool,
+) -> bool {
+    let typing_env = TypingEnv::fully_monomorphized();
+    let field_exact = |field: &rustc_middle::ty::FieldDef| {
+        let field_ty =
+            rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field.ty(tcx, args)));
+        validity_exact(tcx, field_ty, depth + 1, lengths)
+    };
+    let Ok(layout) = ty.layout() else { return false };
+    let shape = layout.shape();
+    match &shape.variants {
+        VariantsShape::Empty => false,
+        VariantsShape::Single { index } => {
+            def.repr().int.is_none()
+                && !def.repr().c()
+                && def.variants().iter_enumerated().all(|(variant_index, variant)| {
+                    variant_index.as_usize() != index.to_index()
+                        || variant.fields.iter().all(field_exact)
+                })
+        }
+        VariantsShape::Multiple {
+            tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, .. },
+            ..
+        } => {
+            let untagged = untagged_variant.to_index();
+            let niche = niche_variants.start().to_index()..=niche_variants.end().to_index();
+            matches!(shape.value_repr, ValueRepr::Scalar(_))
+                && !niche.contains(&untagged)
+                && def.variants().iter_enumerated().all(|(variant_index, variant)| {
+                    if variant_index.as_usize() == untagged {
+                        variant.fields.iter().all(field_exact)
+                    } else {
+                        variant.fields.is_empty()
+                    }
+                })
+        }
+        VariantsShape::Multiple { tag_encoding: TagEncoding::Direct, .. } => {
+            let tag = match shape.value_repr {
+                ValueRepr::Scalar(Scalar::Initialized { value, valid_range })
+                | ValueRepr::ScalarPair { a: Scalar::Initialized { value, valid_range }, .. } => {
+                    Some((value.size(&MachineInfo::target()).bits(), valid_range))
+                }
+                _ => None,
+            };
+            let Some((bits, range)) = tag else { return false };
+            if bits == 0 || bits > 128 {
+                return false;
+            }
+            let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
+            let values: HashSet<u128> =
+                def.discriminants(tcx).map(|(_, discr)| discr.val & mask).collect();
+            let span = range.end.wrapping_sub(range.start) & mask;
+            span < u128::MAX
+                && values.len() as u128 == span + 1
+                && def.variants().iter().all(|variant| variant.fields.iter().all(field_exact))
+        }
+    }
+}
+
+/// Whether the Rust intrinsic `name` is a read-modify-write of an atomic: every atomic other than
+/// a load, a store, an exchange, a compare-exchange and a fence (`atomic_or`, `atomic_xor`,
+/// `atomic_and`, `atomic_nand`, `atomic_xadd`, `atomic_xsub`, `atomic_max`, `atomic_min`,
+/// `atomic_umax`, `atomic_umin`).
+fn is_atomic_rmw(name: &str) -> bool {
+    name.starts_with("atomic_")
+        && !["atomic_load", "atomic_store", "atomic_xchg", "atomic_cxchg"]
+            .iter()
+            .any(|kind| name.starts_with(kind))
+        && !name.contains("fence")
+}
+
+/// Whether the escape bit reads a value of type `ty` as an integer word (`int_word_paths`): an
+/// integer of a pointer's size or more, whose bits can name an object.
+fn is_int_word(ty: Ty) -> bool {
+    matches!(ty.kind().rigid(), Some(RigidTy::Int(_) | RigidTy::Uint(_)))
+        && ty.layout().is_ok_and(|layout| {
+            layout.shape().size.bytes() >= MachineInfo::target().pointer_width.bytes()
+        })
+}
+
+/// Whether the ungated mode's walks (`prov_paths`) read a value of type `ty` as one pointer
+/// word that may carry provenance: a pointer, or a function pointer.
+fn is_prov_leaf(ty: Ty) -> bool {
+    is_pointer(ty) || is_fn_ptr(ty)
 }
 
 /// Whether values of `ty` carry a tag: references and raw pointers.
@@ -14612,9 +16835,13 @@ fn fallback_callee(body: &MutableBody, func: &Operand) -> Option<Instance> {
 /// `aggregate_raw_ptr` behind `ptr::slice_from_raw_parts`.
 fn provenance_intrinsic(body: &MutableBody, func: &Operand) -> bool {
     let Some((def, args)) = fn_def(body, func) else { return false };
-    // Kani replaces `offset` by its own model before this pass runs.
+    // Kani replaces `offset` by its own model before this pass runs. The window of the generated
+    // pointer harness (`footprint_gen_buffer`) is its buffer, offset.
     if let Ok(instance) = Instance::resolve(def, &args)
-        && KaniFunction::try_from(instance) == Ok(KaniFunction::Model(KaniModel::Offset))
+        && matches!(
+            KaniFunction::try_from(instance),
+            Ok(KaniFunction::Model(KaniModel::Offset | KaniModel::FootprintGenBuffer))
+        )
     {
         return true;
     }

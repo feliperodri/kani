@@ -1251,17 +1251,6 @@ mod tests {
     }
 
     #[test]
-    fn check_footprints_ungated_rejected() {
-        let err = parse_unstable_enabled(
-            "--output-format=terse",
-            UnstableFeature::AliasingFootprintsUngated,
-        )
-        .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::ValueValidation);
-        assert!(err.to_string().contains("is not available in this version"));
-    }
-
-    #[test]
     fn check_restrict_vtable_unstable() {
         let res = parse_unstable_enabled("--output-format=terse", UnstableFeature::RestrictVtable)
             .unwrap();

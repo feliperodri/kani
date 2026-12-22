@@ -7,8 +7,8 @@
 // walk of the argument as a root.
 // ub_closure_arg_tuple_depth through `Box<dyn FnOnce>`: the vtable shim of
 // `FnOnce::call_once` passes the tuple on to the closure body.
-// A control: it verified on a8658c727 (once 9facc6f78 aligned the shim), but on TB0 the shim
-// itself shifted the slots and the write failed closed, as it does now.
+// A control: it verifies once the shim passes the tuple at the closure body's depth; a shim that
+// shifted the slots made the write fail closed, as it does now.
 struct D1(*mut i32);
 struct D2(D1);
 struct D3(D2);

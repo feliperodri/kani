@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! An assumption in the body of a footprint function cuts every execution where its two pointers
-//! are equal, one of the placements of the window; the caller passes one pointer twice (Miri,
-//! without the assumption: UB, "write access ... is forbidden"). No mode lifts the gate, which
-//! stands for every condition a stub's soundness needs, the placement covers among them: the
-//! caller is GATED, a failure.
-//! A later version that lifts the gate needs the cover of each placement; the assumption cuts one.
+//! `ungated_assume_cuts_placement` in the default mode. An assumption in the body cuts every
+//! execution where the two pointers are equal, one of the placements of the window; the caller
+//! passes one pointer twice (Miri, without the assumption: UB, "write access ... is forbidden").
+//! The default mode lifts no gate, and its gate stands for every condition that the ungated mode
+//! checks before it lifts one, the placement covers among them: the caller is GATED, a failure.
+//! The ungated mode, where a gate can lift, applies the covers of the window's placements.
 
 #[kani::footprint(rd(p1), wr(p0), wr(p1))]
 #[kani::modifies(p0, p1)]

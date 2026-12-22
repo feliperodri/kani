@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
 //! On one path `deep` reborrows its argument until the tags are used up to the capacity of 64
-//! (29 steps is the longest chain TB0 supports here; 30 runs out) and returns the last reborrow;
+//! (29 steps is the tag table's longest chain here; 30 runs out) and returns the last reborrow;
 //! on the other it returns its caller's raw pointer. The paths meet at the return with all the
 //! tags in use and with a few.
 //! The read through the returned pointer is fine on both paths (Miri accepts it): the last tag

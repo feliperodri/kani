@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --harness check_related --cbmc-args --object-bits 12
 
-//! The harness reads, after the call, a reference that the call's write
+//! In the default mode, the harness reads, after the call, a reference that the call's write
 //! disabled: the state after a call that touched the memory is not known (the proof ran from a
 //! havoc), so the access fails as undecided, where the harness used to run in specification mode
 //! and verify.

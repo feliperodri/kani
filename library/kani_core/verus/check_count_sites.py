@@ -1,0 +1,1068 @@
+#!/usr/bin/env python3
+"""Check, on the source, the sites that count a footprint stub's placement and the proof's
+separate case (the script-based test `aliasing_count_sites` runs this).
+
+usage: check_count_sites.py <kani repository root>
+
+The stub theorem's covered placement and its separate case rest on code that no proof reads:
+the lowering that counts the pointers of a stubbed call, the placement and extent checks, the
+gate's expression, and the proof's separate case. A plausible edit of any of them (a precision edit, a
+cost edit) can make the gate pass where the theorem does not hold. This script pins them:
+  1. The placement check's lowering (`Action::FpArg`) visits every argument
+     (`1..=body.arg_count()`), every pointer path of each (`flat_paths`), every pointer stored in
+     their pointees (`stored_pointers`, an unknown pointer where it cannot find one), the words
+     that may carry provenance (`prov_paths`, in the ungated mode), and counts an argument whose
+     paths are incomplete (`flat_paths_complete`, and `prov_complete` without unions in the
+     ungated mode) as an unknown pointer.
+  2. `watched_fp_arg` counts every pointer into the tracked object: it returns early only in
+     specification mode, for a pointer into another object, and, after marking the placement
+     unknown, for a pointee of unknown size.
+  3. `watched_fp_args_end` covers a placement only for a known one with at most one pointer, or
+     generated within the window; `watched_fp_extent_end` asks its count to be the placement
+     check's, and every other condition of its formula.
+  4. The gate's expression (`watched_fp_gate_ok`) is the whole fragment (no exposure before the
+     first stub, no pointer made from an integer, no havocked loop head, no head of a loop with a
+     contract), the covered placement, the extent check, and the depth.
+  5. The proof's separate check (`watched_fp_sep`) fails for two pointers into one object, a
+     pointer into a global, a pointee of unknown size, and more pointers than it holds;
+     `fp_sep_tight` asks an allocation that starts at the pointer and ends where its pointee or
+     the footprint's last range in it ends, and never holds for an empty one.
+  6. The compiler covers, at the proof's return, an execution with the harness's own pointers
+     that the separate check fails for (`FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX`), and the
+     driver counts the separate case only where that cover is never satisfied.
+  7. Every assignment into memory of a sized value reaches `store_tags` (and with it the escape
+     bit), whatever its type; the escape bit's walk counts a union's bytes as unknown
+     (`escape_paths_complete` is `prov_complete` without unions).
+  8. `paths_complete` lists every kind of type, without a wildcard arm: only the kinds that hold
+     no pointer (`bool`, `char`, integers, floats, `str`, `!`, function items, function
+     pointers) are complete without a walk.
+  9. The clause walk (`stub_clause_effects`) counts as an effect: a write outside the walk's
+     frames (an assignment, a `copy_nonoverlapping` into memory that is not local), a call through
+     a pointer, `kani::assume`, inline assembly, a call of a foreign function, of a function
+     without a body, of one it cannot resolve, of one with an explicit tail call, of the register
+     of a loop's contract (whose contract assumes that the loop exits), or of a Kani hook or
+     intrinsic that `clause_hook_pure` or `clause_intrinsic_pure` does not list as free of
+     effects; those two list every variant, without a wildcard, and count every hook that assumes
+     or writes as an effect. It walks drop glue, with a frame pointer only for a dropped place of
+     the frames; a Rust intrinsic outside `NON_WRITING_INTRINSICS` (a fixed list) with a pointer
+     argument that is not local is an effect; `kani::any` and the replacement's own value havocs
+     only of complete types, and its own assumption of its postconditions only, are not; past
+     4096 functions, the answer is an effect. Its matches over statements and terminators list
+     every kind, without a wildcard. The frames (`ClauseFrame`) leave out a call's destination and
+     every local whose address is taken, and a place is local only with no dereference or one at
+     its start.
+ 10. A harness's start runs once per execution: the compiler emits `aliasing_run_start` before
+     the initialization at every harness's entry, and it fails as unsupported where the start
+     already ran (`RUN_STARTED`, which only it sets).
+ 11. The head of every loop with a contract sets the flag that the gate's fragment reads
+     (`watched_mark_past_loop_head`, at the end of `watched_aliasing_loop_head`), and the compiler
+     emits the head (`Action::LoopHead`) for every such loop, with or without carried pointers.
+ 12. The proof's separate check (`Action::FpSep`) runs for every pointer path of every argument,
+     the pointers stored in their pointees, and an unknown pointer where the paths are
+     incomplete; an unknown pointer fails it (`watched_fp_sep_unknown`).
+ 13. `idata_points_into` counts an `extern` static, whose initial data Kani does not know, as
+     pointing into every object.
+ 14. The driver's record keeps a harness gated where it relies on a footprint proof that did not
+     verify in the run or is a `should_panic` harness, where its harness replaces functions with
+     `#[kani::stub]` (the clause walk reads the bodies rustc built), and where the run weakens
+     the checks: checks turned off, unwinding checks off, `--prove-safety-only`, an option that
+     drops code or checks, a feature or CBMC argument outside the allowlists.
+ 15. A stub's value havocs count as complete (`stub_havoc_complete`) only where they can produce
+     every output of the body that the run's checks tell apart: never with initialization checks
+     (a body can leave uninitialized bytes); a `modifies` target's havoc, in every mode, only for
+     the types whose every byte pattern is valid (`havoc_complete` with `any_bytes`: integers and
+     floats, and arrays, slices and tuples of them; thin raw pointers), since a body can leave any
+     byte pattern there through a cast pointer and a caller can read it back as bytes; the
+     result's havoc also for `bool`, `char`, `Option` and `Result` without valid-value checks. The
+     pass reads both checks from the run's options.
+ 16. A stubbed call's inputs hold values of their types where the proof covered them with values
+     only: at the stub's entry, every argument pointer and every pointer stored in an argument's
+     pointee whose pointee has invalid byte patterns, other than a raw pointer whose pointee fits
+     in the generated harness's window, gets the check that its pointee holds a value of its type
+     (`fp_input_valid`, `Action::FpArgValid`); an unsized one is an unknown pointer; the check, in
+     specification mode, makes the placement unknown where the bytes are no value; and with
+     initialization checks no stub passes its gate.
+ 17. A loop whose contract's clauses may have an effect fails closed: every function's
+     instrumentation computes `loop_contract_effects` on its body and, where it holds, puts
+     `Action::Unsupported` at the function's entry. It walks the closure of every register of a
+     loop's contract (through references, resolved as `Fn`, an effect where it cannot) with the
+     clause walk, without the calls of the predicates of `kani::alias` that it makes itself (the
+     invariant's own clauses, `is_alias_predicate`), and the regions of every clause kind but a function contract's `modifies`, from
+     the target of each start up to its ends, whose statements count; in them (`region_effects`),
+     a write other than to a local, without a dereference, that only regions write (the locals
+     written outside include the arguments, the return place, call destinations and inline
+     assembly outputs; a statement outside that is a region's own, span included, is the loop
+     transformation's copy of it), a copy into memory, inline assembly, and a call or drop whose place is not
+     such a local or whose walk on its own (the clause walk) finds an effect, other than a panic,
+     are effects; its match over statements lists every kind, and its match over terminators too.
+ 18. A footprint range's elements hold values of their type where the proof covered them with values
+     only: in the ungated mode, the stub's placement item (phase 1) of a range of elements or bytes
+     whose elements have invalid byte patterns, through any source but a raw pointer argument of
+     the function's own whose pointee fits in the generated harness's window, gets the check
+     (`fp_range_valid`, `Action::FpRangeValid`); the model reads, in specification mode, the
+     element at an index left open among those the range touches, and an invalid one leaves the
+     placement uncovered (the gate reads `covered`, which only the placement check sets).
+Exit status 0 when every check holds."""
+import os, re, sys
+
+CA = os.path.join('kani-compiler', 'src', 'kani_middle', 'transform', 'check_aliasing.rs')
+FP = os.path.join('library', 'kani_core', 'src', 'aliasing_footprint.rs')
+RUNNER = os.path.join('kani-driver', 'src', 'harness_runner.rs')
+CE = os.path.join('kani-compiler', 'src', 'kani_middle', 'clause_exits.rs')
+CV = os.path.join('kani-compiler', 'src', 'kani_middle', 'transform', 'check_values.rs')
+KI = os.path.join('kani-compiler', 'src', 'kani_middle', 'transform', 'kani_intrinsics.rs')
+
+# The variants of `rustc_middle::ty::TyKind`.
+TY_KINDS = ['Bool', 'Char', 'Int', 'Uint', 'Float', 'Adt', 'Foreign', 'Str', 'Array', 'Pat',
+            'Slice', 'RawPtr', 'Ref', 'FnDef', 'FnPtr', 'UnsafeBinder', 'Dynamic', 'Closure',
+            'CoroutineClosure', 'Coroutine', 'CoroutineWitness', 'Never', 'Tuple', 'View',
+            'Alias', 'Param', 'Bound', 'Placeholder', 'Infer', 'Error']
+POINTER_FREE = ['Bool', 'Char', 'Int', 'Uint', 'Float', 'Str', 'Never', 'FnDef', 'FnPtr']
+# The variants of `rustc_public::mir::StatementKind` and `TerminatorKind`.
+STATEMENT_KINDS = ['Assign', 'FakeRead', 'SetDiscriminant', 'StorageLive', 'StorageDead',
+                   'PlaceMention', 'AscribeUserType', 'Coverage', 'Intrinsic', 'ConstEvalCounter',
+                   'Nop']
+TERMINATOR_KINDS = ['Goto', 'SwitchInt', 'Resume', 'Abort', 'Return', 'Unreachable', 'Drop', 'Call',
+                    'Assert', 'InlineAsm']
+# The Rust intrinsics that the clause walk takes as writing nothing through their pointers.
+# The reviewed arm lists of the stub's value havocs (rule 15), as `code` gives them.
+R_RANGE_VALID = (
+    '{ if wfp_calls!(spec) != 0 { return; } let size = core::mem::size_of::<E>(); if (size == 0) '
+    '| (hi <= lo) { return; } let (first, end) = if unit == FP_UNIT_BYTES { (lo / size, (hi - 1) '
+    '/ size + 1) } else { (lo, hi) }; let index: usize = super::any_raw(); if (index < first) | '
+    '(index >= end) { return; } let element = base.wrapping_add(index); if !unsafe { '
+    'super::mem::is_allocated(element as *const (), size) } { wfp!().covered = false; return; } '
+    'aliasing_spec(true); let valid = unsafe { super::mem::has_valid_value(element) }; '
+    'aliasing_spec(false); if !valid { wfp!().covered = false; } }')
+R_RANGE_UNKNOWN = (
+    '{ if wfp_calls!(spec) != 0 { return; } wfp!().covered = false; }')
+R_VALUE_VALID = (
+    '{ if !self.pass.footprints_ungated || is_pointer(ty) || matches!(ty.kind().rigid(), '
+    'Some(RigidTy::Adt(def, _)) if def.is_box()) { return None; } match value_check(self.tcx, '
+    'ty, true) { ValueCheck::None => None, ValueCheck::Exact => Some(Action::FpArgValueValid { '
+    'local }), ValueCheck::Unknown => Some(Action::FpArg { tag: TagValue::Const(UNKNOWN_TAG), '
+    'ptr: None, generated: false, align: 1, }), } }')
+R_LEN_VALID = (
+    '{ if !self.pass.footprints_ungated { return None; } let ptr_ty = '
+    'ptr.ty(body.locals()).ok()?; if !ptr_ty.kind().is_ref() && !self.is_box_pointer(ty, path) { '
+    'return None; } let elem = match ptr_ty.kind().builtin_deref(true)?.ty.kind().rigid() { '
+    'Some(RigidTy::Slice(elem)) => elem.layout().ok()?.shape().size.bytes() as u64, '
+    'Some(RigidTy::Str) => 1, _ => return None, }; Some(Action::FpArgLenValid { ptr: '
+    'ptr.clone(), elem }) }')
+STUB_HAVOC_COMPLETE = (
+    '{ body.blocks.iter().all(|block| { let TerminatorKind::Call { func, .. } = '
+    '&block.terminator.kind else { return true }; let Ok(fn_ty) = func.ty(body.locals()) else { '
+    'return true }; let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_ty.kind() else { return '
+    'true }; let ty = args.0.first().and_then(|arg| arg.ty()).copied(); match '
+    'KaniFunction::try_from(def) { Ok( KaniFunction::Hook(KaniHook::AnyRaw) | '
+    'KaniFunction::Model(KaniModel::WriteAnyRaw), ) => !checks.uninit, Ok( '
+    'KaniFunction::Model(KaniModel::Any) | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies), '
+    ') => { !checks.uninit && ty.is_some_and(|ty| { havoc_complete(tcx, ty, checks.valid, 0) && '
+    'value_check(tcx, ty, false) != ValueCheck::Unknown }) } Ok( '
+    'KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice) | '
+    'KaniFunction::Intrinsic(KaniIntrinsic::WriteAny), ) => !checks.uninit && '
+    'ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)), '
+    'Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => false, _ => true, } }) }')
+HAVOC_COMPLETE = (
+    '{ if depth > 16 { return false; } match ty.kind().rigid() { Some(RigidTy::Int(_) | RigidTy::Uint(_) '
+    '| RigidTy::Float(_)) => true, Some(RigidTy::Bool | RigidTy::Char) => !any_bytes, '
+    'Some(RigidTy::Tuple(fields)) => { fields.iter().all(|field| havoc_complete(tcx, *field, any_bytes, '
+    'depth + 1)) } Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => { havoc_complete(tcx, *elem, '
+    'any_bytes, depth + 1) } Some(RigidTy::Adt(def, args)) => { let internal = '
+    'rustc_internal::internal(tcx, def.def_id()); !any_bytes && '
+    '(tcx.is_diagnostic_item(rustc_span::sym::Option, internal) || '
+    'tcx.is_diagnostic_item(rustc_span::sym::Result, internal)) && args.0.iter().all(|arg| { '
+    'arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, any_bytes, depth + 1)) }) } _ => false, } }')
+NON_WRITING = ['aggregate_raw_ptr', 'align_of_val', 'arith_offset', 'assume', 'atomic_load',
+               'black_box', 'compare_bytes', 'discriminant_value', 'offset', 'ptr_guaranteed_cmp',
+               'ptr_mask', 'ptr_metadata', 'ptr_offset_from', 'ptr_offset_from_unsigned', 'raw_eq',
+               'read_via_copy', 'size_of_val', 'transmute', 'transmute_unchecked',
+               'unaligned_volatile_load', 'volatile_load']
+
+
+import hashlib
+
+# The digests (sha256 of `code`) of the functions whose whole text a rule pins (rules 17 to 19).
+DIGESTS = {
+    'valid_value_body': '3fbc7c6cf2add3ec8e490a1f8a09364392fb5f3425fd367090937916be0e75b8',
+    'build_limits': 'd5698a0376f9d3022d0b81d16343731b849701a835e1af5bb5363c32abb9d170',
+    'validity_exact': 'a02924ee74054291ea3c84b9b4fd4b796d9c6d391025f755853dbda64465469d',
+    'enum_validity_exact': '5bdc48041a142ce602f383813895c20ce063197d70d052854b4299edc4820a1b',
+    'ty_validity_per_offset': 'f3d12c8a2174b49a35ffe95cb7ecefa3de04ea981ee7ff7a63bf82717f892647',
+    'try_from_ty': 'c9418587cfebd412c94456508d9c09b829f471360746fcf1ae58c992135c9281',
+    'niche_payload_is_single_range': '1760ca17dd7b5e28b555d349321d32679a5d336d820b753cf9b604f75ec7207f',
+    'loop_contract_effects': '43646c14a658dce5169329ceb44e7b230109ad3a4d76cd779bc4b6d09535a381',
+    'region_effects': '1b77094e1bb53b6f4605e0086a19f0e6e947d8823462e193b58fc954a4587ac7',
+    'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
+}
+
+
+# The exact set (rule 22), arm by arm: the code of `validity_exact` and `enum_validity_exact` before
+# their `match`, and each arm of it, in order. Each arm says which types of its kind the valid-value
+# predicate tells exactly; their docs give the reasons.
+VE_PRELUDE = (
+    "{ use rustc_middle::ty::TyKind as K; if depth > 16 { return false; } let internal = "
+    "rustc_internal::internal(tcx, ty); let typing_env = TypingEnv::fully_monomorphized(); let stable = "
+    "|field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| { "
+    "rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field_ty)) }; let thin = |pointee: "
+    "rustc_middle::ty::Ty<'tcx>| { rustc_internal::stable(pointee).layout().is_ok_and(|layout| "
+    "layout.shape().is_sized()) || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str)) }; "
+    "match internal.kind() {")
+VE_ARMS = [
+    ('scalars', 'K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,'),
+    ('thin raw pointers and references', 'K::RawPtr(pointee, _) | K::Ref(_, pointee, _) => thin(*pointee),'),
+    ('function pointers', 'K::FnPtr(..) => true,'),
+    ('pattern types', 'K::Pat(base, _) => match base.kind() { K::Int(_) | K::Uint(_) => true, '
+                      'K::RawPtr(pointee, _) => thin(*pointee), _ => false, },'),
+    ('arrays', 'K::Array(elem, _) => { validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, '
+               'lengths) }'),
+    ('tuples', 'K::Tuple(fields) => fields .iter() .all(|field| validity_exact(tcx, '
+               'stable(Unnormalized::new(field)), depth + 1, lengths)),'),
+    ('closures', 'K::Closure(_, args) => { args.as_closure().upvar_tys().iter().all(|field| { '
+                 'validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths) }) }'),
+    ('unions', 'K::Adt(def, _) if def.is_union() => true,'),
+    ('structs, transparent wrappers included', 'K::Adt(def, args) if def.is_struct() => def .all_fields() '
+                                               '.all(|field| validity_exact(tcx, stable(field.ty(tcx, *args)), '
+                                               'depth + 1, lengths)),'),
+    ('enums', 'K::Adt(def, args) if def.is_enum() => { enum_validity_exact(tcx, ty, *def, *args, depth, '
+              'lengths) }'),
+    ('every other kind (uninhabited, unsized, dyn, function items, coroutines)',
+     'K::Adt(..) | K::Never | K::FnDef(..) | K::Str | K::Slice(_) | K::Dynamic(..) | K::Foreign(_) | '
+     'K::CoroutineClosure(..) | K::Coroutine(..) | K::CoroutineWitness(..) | K::UnsafeBinder(_) | '
+     'K::View(..) | K::Alias(..) | K::Param(_) | K::Bound(..) | K::Placeholder(_) | K::Infer(_) | '
+     'K::Error(_) => false,'),
+]
+EVE_PRELUDE = (
+    '{ let typing_env = TypingEnv::fully_monomorphized(); let field_exact = |field: '
+    '&rustc_middle::ty::FieldDef| { let field_ty = '
+    'rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field.ty(tcx, args))); '
+    'validity_exact(tcx, field_ty, depth + 1, lengths) }; let Ok(layout) = ty.layout() else { return '
+    'false }; let shape = layout.shape(); match &shape.variants {')
+EVE_ARMS = [
+    ('enums without variants', 'VariantsShape::Empty => false,'),
+    ('one variant without a stored tag',
+     'VariantsShape::Single { index } => { def.repr().int.is_none() && !def.repr().c() && '
+     'def.variants().iter_enumerated().all(|(variant_index, variant)| { variant_index.as_usize() != '
+     'index.to_index() || variant.fields.iter().all(field_exact) }) }'),
+    ('niche-encoded enums',
+     'VariantsShape::Multiple { tag_encoding: TagEncoding::Niche { untagged_variant, niche_variants, .. '
+     '}, .. } => { let untagged = untagged_variant.to_index(); let niche = '
+     'niche_variants.start().to_index()..=niche_variants.end().to_index(); '
+     'matches!(shape.value_repr, ValueRepr::Scalar(_)) && !niche.contains(&untagged) && '
+     'def.variants().iter_enumerated().all(|(variant_index, variant)| { if variant_index.as_usize() == '
+     'untagged { variant.fields.iter().all(field_exact) } else { variant.fields.is_empty() } }) }'),
+    ('directly tagged enums',
+     'VariantsShape::Multiple { tag_encoding: TagEncoding::Direct, .. } => { let tag = match '
+     'shape.value_repr { ValueRepr::Scalar(Scalar::Initialized { value, valid_range }) | '
+     'ValueRepr::ScalarPair { a: Scalar::Initialized { value, valid_range }, .. } => { '
+     'Some((value.size(&MachineInfo::target()).bits(), valid_range)) } _ => None, }; let Some((bits, '
+     'range)) = tag else { return false }; if bits == 0 || bits > 128 { return false; } let mask = if '
+     'bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }; let values: HashSet<u128> = '
+     'def.discriminants(tcx).map(|(_, discr)| discr.val & mask).collect(); let span = '
+     'range.end.wrapping_sub(range.start) & mask; span < u128::MAX && values.len() as u128 == span + 1 '
+     '&& def.variants().iter().all(|variant| variant.fields.iter().all(field_exact)) }'),
+]
+
+
+def functions(text):
+    """(name, body) of every `fn` in `text`, by brace matching (comments and strings skipped)."""
+    out = []
+    for m in re.finditer(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)', text):
+        i = text.find('{', m.end())
+        semi = text.find(';', m.end())
+        if i < 0 or (0 <= semi < i):
+            continue
+        out.append((m.group(1), text[i:block_end(text, i) + 1]))
+    return out
+
+
+def block_end(text, i):
+    """The index of the brace that closes the one at `i` (comments and strings skipped)."""
+    depth, j = 0, i
+    while j < len(text):
+        c = text[j]
+        if text.startswith('//', j):
+            j = text.find('\n', j)
+            if j < 0:
+                return len(text) - 1
+            continue
+        if c == '"':
+            j += 1
+            while j < len(text) and text[j] != '"':
+                j += 2 if text[j] == '\\' else 1
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return len(text) - 1
+
+
+def code_depth(text, k):
+    """The depth of braces at index `k` of `text` (comments and strings skipped)."""
+    depth, j = 0, 0
+    while j < k:
+        if text.startswith('//', j):
+            j = text.find('\n', j)
+            if j < 0 or j >= k:
+                break
+            continue
+        c = text[j]
+        if c == '"':
+            j += 1
+            while j < k and text[j] != '"':
+                j += 2 if text[j] == '\\' else 1
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+        j += 1
+    return depth
+
+
+def code(body):
+    """The body without comments, with whitespace collapsed."""
+    return re.sub(r'\s+', ' ', re.sub(r'//[^\n]*', '', body)).strip()
+
+
+def block_after(text, start):
+    """The code of the block that the first `{` at or after `start` opens, or None."""
+    i = text.find('{', start)
+    if i < 0:
+        return None
+    return code(text[i:block_end(text, i) + 1])
+
+
+def one(fns, name, errors, where):
+    bodies = fns.get(name, [])
+    if len(bodies) != 1:
+        errors.append(f'{where}: {len(bodies)} functions named {name}, not one')
+        return None
+    return code(bodies[0])
+
+
+def in_order(c, parts):
+    """Whether the strings `parts` occur in `c` in this order, without overlapping."""
+    i = 0
+    for p in parts:
+        j = c.find(p, i)
+        if j < 0:
+            return False
+        i = j + len(p)
+    return True
+
+
+def main(root):
+    errors = []
+    read = lambda rel: open(os.path.join(root, rel)).read()
+    ca_text, fp_text = read(CA), read(FP)
+    ca, fp = code(ca_text), code(fp_text)
+    ca_fns, fp_fns = {}, {}
+    for text, fns in ((ca_text, ca_fns), (fp_text, fp_fns)):
+        for name, body in functions(text):
+            fns.setdefault(name, []).append(body)
+
+    # 1. The placement check's lowering.
+    m = ca_text.find('if let Some(window) = self.fp.stub_args {')
+    lowering = block_after(ca_text, m) if m >= 0 else None
+    unknown = ('Action::FpArg { tag: TagValue::Const(UNKNOWN_TAG), ptr: None, generated: false, '
+               'align: 1, }')
+    if lowering is None or ca_text.count('if let Some(window) = self.fp.stub_args {') != 1:
+        errors.append('check_aliasing.rs: no single lowering of the placement check')
+    elif not in_order(lowering, [
+            'self.insert(body, Action::FpArgsBegin, &mut source, InsertPosition::Before);',
+            'for local in 1..=body.arg_count() { let ty = body.locals()[local].ty; '
+            'for path in self.flat_paths(ty) {',
+            'self.insert( body, Action::FpArg { tag, ptr, generated, align }, &mut source, '
+            'InsertPosition::Before, );',
+            'for stored in self.stored_pointers(body, &Place::from(local), ty, &path) { '
+            'let action = match stored { Some((tag, ptr, align)) => { if let Some(valid) = '
+            'self.fp_input_valid(body, &ptr, 0) { self.insert(body, valid, &mut source, '
+            'InsertPosition::Before); } Action::FpArg { tag, ptr: Some(ptr), generated: false, align } '
+            '} None => ' + unknown + ', }; '
+            'self.insert(body, action, &mut source, InsertPosition::Before); } }',
+            'let word_paths = if self.pass.footprints_ungated { self.prov_paths(ty) } else { '
+            'vec![] }; for path in word_paths {',
+            'None => { self.insert( body, ' + unknown + ', &mut source, '
+            'InsertPosition::Before, ); continue; }',
+            'if !self.flat_paths_complete(ty) || (self.pass.footprints_ungated && '
+            '!self.prov_complete(ty, false)) { self.insert( body, ' + unknown,
+            'self.insert(body, Action::FpArgsEnd { window }, &mut source, '
+            'InsertPosition::Before);']):
+        errors.append('check_aliasing.rs: the placement check\'s lowering does not visit every '
+                      'argument, path, stored pointer and word, or does not count an incomplete '
+                      'argument as unknown')
+    elif re.search(r'\.(take|skip|filter|step_by)\(', lowering.split('let word_paths')[0]
+                   .split('for local in 1..=body.arg_count()')[1].replace(
+                       '.filter(|(_, guard)| guard.is_empty())', '')):
+        errors.append('check_aliasing.rs: the placement check\'s lowering drops paths or stored '
+                      'pointers')
+
+    # 2. `watched_fp_arg` counts every pointer into the tracked object.
+    arg = one(fp_fns, 'watched_fp_arg', errors, 'aliasing_footprint.rs')
+    if arg is not None:
+        returns = re.findall(r'\breturn\b', arg)
+        if len(returns) != 3 or not in_order(arg, [
+                'if wfp_calls!(spec) != 0 { return; }',
+                'if super::mem::pointer_object(thin) != s.tracked_object_id { return; }',
+                'let size = match super::mem::checked_size_of_raw(ptr) { Some(size) => size, '
+                'None => { f.a_unknown = true; return; } };',
+                'f.a_count = core::intrinsics::saturating_add(f.a_count, 1); '
+                'f.a_generated = f.a_generated & generated;',
+                'f.a_known = f.a_known & (tag <= 0xE0);']):
+            errors.append('aliasing_footprint.rs: watched_fp_arg does not count every pointer '
+                          'into the tracked object')
+
+    # 3. The placement and extent checks' ends.
+    end = one(fp_fns, 'watched_fp_args_end', errors, 'aliasing_footprint.rs')
+    if end is not None and not in_order(end, [
+            'if wfp_calls!(spec) != 0 { return false; }',
+            'let generated = (window != 0) & f.a_generated & f.a_aligned & (f.a_align <= 16) & '
+            '(needed <= window);',
+            'let known = !f.a_unknown & f.a_known;',
+            'f.covered = known & ((f.a_count <= 1) | generated);']):
+        errors.append('aliasing_footprint.rs: watched_fp_args_end covers placements beyond one '
+                      'known pointer or a generated window')
+    ext = one(fp_fns, 'watched_fp_extent_end', errors, 'aliasing_footprint.rs')
+    if ext is not None and not in_order(ext, [
+            'if !f.e_any { f.e_ok = (f.a_count == 0) & !f.e_hidden & '
+            '!fp_extent_two_groups(f); return; }',
+            'let alone = f.e_count == 1;',
+            'f.e_ok = (f.e_count != 0) & (f.e_count == f.a_count) & !f.e_hidden & '
+            '!fp_extent_two_groups(f) & f.e_aligned & inside & (alone | placed); }']):
+        errors.append('aliasing_footprint.rs: watched_fp_extent_end does not ask its count to be '
+                      'the placement check\'s, or drops a condition')
+
+    # 4. The gate's expression.
+    gate = one(fp_fns, 'watched_fp_gate_ok', errors, 'aliasing_footprint.rs')
+    if gate is not None and not in_order(gate, [
+            'let f = wfp!();',
+            'let fragment = !f.exposed_before_stub & !wfp_m!().exposed_values;',
+            'let fragment = fragment & !f.loop_havocked;',
+            'let fragment = fragment & !fp_past_loop_head();',
+            'let outside_proof = f.depth == 0;',
+            '(wfp_calls!(spec) == 0) & ungated & f.covered & f.e_ok & fragment & outside_proof }']):
+        errors.append('aliasing_footprint.rs: the gate\'s expression is not the whole fragment, '
+                      'placement, extent and depth')
+    elif gate is not None and len(re.findall(r'let fragment =', gate)) != 3:
+        errors.append('aliasing_footprint.rs: the gate\'s fragment has another definition')
+    head = one(fp_fns, 'fp_past_loop_head', errors, 'aliasing_footprint.rs')
+    if head is not None and head != '{ unsafe { WATCHED_PAST_LOOP_HEAD } }':
+        errors.append('aliasing_footprint.rs: fp_past_loop_head does not read the loop head flag')
+
+    # 5. The proof's separate check.
+    sep = one(fp_fns, 'watched_fp_sep', errors, 'aliasing_footprint.rs')
+    if sep is not None and not in_order(sep, [
+            'if f.sep_n as usize >= FP_MAX_SEP { f.sep_ok = false; return; }',
+            'if fp_sep_seen(&f.sep_objs, f.sep_n, obj) { f.sep_ok = false; }',
+            'if super::mem::is_global_object(obj) { f.sep_ok = false; }',
+            'match super::mem::checked_size_of_raw(ptr) { Some(size) => f.sep_size[k] = size, '
+            'None => f.sep_ok = false, }',
+            'f.sep_n = f.sep_n + 1;']):
+        errors.append('aliasing_footprint.rs: watched_fp_sep accepts two pointers into one object, '
+                      'a pointer into a global, or an unknown size')
+    tight = one(fp_fns, 'fp_sep_tight', errors, 'aliasing_footprint.rs')
+    if tight is not None and tight != (
+            '{ if k >= f.sep_n as usize { return true; } let obj = f.sep_objs[k]; let size = '
+            'f.sep_size[k]; let slot = fp_x_slot(f, obj); let end = if (slot < FP_MAX_SEP) && '
+            '(f.x_end[slot] > size) { f.x_end[slot] } else { size }; if end == 0 { return false; '
+            '} let thin = f.sep_ptrs[k] as *const (); '
+            '(super::mem::pointer_offset(f.sep_ptrs[k]) == 0) & unsafe { '
+            'super::mem::is_allocated(thin, end) } & !unsafe { super::mem::is_allocated(thin, '
+            'core::intrinsics::saturating_add(end, 1)) } }'):
+        errors.append('aliasing_footprint.rs: fp_sep_tight is not the tight extent, or holds for an '
+                      'empty pointee')
+    sep_end = one(fp_fns, 'watched_fp_sep_end', errors, 'aliasing_footprint.rs')
+    if sep_end is not None and sep_end != \
+            '{ (status == 1) & (wfp_calls!(spec) == 0) & wfp!().sep_ok }':
+        errors.append('aliasing_footprint.rs: watched_fp_sep_end is not the separate check')
+    own = one(fp_fns, 'watched_fp_sep_own', errors, 'aliasing_footprint.rs')
+    if own is not None and own != '{ wfp!().g_in == 0 }':
+        errors.append('aliasing_footprint.rs: watched_fp_sep_own is not "no generated pointer in '
+                      'the buffer"')
+
+    # 6. The cover that the separate case must not satisfy, and the driver's use of it.
+    m = ca_text.find('Action::FpProofReturned => {')
+    ret = block_after(ca_text, m) if m >= 0 else None
+    if ret is None or not in_order(ret, [
+            'let top = body.insert_binary_op(BinOp::Eq, status, one, source, position);',
+            'Operand::Copy(Place::from(self.fp_sep.unwrap())),',
+            'let tight_model = self.model(KaniModel::WatchedFpSepTight, vec![]);',
+            'kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX',
+            'Rvalue::UnaryOp(UnOp::Not, Operand::Copy(Place::from(separate))),',
+            'Operand::Copy(Place::from(top)),',
+            'Operand::Copy(Place::from(self.fp_sep_own.unwrap())),',
+            'kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX']):
+        errors.append('check_aliasing.rs: the proof\'s return does not cover an execution with the '
+                      'harness\'s own pointers that the separate check fails for')
+    m = ca_text.find('Action::FpSepEnd => {')
+    sep_low = block_after(ca_text, m) if m >= 0 else None
+    if sep_low is None or not in_order(sep_low, [
+            'self.model(KaniModel::WatchedFpSepEnd, vec![]);',
+            'Place::from(self.fp_sep.unwrap()),',
+            'self.model(KaniModel::WatchedFpSepOwn, vec![]);',
+            'Place::from(self.fp_sep_own.unwrap()),']):
+        errors.append('check_aliasing.rs: the separate check\'s end does not take whether the '
+                      'pointers are the harness\'s own')
+    runner = code(read(RUNNER))
+    if not in_order(runner, [
+            'all_separate: footprint_covers_never_satisfied( &result.result, '
+            'kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX, ),',
+            '&& record.generated.contains_key(&instance) && record.returned.contains_key(&instance) '
+            '&& record.separate.contains_key(&instance) && record.all_separate.contains(&instance)']):
+        errors.append('harness_runner.rs: the separate case does not ask that no execution with the '
+                      'harness\'s own pointers fails the separate check')
+    never = re.search(r'fn footprint_covers_never_satisfied\([^)]*\)[^{]*', read(RUNNER))
+    if never is None:
+        errors.append('harness_runner.rs: no footprint_covers_never_satisfied')
+    else:
+        body = code(read(RUNNER)[never.end():block_end(read(RUNNER), never.end()) + 1])
+        if not in_order(body, [
+                'let unsatisfied = matches!(property.status, CheckStatus::Unsatisfiable | '
+                'CheckStatus::Unreachable);',
+                '*never.entry(name.to_string()).or_insert(true) &= unsatisfied;',
+                'never.into_iter().filter(|(_, never)| *never)']):
+            errors.append('harness_runner.rs: footprint_covers_never_satisfied counts a cover that '
+                          'may be satisfied')
+
+    # 7. Every assignment into memory reaches the escape bit; unions are unknown.
+    m = ca_text.find('                if stores_tags {\n')
+    stores = ca_text[m:block_end(ca_text, ca_text.find('{', m)) + 1] if m >= 0 else ''
+    call = stores.find('self.store_tags_seen(lhs, lhs_ty, tags, seen, &mut after);')
+    depth = code_depth(stores, call) if call >= 0 else -1
+    if ca.count('let stores_tags = self.is_memory(lhs) && self.is_sized(lhs_ty);') != 1 or \
+            ca_text.count('                if stores_tags {\n') != 1 or depth != 1 or \
+            re.search(r'\breturn\b|\)\?', code(stores[:call])):
+        errors.append('check_aliasing.rs: an assignment into memory of a sized value may skip '
+                      'store_tags')
+    st = one(ca_fns, 'store_tags_seen', errors, 'check_aliasing.rs')
+    if st is not None and 'if !seen { self.escape_actions(place, ty, frame, after); }' not in st:
+        errors.append('check_aliasing.rs: store_tags does not reach the escape bit')
+    epc = one(ca_fns, 'escape_paths_complete', errors, 'check_aliasing.rs')
+    if epc is not None and epc != '{ self.prov_complete(ty, false) }':
+        errors.append('check_aliasing.rs: the escape bit\'s walk counts a union\'s bytes as listed')
+
+    # 8. `paths_complete` lists every kind.
+    pc = one(ca_fns, 'paths_complete', errors, 'check_aliasing.rs')
+    if pc is not None:
+        match = pc[pc.find('match internal.kind() {'):]
+        arms = re.findall(r'\bK::([A-Za-z]+)', match)
+        if re.search(r'(^|[{,] )_ =>', match) or sorted(set(arms)) != sorted(TY_KINDS):
+            errors.append('check_aliasing.rs: paths_complete does not list every kind of type '
+                          'without a wildcard arm')
+        leaves = re.search(r'((?:K::[A-Za-z]+(?:\([^)]*\))? \| )*K::[A-Za-z]+(?:\([^)]*\))?) => '
+                           r'true,', match)
+        if leaves is None or sorted(re.findall(r'K::([A-Za-z]+)', leaves.group(1))) != \
+                sorted(POINTER_FREE) or len(re.findall(r'=> true,', match)) != 1:
+            errors.append('check_aliasing.rs: paths_complete counts a kind that may hold a pointer '
+                          'as complete')
+
+    # 9. The clause walk.
+    walk = one(ca_fns, 'stub_clause_effects', errors, 'check_aliasing.rs')
+    if walk is not None and not in_order(walk, [
+            'StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => { '
+            'if !frame.write_is_local(place) { return true; } }',
+            'StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) if '
+            '!frame.operand_is_local(&copy.dst) => { return true; }',
+            'TerminatorKind::Call { func, args, destination, .. } => { if '
+            '!frame.write_is_local(destination) { return true; } let Some(RigidTy::FnDef(def, '
+            'fn_args)) = func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned()) '
+            'else { return true; };',
+            'Ok(KaniFunction::Hook(KaniHook::Assume)) => return true,',
+            'Ok(KaniFunction::Hook(hook)) => { if clause_hook_pure(hook) { continue; } return '
+            'true; } Ok(KaniFunction::Intrinsic(intrinsic)) => { if '
+            'clause_intrinsic_pure(intrinsic) { continue; } return true; }',
+            'TerminatorKind::InlineAsm { .. } => return true,',
+            'if callee.is_foreign_item() { return true; }',
+            'if !matches!(callee.kind, InstanceKind::Item | InstanceKind::Shim) { return true; }',
+            'let Some(callee_body) = callee.body() else { return true }; '
+            'work.push((callee_body, callee_mask, false));']):
+        errors.append('check_aliasing.rs: the clause walk takes a write, a call through a pointer, '
+                      'an assumption, inline assembly, a hook, a foreign function or a function '
+                      'without a body as free of effects')
+    if walk is not None and not in_order(walk, [
+            'if let Some(intrinsic) = def.as_intrinsic() { if '
+            '!NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str()) && '
+            'args.iter().enumerate().any(|(index, arg)| { arg.ty(body.locals()).is_ok_and(is_pointer) '
+            '&& local_args & (1u64 << index.min(63)) == 0 }) { return true; } continue; }',
+            'Ok(KaniFunction::Model(KaniModel::AssumePostcondition)) => { if root && '
+            'from_kani_macros(tcx, span) { continue; } return true; }',
+            'Ok(KaniFunction::Hook(KaniHook::AnyRaw)) => continue, '
+            'Ok(KaniFunction::Model(KaniModel::Any)) => { if ty.is_some_and(|ty| havoc_complete(tcx, '
+            'ty, false, 0)) { continue; } return true; }',
+            'KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny, ), ) => { if root && '
+            'from_kani_macros(tcx, span) && ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0)) { '
+            'continue; } return true; }',
+            'let Ok(callee) = Instance::resolve(def, &fn_args) else { return true }; if '
+            'is_loop_contract_register_fn(callee) { return true; } (callee, local_args) }',
+            'TerminatorKind::Drop { place, .. } => { let Ok(ty) = place.ty(body.locals()) else { '
+            'return true }; let mask = if frame.write_is_local(place) { 1 } else { 0 }; '
+            '(Instance::resolve_drop_in_place(ty), mask) }',
+            'if !visited.insert((callee.mangled_name(), callee_mask)) { continue; } if visited.len() > '
+            'LIMIT { return true; } if has_explicit_tail_call(tcx, callee) { return true; }']):
+        errors.append('check_aliasing.rs: the clause walk takes an intrinsic, a havoc, an '
+                      'assumption of postconditions, an unresolved callee, a loop with a contract, '
+                      'drop glue, a tail call or its limit as free of effects')
+    if walk is not None:
+        kinds = {}
+        for enum, listed in (('StatementKind', STATEMENT_KINDS), ('TerminatorKind', TERMINATOR_KINDS)):
+            kinds[enum] = sorted(set(re.findall(enum + r'::([A-Za-z]+)', walk)))
+            if kinds[enum] != sorted(listed):
+                errors.append(f'check_aliasing.rs: the clause walk does not list every {enum}')
+        if walk.count('_ =>') != 1 or 'Ok(KaniFunction::Intrinsic(intrinsic)) => { if ' \
+                'clause_intrinsic_pure(intrinsic) { continue; } return true; } _ => {} }' not in walk:
+            errors.append('check_aliasing.rs: the clause walk has a wildcard arm other than the '
+                          'one that walks ordinary functions')
+    reg = one(ca_fns, 'is_loop_contract_register_fn', errors, 'check_aliasing.rs')
+    if reg is not None and reg != ('{ let InstanceKind::Item = instance.kind else { return false }; '
+                                   'crate::kani_middle::attributes::fn_marker(instance.def).as_deref() '
+                                   '== Some("kani_register_loop_contract") }'):
+        errors.append('check_aliasing.rs: is_loop_contract_register_fn does not recognize the '
+                      'register of a loop\'s contract')
+    m = re.search(r'const NON_WRITING_INTRINSICS: &\[&str\] = &\[(.*?)\];', ca_text, re.S)
+    if m is None or re.findall(r'"([a-z_]+)"', m.group(1)) != NON_WRITING:
+        errors.append('check_aliasing.rs: NON_WRITING_INTRINSICS is not the reviewed list')
+    frame_new = ca_text.find('impl ClauseFrame {')
+    cf = block_after(ca_text, frame_new) if frame_new >= 0 else None
+    if cf is None or not in_order(cf, [
+            'if let Rvalue::Ref(_, _, taken) | Rvalue::AddressOf(_, taken) = rvalue && !taken '
+            '.projection .iter() .any(|elem| matches!(elem, ProjectionElem::Deref)) { '
+            'external.insert(taken.local); }',
+            'if let TerminatorKind::Call { destination, .. } = &block.terminator.kind && '
+            'destination.projection.is_empty() { external.insert(destination.local); }',
+            'let mut local: HashSet<Local> = (1..=arg_count) .filter(|arg| args_mask & (1u64 << (arg - '
+            '1).min(63)) != 0 && !external.contains(arg)) .collect();',
+            'assigned.keys().copied().filter(|l| *l > arg_count && !external.contains(l)).collect();']):
+        errors.append('check_aliasing.rs: the clause walk\'s frames keep a call\'s destination or a '
+                      'local whose address is taken')
+    pil = one(ca_fns, 'place_is_local', errors, 'check_aliasing.rs')
+    if pil is not None and 'match (derefs.next(), derefs.next()) { (None, _) => true, (Some(0), None) ' \
+            '=> local.contains(&place.local), _ => false, }' not in pil:
+        errors.append('check_aliasing.rs: place_is_local takes a place with a later or a second '
+                      'dereference as local')
+    kf = read(os.path.join('kani-compiler', 'src', 'kani_middle', 'kani_functions.rs'))
+    for fn_name, enum, effects in [
+            ('clause_hook_pure', 'KaniHook', ['Assume', 'SliceValidityAssume', 'InitContracts',
+                                              'AliasingShadowDecl', 'AliasingShadowSet']),
+            ('clause_intrinsic_pure', 'KaniIntrinsic', ['AnyModifies', 'WriteAny',
+                                                        'AutomaticHarness'])]:
+        m = re.search(r'pub enum ' + enum + r' \{(.*?)\n\}', kf, re.S)
+        variants = re.findall(r'^\s*([A-Z][A-Za-z]+),', m.group(1), re.M) if m else []
+        body = one(ca_fns, fn_name, errors, 'check_aliasing.rs')
+        if body is None:
+            continue
+        arms = re.findall(r'((?:' + enum + r'::[A-Za-z]+ \| )*' + enum + r'::[A-Za-z]+) => '
+                          r'(true|\{ false \}|false)', body)
+        pure = [v for a, r in arms if r == 'true' for v in re.findall(enum + r'::([A-Za-z]+)', a)]
+        eff = [v for a, r in arms if r != 'true' for v in re.findall(enum + r'::([A-Za-z]+)', a)]
+        if not variants or sorted(pure + eff) != sorted(variants) or len(arms) != 2 or \
+                '_ =>' in body or sorted(eff) != sorted(effects):
+            errors.append(f'check_aliasing.rs: {fn_name} does not list every {enum} once, without a '
+                          f'wildcard, with exactly {", ".join(effects)} as effects')
+
+    # 10. A harness's start runs once per execution.
+    al = read(os.path.join('library', 'kani_core', 'src', 'aliasing.rs'))
+    al_fns = {}
+    for name, body in functions(al):
+        al_fns.setdefault(name, []).append(body)
+    start = one(al_fns, 'aliasing_run_start', errors, 'aliasing.rs')
+    if start is not None and not in_order(start, [
+            'if unsafe { RUN_STARTED } { super::unsupported(', '); } unsafe { RUN_STARTED = true }; }']):
+        errors.append('aliasing.rs: aliasing_run_start does not fail where the start already ran')
+    if not re.search(r'#\[kanitool::fn_marker = "KaniAliasingCallState"\]\s*static mut RUN_STARTED: '
+                     r'bool = false;', al) or \
+            sorted({n for n, bs in al_fns.items() for b in bs if 'RUN_STARTED =' in code(b)}) != \
+            ['aliasing_run_start']:
+        errors.append('aliasing.rs: RUN_STARTED is not a checks\' static that only its start sets')
+    m = ca_text.find('        if is_harness {\n            // Once per execution')
+    harness = block_after(ca_text, m) if m >= 0 else None
+    if harness is None or not in_order(harness, [
+            'let start = self.model(KaniModel::AliasingRunStart, vec![]); let ret = '
+            'unit_place(body, span); body.insert_call(&start, &mut source, '
+            'InsertPosition::Before, vec![], ret); let init = '
+            'self.model(KaniModel::AliasingInitialize, vec![]);']) or \
+            ca.count('KaniModel::AliasingInitialize, vec![]') != 1:
+        errors.append('check_aliasing.rs: a harness\'s entry does not check that its start runs '
+                      'once before the initialization')
+
+    # 11. The loop head's flag.
+    wa = read(os.path.join('library', 'kani_core', 'src', 'aliasing_watched.rs'))
+    wa_fns = {}
+    for name, body in functions(wa):
+        wa_fns.setdefault(name, []).append(body)
+    mark = one(wa_fns, 'watched_mark_past_loop_head', errors, 'aliasing_watched.rs')
+    lh = one(wa_fns, 'watched_aliasing_loop_head', errors, 'aliasing_watched.rs')
+    if mark != '{ unsafe { WATCHED_PAST_LOOP_HEAD = true }; }' or lh is None or \
+            'super::assume(ok); watched_mark_past_loop_head();' not in lh or \
+            sorted({n for n, bs in wa_fns.items() for b in bs
+                    if 'WATCHED_PAST_LOOP_HEAD = true' in code(b)}) != ['watched_mark_past_loop_head']:
+        errors.append('aliasing_watched.rs: the head of a loop with a contract does not set the flag '
+                      'that the gate reads')
+    if not in_order(ca, [
+            'match entry_masks { Some(masks) => actions.push(Action::FpLoopSetMasks { common: masks }), '
+            'None => actions.push(roots), } actions.push(Action::LoopHead { snapshot, common, outer: '
+            'outer_loops.get(&head).copied(), }); if let Some(carried) = carried {']) or \
+            ca.count('Action::LoopHead {') != 2:
+        errors.append('check_aliasing.rs: the head of a loop with a contract is not emitted for every '
+                      'such loop')
+
+    # 12. The proof's separate check.
+    m = ca_text.find('            self.insert(body, Action::FpSepBegin, &mut source, '
+                     'InsertPosition::Before);')
+    sepl = block_after(ca_text, ca_text.rfind('if self.fp_status.is_some() {', 0, m)) if m >= 0 \
+        else None
+    unknown_sep = 'Action::FpSep { ptr: None },'
+    if sepl is None or not in_order(sepl, [
+            'self.insert(body, Action::FpSepBegin, &mut source, InsertPosition::Before);',
+            'for local in 1..=body.arg_count() { let ty = body.locals()[local].ty; for path in '
+            'self.flat_paths(ty) { let ptr = self .path_place_from(&Place::from(local), ty, &path) '
+            '.filter(|(_, guard)| guard.is_empty()) .map(|(place, _)| place) .filter(|place| { '
+            'place .ty(body.locals()) .ok() .is_some_and(|ty| '
+            'ty.kind().builtin_deref(true).is_some()) }); self.insert(body, Action::FpSep { ptr }, '
+            '&mut source, InsertPosition::Before); for stored in self.stored_pointers(body, '
+            '&Place::from(local), ty, &path) { let ptr = stored.map(|(_, ptr, _)| ptr); '
+            'self.insert( body, Action::FpSep { ptr }, &mut source, InsertPosition::Before, ); } } '
+            'if !self.flat_paths_complete(ty) { self.insert( body, ' + unknown_sep,
+            'self.insert(body, Action::FpSepEnd, &mut source, InsertPosition::Before);']):
+        errors.append('check_aliasing.rs: the separate check does not run for every argument path, '
+                      'stored pointer and incomplete argument')
+    m = ca_text.find('            Action::FpSep { ptr } => {')
+    seplow = block_after(ca_text, m + len('            Action::FpSep { ptr } =>')) if m >= 0 \
+        else None
+    if seplow is None or not seplow.startswith(
+            '{ let ret = unit_place(body, span); let Some(ptr) = ptr else { let model = '
+            'self.model(KaniModel::WatchedFpSepUnknown, vec![]); body.insert_call(&model, '
+            'source, position, vec![], ret); return; };'):
+        errors.append('check_aliasing.rs: an unknown pointer of the separate check is not lowered '
+                      'to its failure')
+    su = one(fp_fns, 'watched_fp_sep_unknown', errors, 'aliasing_footprint.rs')
+    if su is not None and su != '{ wfp!().sep_ok = false; }':
+        errors.append('aliasing_footprint.rs: an unknown pointer does not fail the separate check')
+
+    # 13. `extern` statics in the initial data.
+    hk = read(os.path.join('kani-compiler', 'src', 'codegen_cprover_gotoc', 'overrides',
+                           'hooks.rs'))
+    gen = re.search(r'pub fn codegen_idata_points_into_fn\(&mut self\) \{', hk)
+    g = code(hk[gen.start():block_end(hk, gen.end() - 1) + 1]) if gen else ''
+    if not in_order(g, [
+            '.filter(|(_, sym)| { sym.is_extern && sym.is_static_lifetime && !sym.is_type && '
+            '!sym.is_macro && !sym.is_parameter && !sym.typ.is_code() })',
+            'for (name, typ) in externs { let global = object(Expr::symbol_expression(name, '
+            'typ).with_location(loc).address_of()); stmts.push(Stmt::if_then_else( '
+            'src_obj.clone().eq(global), Stmt::ret(Some(Expr::c_true()), loc), None, loc, )); }',
+            'stmts.push(Stmt::ret(Some(Expr::c_false()), loc));']):
+        errors.append('hooks.rs: idata_points_into does not count an extern static as pointing into '
+                      'every object')
+
+    # 14. The driver's record.
+    if not in_order(runner, [
+            'weakened = self.footprint_run_weakened();',
+            'user_stubbed = !harness.attributes.stubs.is_empty(); for proof in '
+            '&harness.footprint_proofs { match known.get(&proof.mangled_name) { Some(record) if '
+            'record.should_panic => panicking.push(proof), Some(record) if record.status == '
+            'VerificationStatus::Success => {} _ => unproved.push(proof), } }',
+            'record.status == VerificationStatus::Success && !record.should_panic && '
+            'record.generated.contains_key(&instance)',
+            'record.status == VerificationStatus::Success && !record.should_panic && '
+            'record.placed.get(&instance).is_some_and(|n| *n >= size)',
+            'if !unproved.is_empty() || !panicking.is_empty() || !uncovered.is_empty() || '
+            '!ungenerated.is_empty() || weakened.is_some() || user_stubbed { result.status = '
+            'VerificationStatus::Failure;']):
+        errors.append('harness_runner.rs: the record of footprint proofs lets a harness rely on an '
+                      'unverified or `should_panic` proof, on `#[kani::stub]` or on a weakened run')
+    weak = re.search(r'fn footprint_run_weakened\(&self\) -> Option<String> \{', read(RUNNER))
+    w = block_after(read(RUNNER), weak.end() - 1) if weak else None
+    if w is None or not in_order(w, [
+            'if *no_default_checks || *no_memory_safety_checks || *no_overflow_checks || '
+            '*no_undefined_function_checks { return Some(',
+            'if *no_unwinding_checks { return Some(',
+            'if *prove_safety_only { return Some(',
+            'if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts { return '
+            'Some(',
+            'if *synthesize_loop_contracts { return Some(',
+            'unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))',
+            'if !cbmc_args_keep_checks(cbmc_args) { return Some(']):
+        errors.append('harness_runner.rs: footprint_run_weakened lets a weakened run rely on '
+                      'footprint stubs')
+
+    # 15. The stub's value havocs and the checks of values.
+    vc = one(ca_fns, 'value_checks', errors, 'check_aliasing.rs')
+    if vc is not None and vc != ('{ let checks = &queries.args().ub_check; ValueChecks { valid: '
+                                 'checks.contains(&ExtraChecks::Validity), uninit: '
+                                 'checks.contains(&ExtraChecks::Uninit), } }'):
+        errors.append('check_aliasing.rs: value_checks does not read the checks of values')
+    tmod = code(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'transform', 'mod.rs')))
+    if 'value_checks: check_aliasing::value_checks(queries),' not in tmod or \
+            'stub.havoc_complete = stub_havoc_complete(tcx, &body, self.value_checks);' not in ca:
+        errors.append('check_aliasing.rs: the stub\'s havocs are not judged with the run\'s checks '
+                      'of values')
+    shc = one(ca_fns, 'stub_havoc_complete', errors, 'check_aliasing.rs')
+    # The whole arm lists, so that a model dropped from an arm, an arm inserted before the others
+    # or an early return fails the check.
+    if shc is not None and shc != STUB_HAVOC_COMPLETE:
+        errors.append('check_aliasing.rs: stub_havoc_complete is not the reviewed arm list: a '
+                      'modifies target asks every byte pattern, in every mode, the result every value '
+                      'without valid-value checks, and none counts with initialization checks')
+    hc = one(ca_fns, 'havoc_complete', errors, 'check_aliasing.rs')
+    if hc is not None and hc != HAVOC_COMPLETE:
+        errors.append('check_aliasing.rs: havoc_complete is not the reviewed arm list: with '
+                      '`any_bytes`, only integers and floats, and tuples, arrays and slices of them')
+    # The havocs the contract pass puts in a replacement are those stub_havoc_complete lists.
+    cp = read(os.path.join('kani-compiler', 'src', 'kani_middle', 'transform', 'contracts.rs'))
+    gets = re.findall(r'kani_fns\.get\(&(Kani(?:Model|Intrinsic|Hook)::[A-Za-z]+)\.into\(\)\)', cp)
+    if sorted(gets) != sorted(['KaniModel::Any', 'KaniIntrinsic::AnyModifies', 'KaniIntrinsic::WriteAny',
+                               'KaniModel::WriteAnySlim', 'KaniModel::WriteAnyRaw',
+                               'KaniModel::WriteAnySlice', 'KaniModel::WriteAnyStr',
+                               'KaniHook::AnyRaw']):
+        errors.append('contracts.rs: the contract pass puts a havoc in a replacement that '
+                      'stub_havoc_complete does not list')
+
+    # 16. The inputs' values.
+    fiv = one(ca_fns, 'fp_input_valid', errors, 'check_aliasing.rs')
+    if fiv is not None and fiv != (
+            '{ let ptr_ty = ptr.ty(body.locals()).ok()?; let pointee = '
+            'ptr_ty.kind().builtin_deref(true)?.ty; let unknown = Action::FpArg { tag: '
+            'TagValue::Const(UNKNOWN_TAG), ptr: None, generated: false, align: 1, }; let size = pointee '
+            '.layout() .ok() .filter(|layout| layout.shape().is_sized()) .map(|layout| '
+            'layout.shape().size.bytes() as u64); let Some(size) = size else { let free = '
+            'havoc_complete(self.tcx, pointee, true, 0) || matches!(pointee.kind().rigid(), '
+            'Some(RigidTy::Str)); return if free { None } else { Some(unknown) }; }; match '
+            'value_check(self.tcx, pointee, false) { ValueCheck::None => None, _ if '
+            'ptr_ty.kind().is_raw_ptr() && size <= window => None, ValueCheck::Exact => '
+            'Some(Action::FpArgValid { ptr: ptr.clone() }), ValueCheck::Unknown => Some(unknown), } }'):
+        errors.append('check_aliasing.rs: fp_input_valid skips an input whose bytes the proof did not '
+                      'cover, or an unsized one')
+    if lowering is None or not in_order(lowering, [
+            'let window_ptrs = (1..=body.arg_count()) .filter(|local| { let ty = body.locals()[*local].ty; '
+            'generated_pointer(ty) && ty.kind().builtin_deref(true).is_some_and(|deref| { '
+            'deref.ty.layout().is_ok_and(|layout| { layout.shape().size.bytes() as u64 <= window }) && '
+            'value_check(self.tcx, deref.ty, false) != ValueCheck::None }) }) .count(); let exempt = if '
+            'window_ptrs == 1 { window } else { 0 };',
+            'let valid = ptr.as_ref().and_then(|ptr| { self.fp_input_valid(body, ptr, if generated { '
+            'exempt } else { 0 }) });',
+            'self.insert( body, Action::FpArg { tag, ptr, generated, align }, &mut source, '
+            'InsertPosition::Before, ); for check in valid.into_iter().chain(length) { self.insert(body, '
+            'check, &mut source, InsertPosition::Before); }',
+            'Some((tag, ptr, align)) => { if let Some(valid) = self.fp_input_valid(body, &ptr, 0) { '
+            'self.insert(body, valid, &mut source, InsertPosition::Before); }']) or \
+            lowering.count('fp_input_valid(') != 2:
+        errors.append('check_aliasing.rs: an argument pointer or a stored pointer of a stubbed call '
+                      'gets no check of its pointee\'s value, or the window exempts more than one pointer')
+    m = ca_text.find('            Action::FpArgValid { ptr } => {')
+    avl = block_after(ca_text, m + len('            Action::FpArgValid { ptr } =>')) if m >= 0 else None
+    if avl is None or 'let model = self.model(KaniModel::WatchedFpArgValid, vec![pointee]); let ret = ' \
+            'unit_place(body, span); body.insert_call(&model, source, position, vec![ptr], ret);' not in avl:
+        errors.append('check_aliasing.rs: the check of an input\'s value is not lowered to its model')
+    av = one(fp_fns, 'watched_fp_arg_valid', errors, 'aliasing_footprint.rs')
+    if av is not None and av != (
+            '{ if wfp_calls!(spec) != 0 { return; } if !unsafe { super::mem::is_allocated(ptr as *const '
+            '(), core::mem::size_of::<T>()) } { wfp!().a_unknown = true; return; } aliasing_spec(true); '
+            'let valid = unsafe { super::mem::has_valid_value(ptr) }; aliasing_spec(false); if !valid { '
+            'wfp!().a_unknown = true; } }'):
+        errors.append('aliasing_footprint.rs: an input that holds no value of its type, or that the '
+                      'call cannot read, does not make the placement unknown')
+    if '&& !self.pass.footprints_should_panic && !self.pass.value_checks.uninit && phase == 5' not in ca:
+        errors.append('check_aliasing.rs: a stub passes its gate with initialization checks')
+
+    # 17. Loop contracts whose clauses have an effect, and loop contracts under should_panic.
+    if 'let loop_effects = loop_contract_effects(self.tcx, body);' not in ca or \
+            'if loop_effects { let msg = MSG_LOOP_CONTRACT_EFFECT.to_string(); self.insert(body, ' \
+            'Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' not in ca:
+        errors.append('check_aliasing.rs: a function with a loop whose contract has an effect does '
+                      'not fail closed at its entry')
+    if 'let loop_should_panic = self.pass.footprints_should_panic && ' \
+            'loop_contract_present(self.tcx, body);' not in ca or \
+            'if loop_should_panic { let msg = MSG_LOOP_CONTRACT_SHOULD_PANIC.to_string(); ' \
+            'self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' \
+            not in ca:
+        errors.append('check_aliasing.rs: a function with a loop contract does not fail closed at its '
+                      'entry in a unit with a harness that expects a panic')
+    lcp = one(ca_fns, 'loop_contract_present', errors, 'check_aliasing.rs')
+    if lcp is not None and lcp != (
+            '{ use crate::kani_middle::clause_exits::{CLAUSE_KINDS, START}; '
+            'body.blocks().iter().any(|block| { let TerminatorKind::Call { func, args, .. } = '
+            '&block.terminator.kind else { return false }; let Some((def, _)) = fn_def(body, func) else '
+            '{ return false }; match KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker() { '
+            'Some(marker) if marker.as_str() == "kani_register_loop_contract" => true, Some(marker) if '
+            'marker.as_str() == START => match args.first() { Some(Operand::Constant(constant)) => { '
+            'constant.const_.eval_target_usize().is_ok_and(|id| id % CLAUSE_KINDS != 0) } _ => true, }, '
+            '_ => false, } }) }'):
+        errors.append('check_aliasing.rs: loop_contract_present misses a loop contract')
+    for name in ('loop_contract_effects', 'region_effects'):
+        body_code = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+            errors.append(f'check_aliasing.rs: {name} is not the reviewed text (its digest differs)')
+    ce_text = read(CE)
+    ce_fns = {}
+    for name, fbody in functions(ce_text):
+        ce_fns.setdefault(name, []).append(fbody)
+    succ = one(ce_fns, 'successors', errors, 'clause_exits.rs')
+    if succ is not None and hashlib.sha256(succ.encode()).hexdigest() != DIGESTS['successors']:
+        errors.append('clause_exits.rs: successors is not the reviewed text (its digest differs)')
+    ce_code = code(ce_text)
+    for const in ('pub(crate) const START: &str = "kani_clause_start";',
+                  'pub(crate) const END: &str = "kani_clause_end";',
+                  'pub(crate) const CLAUSE_KINDS: u64 = 8;'):
+        if const not in ce_code:
+            errors.append(f'clause_exits.rs: the constant `{const}` is not the reviewed one')
+    iap = one(ca_fns, 'is_alias_predicate', errors, 'check_aliasing.rs')
+    if iap is not None and iap != (
+            '{ let Ok(ty) = func.ty(locals) else { return false }; let TyKind::RigidTy(RigidTy::FnDef(def, '
+            '_)) = ty.kind() else { return false }; matches!( KaniFunction::try_from(def), '
+            'Ok(KaniFunction::Model( KaniModel::AliasUsableRd | KaniModel::AliasUsableWr | '
+            'KaniModel::AliasOnPath | KaniModel::AliasAbove | KaniModel::AliasKnown )) ) }'):
+        errors.append('check_aliasing.rs: is_alias_predicate takes a function other than the '
+                      'predicates of kani::alias as one')
+
+    # 18. The values of a range's elements.
+    frv = one(ca_fns, 'fp_range_valid', errors, 'check_aliasing.rs')
+    if frv is not None and frv != (
+            '{ if !self.pass.footprints_ungated || !matches!(unit, 1 | 2) { return None; } let elem_ty = '
+            'match pointee.kind().rigid() { Some(RigidTy::Array(elem, _) | RigidTy::Slice(elem)) => '
+            '*elem, Some(RigidTy::Str) => return None, _ => pointee, }; match value_check(self.tcx, '
+            'elem_ty, false) { ValueCheck::None => None, ValueCheck::Exact => Some(Action::FpRangeValid '
+            '{ ptr: ptr.clone(), pointee, elem_ty, lo: lo.clone(), hi: hi.clone(), unit, }), '
+            'ValueCheck::Unknown => Some(Action::FpRangeUnknown), } }'):
+        errors.append('check_aliasing.rs: fp_range_valid skips a range whose elements the proof did '
+                      'not cover byte by byte')
+    if 'let valid = (phase == 1) .then(|| self.fp_range_valid(&ptr, pointee, &args[1], &args[2], ' \
+            'unit)) .flatten();' not in ca or \
+            'source: source as u8, generated, }; std::iter::once(item).chain(valid).collect() }' not in ca:
+        errors.append('check_aliasing.rs: a stub\'s placement item gets no check of its range\'s values')
+    m = ca_text.find('            Action::FpRangeValid { ptr, pointee, elem_ty, lo, hi, unit } => {')
+    rvl = block_after(ca_text, m + 60) if m >= 0 else None
+    if rvl is None or not in_order(rvl, [
+            'CastKind::Transmute, Operand::Copy(ptr), Ty::new_ptr(pointee, Mutability::Not),',
+            'let base = body.insert_ptr_cast( Operand::Move(Place::from(raw)), elem_ty,',
+            'let args = vec![ Operand::Move(Place::from(base)), as_copy(lo), as_copy(hi), '
+            'body.new_uint_operand(unit as u128, UintTy::U8, span), ]; let model = '
+            'self.model(KaniModel::WatchedFpRangeValid, vec![elem_ty]);']):
+        errors.append('check_aliasing.rs: the check of a range\'s values is not lowered to its model')
+    if 'Action::FpRangeUnknown => { let model = self.model(KaniModel::WatchedFpRangeUnknown, vec![]); ' \
+            'let ret = unit_place(body, span); body.insert_call(&model, source, position, vec![], ret); }' \
+            not in ca:
+        errors.append('check_aliasing.rs: a range whose values the checks cannot tell is not lowered')
+    for name, text in (('watched_fp_range_valid', R_RANGE_VALID), ('watched_fp_range_unknown',
+                                                                    R_RANGE_UNKNOWN)):
+        got = one(fp_fns, name, errors, 'aliasing_footprint.rs')
+        if got is not None and got != text:
+            errors.append(f'aliasing_footprint.rs: {name} leaves a placement covered whose range '
+                          'holds no value of its type, or that the checks cannot tell')
+    covers = [n for n, bodies in fp_fns.items() for b in bodies if '.covered = ' in code(b)]
+    if sorted(covers) != sorted(['watched_fp_args_begin', 'watched_fp_args_end', 'watched_fp_range_valid',
+                                 'watched_fp_range_unknown']):
+        errors.append('aliasing_footprint.rs: the placement\'s cover is set outside the placement '
+                      'check and the checks of a range\'s values')
+
+    # 19. Which types the checks of values can tell (`value_check`): pinned whole, with the predicate
+    # it relies on (`ty_validity_per_offset` and its helpers, in check_values.rs).
+    vc = one(ca_fns, 'value_check', errors, 'check_aliasing.rs')
+    if vc is not None and vc != (
+            '{ if !ty.layout().is_ok_and(|layout| layout.shape().is_sized()) || !validity_exact(tcx, ty, '
+            '0, lengths) { return ValueCheck::Unknown; } match '
+            'crate::kani_middle::transform::check_values::ty_validity_per_offset( tcx, '
+            '&MachineInfo::target(), ty, 0, ) { Ok(reqs) if reqs.is_empty() => ValueCheck::None, Ok(_) '
+            '=> ValueCheck::Exact, Err(_) => ValueCheck::Unknown, } }'):
+        errors.append('check_aliasing.rs: value_check relies on the predicate for a type it does not '
+                      'tell exactly')
+    for name in ('validity_exact', 'enum_validity_exact'):
+        body_code = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+            errors.append(f'check_aliasing.rs: {name} is not the reviewed list of exact types '
+                          '(its digest differs)')
+    cv_text = read(CV)
+    cv_fns = {}
+    for name, fbody in functions(cv_text):
+        cv_fns.setdefault(name, []).append(fbody)
+    for name in ('ty_validity_per_offset', 'try_from_ty', 'niche_payload_is_single_range', 'build_limits'):
+        body_code = one(cv_fns, name, errors, 'check_values.rs')
+        if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+            errors.append(f'check_values.rs: {name} is not the reviewed predicate (its digest differs): '
+                          'check which types value_check counts as exact against it')
+    ki_fns = {}
+    for name, fbody in functions(read(KI)):
+        ki_fns.setdefault(name, []).append(fbody)
+    vvb = one(ki_fns, 'valid_value_body', errors, 'kani_intrinsics.rs')
+    if vvb is not None and hashlib.sha256(vvb.encode()).hexdigest() != DIGESTS['valid_value_body']:
+        errors.append('kani_intrinsics.rs: valid_value_body is not the reviewed generator of the '
+                      'predicate (its digest differs)')
+    if ca.count('value_check(') != 7:
+        errors.append('check_aliasing.rs: a check of values does not go through value_check')
+
+    # 20. By-value arguments and the lengths of slice references.
+    for name, text in (('fp_value_valid', R_VALUE_VALID), ('fp_len_valid', R_LEN_VALID)):
+        got = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if got is not None and got != text:
+            errors.append(f'check_aliasing.rs: {name} skips an argument value or a slice length')
+    if lowering is None or not in_order(lowering, [
+            'let length = ptr.as_ref().and_then(|ptr| self.fp_len_valid(body, ty, &path, ptr));',
+            'if let Some(check) = self.fp_value_valid(local, ty) { self.insert(body, check, &mut source, '
+            'InsertPosition::Before); }']):
+        errors.append('check_aliasing.rs: a stubbed call\'s argument value or slice length is not checked')
+    for needle in ('Action::FpArgValueValid { local } => { let ty = body.locals()[local].ty; let raw = '
+                   'body.insert_assignment( Rvalue::AddressOf(RawPtrKind::Const, Place::from(local)), '
+                   'source, position, ); let model = self.model(KaniModel::WatchedFpArgValid, vec![ty]);',
+                   'Action::FpArgLenValid { ptr, elem } => { let len = body.insert_assignment( '
+                   'Rvalue::UnaryOp(UnOp::PtrMetadata, Operand::Copy(ptr)), source, position, ); let model = '
+                   'self.model(KaniModel::WatchedFpLenValid, vec![]);'):
+        if needle not in ca:
+            errors.append('check_aliasing.rs: an argument\'s value or length check is not lowered to '
+                          'its model')
+    lv = one(fp_fns, 'watched_fp_len_valid', errors, 'aliasing_footprint.rs')
+    if lv is not None and lv != (
+            '{ if wfp_calls!(spec) != 0 { return; } let (bytes, overflow) = '
+            'core::intrinsics::mul_with_overflow(len, elem); if overflow | (bytes > isize::MAX as usize) '
+            '{ wfp!().a_unknown = true; } }'):
+        errors.append('aliasing_footprint.rs: a slice reference longer than isize::MAX bytes does not '
+                      'make the placement unknown')
+
+    # 21. Results.
+    if 'if self.fp.target && self.pass.footprints_ungated && value_check(self.tcx, ' \
+            'body.locals()[0].ty, false) == ValueCheck::Exact { before.push(Action::FpResultValid); }' \
+            not in ca or \
+            'Action::FpResultValid => { let ty = body.locals()[0].ty; let raw = body.insert_assignment( ' \
+            'Rvalue::AddressOf(RawPtrKind::Const, Place::from(0)), source, position, ); let model = ' \
+            'self.model(KaniModel::WatchedFpResultValid, vec![ty]);' not in ca:
+        errors.append('check_aliasing.rs: the proof does not check its result\'s value')
+    rsv = one(fp_fns, 'watched_fp_result_valid', errors, 'aliasing_footprint.rs')
+    if rsv is not None and rsv != (
+            '{ if wfp_calls!(spec) != 0 { return; } aliasing_spec(true); let valid = unsafe { '
+            'super::mem::has_valid_value(ptr) }; aliasing_spec(false); '
+            'super::safety_check_no_assume(valid, MSG_FP_RESULT_INVALID); }'):
+        errors.append('aliasing_footprint.rs: a proof whose function returns no value of its type does '
+                      'not fail')
+
+    # 22. The exact set, arm by arm (`VE_ARMS`, `EVE_ARMS`): the types whose values the checks rely on
+    # the valid-value predicate for. A changed arm widens or narrows the set, and is reviewed against
+    # the predicate (rule 19 pins it) before its text here changes.
+    for name, prelude, arms in (('validity_exact', VE_PRELUDE, VE_ARMS),
+                                ('enum_validity_exact', EVE_PRELUDE, EVE_ARMS)):
+        got = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if got is None:
+            continue
+        if not got.startswith(prelude):
+            errors.append(f'check_aliasing.rs: {name} changes what it reads before its arms')
+            continue
+        rest = got[len(prelude):].strip()
+        for arm, text in arms:
+            if not rest.startswith(text):
+                errors.append(f'check_aliasing.rs: {name} changes its arm for {arm}, or adds one before it')
+                break
+            rest = rest[len(text):].strip()
+        else:
+            if rest != '} }':
+                errors.append(f'check_aliasing.rs: {name} has an arm past the reviewed ones')
+
+    for e in errors:
+        print(e)
+    if not errors:
+        print('the placement, extent, gate, separate-case, store, walk, clause, harness-start, '
+              'loop-head, initial-data, record, havoc, input, loop-clause, range, value, argument, '
+              'result and exact-set sites hold')
+    return 1 if errors else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else '.'))

@@ -268,7 +268,7 @@ macro_rules! kani_mem {
         /// - Users have to ensure that the pointed to memory is allocated.
         #[kanitool::fn_marker = "ValidValueIntrinsic"]
         #[inline(never)]
-        unsafe fn has_valid_value<T: PointeeSized>(_ptr: *const T) -> bool {
+        pub(crate) unsafe fn has_valid_value<T: PointeeSized>(_ptr: *const T) -> bool {
             kani_intrinsic()
         }
 
@@ -317,6 +317,42 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "PointerOffsetHook"]
         #[inline(never)]
         pub(crate) fn pointer_offset<T: PointeeSized>(_ptr: *const T) -> usize {
+            kani_intrinsic()
+        }
+
+        /// Whether `obj` is the object ID of a global of the program: an object that exists
+        /// from the program's start (a static, a thread-local, the allocation of a constant or a
+        /// literal, a vtable, a function). Kani generates the answer from every symbol of static
+        /// lifetime and every function of the program, once the whole harness is codegened.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "GlobalObjectHook"]
+        #[inline(never)]
+        pub(crate) fn is_global_object(_obj: usize) -> bool {
+            kani_intrinsic()
+        }
+
+        /// Whether `obj` is the object ID of a function or of a vtable: an object the program
+        /// never accesses through a place, whose address a function pointer or the metadata of a
+        /// `dyn` pointer holds when it is a real one. Kani generates the answer from the
+        /// functions and vtables it codegened, once the whole harness is codegened.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "InertObjectHook"]
+        #[inline(never)]
+        pub(crate) fn is_inert_object(_obj: usize) -> bool {
+            kani_intrinsic()
+        }
+
+        /// Whether `src_obj` is the object ID of a global whose initial data holds a pointer
+        /// into the object `obj` (a static, a thread-local or the allocation of a constant whose
+        /// initializer points into `obj`). Kani generates the answer from the initial data of
+        /// every global it codegened, once the whole harness is codegened.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "IdataPointsIntoHook"]
+        #[inline(never)]
+        pub(crate) fn idata_points_into(_src_obj: usize, _obj: usize) -> bool {
             kani_intrinsic()
         }
     };

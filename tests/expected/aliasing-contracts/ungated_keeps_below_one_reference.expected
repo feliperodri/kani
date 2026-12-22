@@ -1,0 +1,5 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the ungated mode does not lift the gate of a footprint with keeps (`returns`, `stores`) and two or more new borrows kept (`keep_mut`, `keep_shr`) that may be below one reference the function creates, whose stubs are not proved sound yet (the footprint gate)
+VERIFICATION:- FAILED
+** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Verification failed for - caller

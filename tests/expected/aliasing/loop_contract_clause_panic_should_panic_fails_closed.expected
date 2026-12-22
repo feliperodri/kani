@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this function in a harness that expects a panic (`kani::should_panic`): a clause of a loop contract in it may panic
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)

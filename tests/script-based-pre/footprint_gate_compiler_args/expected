@@ -1,2 +1,4 @@
-** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
-Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+the compiler ran the ungated mode of footprint contracts, which only `-Z aliasing-footprints-ungated` enables
+compiler only: exit status 1
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
+with the option: exit status 0

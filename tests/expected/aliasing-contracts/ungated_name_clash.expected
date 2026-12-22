@@ -1,0 +1,3 @@
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `harnesses::check`
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
+Verification failed for - caller

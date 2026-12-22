@@ -3,7 +3,7 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z loop-contracts -Z unstable-options --cbmc-args --object-bits 12
 
 //! As `alias_invariant_reentrant_entry`, with a helper that CBMC's contract instrumentation
-//! instruments (an ordinary name): the evaluation fails as unsupported.
+//! instruments (an ordinary name): the function fails closed where it starts.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

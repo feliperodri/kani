@@ -38,18 +38,28 @@ pub(crate) struct HarnessResult<'pr> {
     pub result: VerificationResult,
 }
 
-/// The outcome of a footprint proof that `check_harness` needs to lift the gate, which this version
-/// does not do: its verdict (a `should_panic` proof counts as failed: Kani ends an execution at a
-/// panic, so the proof checked nothing after it), and the instantiations of the function (by symbol
-/// name) for which it satisfied each of its two covers, an execution that returns from the call and
-/// one whose pointer arguments were each alone in their allocations that returns from it
+/// The outcome of a footprint proof for the ungated mode's record (`check_harness`): its
+/// verdict (a `should_panic` proof counts as failed: Kani ends an execution at a panic, so the
+/// proof checked nothing after it), and the instantiations of the function (by symbol name) for
+/// which it satisfied each of its two covers, an execution that returns from the call and one
+/// whose pointer arguments were each alone in their allocations, at their starts, each allocation
+/// ending where the pointee or the footprint's last range in it ends, that returns from it
 /// (`kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX`, `FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX`).
+/// The second counts for no instantiation if a memory predicate asked about memory outside an
+/// allocation (`kani_metadata::FOOTPRINT_PROOF_OUTSIDE_COVER`), and only for those whose every
+/// execution with the harness's own pointers that returns from the call satisfies its condition
+/// (`kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX` unsatisfiable or unreachable,
+/// `all_separate`).
 #[derive(Clone, Debug)]
 pub(crate) struct FootprintProofRecord {
     status: VerificationStatus,
     should_panic: bool,
     returned: std::collections::BTreeMap<String, String>,
     separate: std::collections::BTreeMap<String, String>,
+    /// The instantiations whose covers of an execution with the harness's own pointers that the
+    /// separate cover's condition fails for (`FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX`) exist
+    /// and are all unsatisfiable or unreachable (`footprint_covers_never_satisfied`).
+    all_separate: std::collections::BTreeSet<String>,
     /// For each instantiation a call of which with generated pointers returned
     /// (`FOOTPRINT_PROOF_GENERATED_COVER_PREFIX`), the size of the generated harness: the proof is
     /// a generated one, which the separate-allocations case (one pointer per allocation) asks for.
@@ -57,7 +67,8 @@ pub(crate) struct FootprintProofRecord {
     /// The same, where the proof also ran every placement of its generated pointers and its memory
     /// predicates asked about no memory past the window (`footprint_placements_covered`): what the
     /// generated-placement case (several pointers in the window) asks for. The separate-allocations
-    /// case rests on the harness's own allocations, whose executions neither check removes.
+    /// case rests on the harness's own allocations, whose executions neither check removes (the
+    /// separate cover asks for their extents).
     placed: std::collections::BTreeMap<String, u64>,
 }
 
@@ -104,12 +115,11 @@ fn footprint_placements_covered(
 ) -> std::collections::BTreeSet<(u64, String)> {
     use crate::cbmc_output_parser::CheckStatus;
     let Ok(properties) = &result.results else { return Default::default() };
-    // A memory predicate asked about memory past the buffer's window: no instantiation counts.
-    if properties.iter().any(|property| {
-        property.is_footprint_cover_property()
-            && property.status == CheckStatus::Satisfied
-            && property.description == kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER
-    }) {
+    // A memory predicate asked about memory past the buffer's window, or outside an
+    // allocation: no instantiation counts.
+    if footprint_cover_satisfied(result, kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER)
+        || footprint_cover_satisfied(result, kani_metadata::FOOTPRINT_PROOF_OUTSIDE_COVER)
+    {
         return Default::default();
     }
     // For each (size, instantiation): the count the covers give, the numbers satisfied (a set:
@@ -161,6 +171,18 @@ fn footprint_placements_covered(
         .collect()
 }
 
+/// Whether some footprint cover of `result` with the description `description` is satisfied
+/// (`kani_metadata::FOOTPRINT_PROOF_EXTENT_COVER`, `FOOTPRINT_PROOF_OUTSIDE_COVER`).
+fn footprint_cover_satisfied(result: &VerificationResult, description: &str) -> bool {
+    use crate::cbmc_output_parser::CheckStatus;
+    let Ok(properties) = &result.results else { return false };
+    properties.iter().any(|property| {
+        property.is_footprint_cover_property()
+            && property.status == CheckStatus::Satisfied
+            && property.description == description
+    })
+}
+
 /// For each instantiation that a generated proof in `result` returned from a call of, the largest
 /// size of its generated harness; with `placements`, only for the (size, instantiation) pairs in
 /// it (`footprint_placements_covered`).
@@ -181,8 +203,8 @@ fn generated_sizes(
 }
 
 /// Whether an unstable feature keeps every check and every execution of the footprint proofs and
-/// of the harnesses that rely on them, for lifting the gate, which this version does not do
-/// (`footprint_run_weakened`). The match has no wildcard: a new feature must be decided here.
+/// of the harnesses that rely on them, for the ungated mode (`footprint_run_weakened`). The match
+/// has no wildcard: a new feature cannot be added without deciding here.
 fn footprint_feature_keeps_checks(feature: kani_metadata::UnstableFeature) -> bool {
     use kani_metadata::UnstableFeature as F;
     match feature {
@@ -308,10 +330,33 @@ fn footprint_cover_instances(
         .collect()
 }
 
-/// For lifting the gate, which this version does not do: the harnesses in batches such that every
-/// harness comes after the footprint proofs it relies on (`HarnessMetadata::footprint_proofs`)
-/// that this run verifies; a cycle, which Kani's contracts do not allow, ends in one last batch.
-/// Harnesses are identified by their mangled names, which are unique, unlike pretty names.
+/// The instantiations named after `prefix` by footprint covers of `result`, as in
+/// `footprint_cover_instances`, for which there is such a cover and every one is shown
+/// unsatisfiable or unreachable: no execution satisfies them. A cover that the run did not decide
+/// (an undetermined status) counts as satisfied.
+fn footprint_covers_never_satisfied(
+    result: &VerificationResult,
+    prefix: &str,
+) -> std::collections::BTreeSet<String> {
+    use crate::cbmc_output_parser::CheckStatus;
+    let Ok(properties) = &result.results else { return Default::default() };
+    let mut never: std::collections::BTreeMap<String, bool> = Default::default();
+    for property in properties.iter().filter(|property| property.is_footprint_cover_property()) {
+        let Some(rest) = property.description.strip_prefix(prefix) else { continue };
+        let Some(name) = rest.strip_prefix('`').and_then(|rest| rest.split('`').next()) else {
+            continue;
+        };
+        let unsatisfied =
+            matches!(property.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable);
+        *never.entry(name.to_string()).or_insert(true) &= unsatisfied;
+    }
+    never.into_iter().filter(|(_, never)| *never).map(|(name, _)| name).collect()
+}
+
+/// With `-Z aliasing-footprints-ungated`: the harnesses in batches such that every harness comes
+/// after the footprint proofs it relies on (`HarnessMetadata::footprint_proofs`) that this run
+/// verifies; a cycle, which Kani's contracts do not allow, ends in one last batch. Harnesses are
+/// identified by their mangled names, which are unique, unlike pretty names.
 fn footprint_proof_layers<'a>(harnesses: &[&'a HarnessMetadata]) -> Vec<Vec<&'a HarnessMetadata>> {
     let in_run: std::collections::HashSet<&str> =
         harnesses.iter().map(|harness| harness.mangled_name.as_str()).collect();
@@ -450,16 +495,27 @@ impl<'pr> HarnessRunner<'_, 'pr> {
 
         let pool = self.sess.args.jobs().build_thread_pool()?;
 
-        // If the gate is lifted (never in this version), a harness that relies on footprint proofs
+        // With `-Z aliasing-footprints-ungated`, a harness that relies on footprint proofs
         // (`HarnessMetadata::footprint_proofs`) runs after them, and only counts as verified if
-        // they verified (`check_harness`). Otherwise, one batch with no proof results.
-        let lift_gate = self
+        // they verified (`check_harness`). Without it, one batch with no proof results.
+        let ungated = self
             .sess
             .args
             .common_args
             .unstable_features
             .contains(kani_metadata::UnstableFeature::AliasingFootprintsUngated);
-        let batches = if lift_gate {
+        // The compiler runs the mode only for this flag, which also runs the proof record that
+        // the mode relies on: a crate that the compiler built in the mode without it (through the
+        // compiler's own arguments, which `RUSTFLAGS` can set) is rejected, since its stubs' gate
+        // checks pass with no record to check their proofs.
+        if !ungated && self.project.metadata.iter().any(|md| md.footprints_ungated) {
+            anyhow::bail!(
+                "the compiler ran the ungated mode of footprint contracts, which only `{}` \
+                 enables: pass that option to Kani instead of the compiler's own arguments",
+                kani_metadata::UnstableFeature::AliasingFootprintsUngated.as_argument_string()
+            );
+        }
+        let batches = if ungated {
             footprint_proof_layers(&sorted_harnesses)
         } else {
             vec![sorted_harnesses.clone()]
@@ -468,7 +524,7 @@ impl<'pr> HarnessRunner<'_, 'pr> {
             std::collections::HashMap::new();
         let mut all_results = vec![];
         for batch in batches {
-            let known = lift_gate.then_some(&proof_results);
+            let known = ungated.then_some(&proof_results);
             let run_result = pool.install(|| {
                 run_until_abort(&batch, |harness| {
                     let goto_file =
@@ -494,6 +550,13 @@ impl<'pr> HarnessRunner<'_, 'pr> {
             let (results, aborted) = run_result?;
             for result in &results {
                 let placements = footprint_placements_covered(&result.result);
+                // A memory predicate asked about memory outside an allocation: the separate
+                // cover's allocations end where their pointees do, which a caller's need not, so
+                // the separate-allocations case does not count the proof either.
+                let outside_asked = footprint_cover_satisfied(
+                    &result.result,
+                    kani_metadata::FOOTPRINT_PROOF_OUTSIDE_COVER,
+                );
                 proof_results.insert(
                     result.harness.mangled_name.clone(),
                     FootprintProofRecord {
@@ -504,10 +567,18 @@ impl<'pr> HarnessRunner<'_, 'pr> {
                             kani_metadata::FOOTPRINT_PROOF_RETURN_COVER_PREFIX,
                             true,
                         ),
-                        separate: footprint_cover_instances(
+                        separate: if outside_asked {
+                            Default::default()
+                        } else {
+                            footprint_cover_instances(
+                                &result.result,
+                                kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX,
+                                true,
+                            )
+                        },
+                        all_separate: footprint_covers_never_satisfied(
                             &result.result,
-                            kani_metadata::FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX,
-                            true,
+                            kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX,
                         ),
                         generated: generated_sizes(&result.result, None),
                         placed: generated_sizes(&result.result, Some(&placements)),
@@ -604,7 +675,7 @@ impl KaniSession {
     /// not an error: one harness whose goto-instrument runs out of memory must not end the
     /// verification of the others, nor leave `--export-json` unfinished. Such a harness's status is
     /// [`VerificationStatus::Failure`].
-    /// Verify `harness`. If the gate is lifted (never in this version), `proof_results` holds the
+    /// Verify `harness`. With `-Z aliasing-footprints-ungated`, `proof_results` holds the
     /// verdicts of the harnesses verified before it in this run, by mangled name: a harness that
     /// relies on footprint stubs counts as verified only if every proof of their functions
     /// verified, none of them is a `should_panic` harness, and, for each instantiation that one
@@ -629,11 +700,10 @@ impl KaniSession {
             ),
         };
 
-        // The proof record of footprint stubs, for lifting the gate, which this version does not
-        // do: the stubs are only as sound as the proofs of their footprints, which must have
-        // verified in this run, not as `should_panic` harnesses, and, for each instantiation the
-        // harness's stubs replace, have returned from a call of that instantiation with each
-        // pointer argument alone in its allocation.
+        // The proof record of footprint stubs: the stubs are only as sound as the proofs of
+        // their footprints, which must have verified in this run, not as `should_panic`
+        // harnesses, and, for each instantiation the harness's stubs replace, have returned from
+        // a call of that instantiation with each pointer argument alone in its allocation.
         let mut unproved: Vec<&FootprintProof> = vec![];
         let mut panicking: Vec<&FootprintProof> = vec![];
         let mut uncovered: Vec<String> = vec![];
@@ -671,6 +741,7 @@ impl KaniSession {
                             && record.generated.contains_key(&instance)
                             && record.returned.contains_key(&instance)
                             && record.separate.contains_key(&instance)
+                            && record.all_separate.contains(&instance)
                     })
                 });
                 if !covered {
@@ -734,13 +805,13 @@ impl KaniSession {
         {
             println!(
                 "** GATED: the harness relies on footprint stubs, and this run {reason}: the \
-                 footprint proofs from such a run do not count\n"
+                 ungated mode counts no footprint proof from such a run\n"
             );
         }
         if user_stubbed && !self.args.common_args.quiet {
             println!(
                 "** GATED: the harness relies on footprint stubs and replaces functions with \
-                 `#[kani::stub]`, which the compiler's walk of the stubs' clauses does not \
+                 `#[kani::stub]`, which the ungated mode's walk of the stubs' clauses does not \
                  see\n"
             );
         }
@@ -758,7 +829,11 @@ impl KaniSession {
             println!(
                 "** GATED: the harness relies on footprint stubs of instantiations that no \
                  generated pointer harness (`#[kani::pointer_harness]`) that verified returned \
-                 from, with each pointer argument alone in its allocation: {}\n",
+                 from, with each pointer argument alone at the start of its allocation, the \
+                 allocation ending where its pointee or the footprint's last range in it ends, \
+                 and no memory predicate asking about memory outside an allocation, and in \
+                 which every execution with the harness's own pointers that returned had each of \
+                 them so, with a pointee that is not empty and not in a global: {}\n",
                 uncovered.join(", ")
             );
         }
@@ -766,9 +841,9 @@ impl KaniSession {
         Ok(result)
     }
 
-    /// Why the footprint proofs of this run do not show what lifting the gate needs (which this
-    /// version does not do), if they do not: an option that turns a check off, assumes panics away,
-    /// drops executions or properties, or that is not known to keep all of them. The options are an
+    /// Why the footprint proofs of this run do not show what the ungated mode needs, if they do
+    /// not: an option that turns a check off, assumes panics away, drops executions or
+    /// properties, or that the ungated mode does not know to keep all of them. The options are an
     /// allowlist by construction: every field of the arguments is named below, so a new option
     /// cannot be added without deciding here whether it keeps every check and every execution;
     /// unstable features and CBMC arguments are allowlists too.
@@ -857,7 +932,7 @@ impl KaniSession {
             unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))
         {
             return Some(format!(
-                "enables an unstable feature that is not known to keep every check \
+                "enables an unstable feature the ungated mode does not know to keep every check \
                  (`-Z {}`)",
                 feature.as_ref()
             ));

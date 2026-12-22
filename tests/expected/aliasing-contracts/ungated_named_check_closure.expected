@@ -1,0 +1,4 @@
+Failed Checks: Undefined Behavior: memory written while a function runs in a way that invalidates a reference passed to that function, or written through such a reference after a conflicting read (aliasing checks)
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: 
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.
+Verification failed for - caller

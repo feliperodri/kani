@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --harness check_after_fine --cbmc-args --object-bits 12
 
-//! The control: code after the call, without undefined behavior, in memory the
+//! In the default mode, the control: code after the call, without undefined behavior, in memory the
 //! call did not touch, verifies.
 
 #[kani::footprint(wr(p))]

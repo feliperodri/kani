@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check a pointer created from an integer after a footprint stub, in the ungated mode of footprints
+Verification failed for - int_pointer_after

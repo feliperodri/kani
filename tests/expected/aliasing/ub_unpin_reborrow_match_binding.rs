@@ -6,7 +6,7 @@
 
 // As `ub_unpin_reborrow_outlives_ref`, with the reborrow made by a `ref mut` binding of a match
 // on `r` (default binding mode): the binding is `&mut (*r).inner`, which is not retagged and
-// holds `r`'s tag. Found by the S7 review (REVIEW-SOUND-S7-tb1/a3, a4_match).
+// holds `r`'s tag.
 struct P {
     v: u8,
 }

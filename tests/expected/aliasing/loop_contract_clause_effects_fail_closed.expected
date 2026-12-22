@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this function: the evaluation of a clause of a loop contract in it
+Complete - 0 successfully verified harnesses, 9 failures, 9 total.

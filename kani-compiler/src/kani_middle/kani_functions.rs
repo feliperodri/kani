@@ -108,6 +108,8 @@ pub enum KaniModel {
     AliasingFrameEnter,
     #[strum(serialize = "AliasingInitializeModel")]
     AliasingInitialize,
+    #[strum(serialize = "AliasingRunStartModel")]
+    AliasingRunStart,
     #[strum(serialize = "AliasingUnionObjectModel")]
     AliasingUnionObject,
     #[strum(serialize = "AliasingLoadTagModel")]
@@ -212,6 +214,16 @@ pub enum KaniModel {
     WatchedFpAlloc,
     #[strum(serialize = "WatchedFpArgModel")]
     WatchedFpArg,
+    #[strum(serialize = "WatchedFpArgValidModel")]
+    WatchedFpArgValid,
+    #[strum(serialize = "WatchedFpRangeValidModel")]
+    WatchedFpRangeValid,
+    #[strum(serialize = "WatchedFpRangeUnknownModel")]
+    WatchedFpRangeUnknown,
+    #[strum(serialize = "WatchedFpLenValidModel")]
+    WatchedFpLenValid,
+    #[strum(serialize = "WatchedFpResultValidModel")]
+    WatchedFpResultValid,
     #[strum(serialize = "WatchedFpArgUnknownModel")]
     WatchedFpArgUnknown,
     #[strum(serialize = "WatchedFpArgsBeginModel")]
@@ -232,6 +244,34 @@ pub enum KaniModel {
     WatchedFpEnter,
     #[strum(serialize = "WatchedFpEventModel")]
     WatchedFpEvent,
+    #[strum(serialize = "WatchedFpExtentArgModel")]
+    WatchedFpExtentArg,
+    #[strum(serialize = "WatchedFpExtentBeginModel")]
+    WatchedFpExtentBegin,
+    #[strum(serialize = "WatchedFpExtentEndModel")]
+    WatchedFpExtentEnd,
+    #[strum(serialize = "WatchedFpExtentItemModel")]
+    WatchedFpExtentItem,
+    #[strum(serialize = "WatchedFpGateGlobalOkModel")]
+    WatchedFpGateGlobalOk,
+    #[strum(serialize = "WatchedFpGateEscapeOkModel")]
+    WatchedFpGateEscapeOk,
+    #[strum(serialize = "WatchedFpEscapeModel")]
+    WatchedFpEscape,
+    #[strum(serialize = "WatchedFpEscapeUnknownModel")]
+    WatchedFpEscapeUnknown,
+    #[strum(serialize = "WatchedFpEscapeAtCallModel")]
+    WatchedFpEscapeAtCall,
+    #[strum(serialize = "WatchedFpEscapeRestoreModel")]
+    WatchedFpEscapeRestore,
+    #[strum(serialize = "WatchedFpEscapeKeepModel")]
+    WatchedFpEscapeKeep,
+    #[strum(serialize = "WatchedFpArgWordModel")]
+    WatchedFpArgWord,
+    #[strum(serialize = "WatchedFpHavocModel")]
+    WatchedFpHavoc,
+    #[strum(serialize = "WatchedFpEscapeIdataModel")]
+    WatchedFpEscapeIdata,
     #[strum(serialize = "WatchedFpGateOkModel")]
     WatchedFpGateOk,
     #[strum(serialize = "WatchedFpHavocTagModel")]
@@ -258,6 +298,8 @@ pub enum KaniModel {
     WatchedFpGenPlacement,
     #[strum(serialize = "WatchedFpGenExtentModel")]
     WatchedFpGenExtent,
+    #[strum(serialize = "WatchedFpGenOutsideModel")]
+    WatchedFpGenOutside,
     #[strum(serialize = "WatchedFpKeepModel")]
     WatchedFpKeep,
     #[strum(serialize = "WatchedFpKeepCheckModel")]
@@ -306,6 +348,10 @@ pub enum KaniModel {
     WatchedFpSepBegin,
     #[strum(serialize = "WatchedFpSepEndModel")]
     WatchedFpSepEnd,
+    #[strum(serialize = "WatchedFpSepTightModel")]
+    WatchedFpSepTight,
+    #[strum(serialize = "WatchedFpSepOwnModel")]
+    WatchedFpSepOwn,
     #[strum(serialize = "WatchedFpSepUnknownModel")]
     WatchedFpSepUnknown,
     #[strum(serialize = "WatchedFpPlaceModel")]
@@ -320,6 +366,8 @@ pub enum KaniModel {
     WatchedFpStubBegin,
     #[strum(serialize = "FootprintGenModel")]
     FootprintGen,
+    #[strum(serialize = "FootprintGenBufferModel")]
+    FootprintGenBuffer,
     #[strum(serialize = "FootprintItemModel")]
     FootprintItem,
     #[strum(serialize = "FootprintKeepSourceModel")]
@@ -541,6 +589,12 @@ pub enum KaniHook {
     IsAllocated,
     #[strum(serialize = "IsEnforcedContractInstanceHook")]
     IsEnforcedContractInstance,
+    #[strum(serialize = "GlobalObjectHook")]
+    GlobalObject,
+    #[strum(serialize = "IdataPointsIntoHook")]
+    IdataPointsInto,
+    #[strum(serialize = "InertObjectHook")]
+    InertObject,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]

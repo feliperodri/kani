@@ -1,0 +1,9 @@
+an execution reaches the call and none returns from it
+Failed Checks: Kani's aliasing checks cannot check a call that a function contract replaces
+Verification failed for - plain_fnptr
+Verification failed for - fnptr
+Verification failed for - direct
+Vacuous harness: the precondition of the function under verification is never satisfied
+Verification failed for - check_f
+Verification failed for - check_g
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

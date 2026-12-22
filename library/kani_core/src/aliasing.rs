@@ -145,6 +145,29 @@ macro_rules! kani_aliasing {
             union_count: 0,
         };
 
+        /// Whether a harness's start ran in this execution (`aliasing_run_start`). Excluded from
+        /// `--nondet-static` and from a contract's write set with the checks' other statics.
+        #[kanitool::fn_marker = "KaniAliasingCallState"]
+        static mut RUN_STARTED: bool = false;
+
+        /// The start of a harness: the checks' state is initialized once per execution, at the
+        /// harness that the run verifies. A harness that the run calls as a function would
+        /// initialize it again (a new tracked byte, empty slots, the footprint state's flags
+        /// cleared) while memory keeps what ran before it: it fails as unsupported instead. The
+        /// compiler emits it at the entry of every harness, before the initialization.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "AliasingRunStartModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_aliasing_run_start")]
+        fn aliasing_run_start() {
+            if unsafe { RUN_STARTED } {
+                super::unsupported(
+                    "Kani's aliasing checks cannot check a call of a harness from a running \
+                     harness: its start would start the checks over",
+                );
+            }
+            unsafe { RUN_STARTED = true };
+        }
+
         // Macros rather than functions: they are used in every entry point, and each call to a
         // function costs CBMC a few steps of symbolic execution.
         macro_rules! state {

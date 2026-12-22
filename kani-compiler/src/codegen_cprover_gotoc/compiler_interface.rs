@@ -267,6 +267,13 @@ impl GotocCodegenBackend {
                     );
                 }
 
+                // Every global has its symbol now (`kani::mem::is_global_object`).
+                gcx.codegen_global_object_fn();
+                // And its initial data (`kani::mem::idata_points_into`).
+                gcx.codegen_idata_points_into_fn();
+                // And its functions and vtables (`kani::mem::is_inert_object`).
+                gcx.codegen_inert_object_fn();
+
                 checked_instance.map(|instance| gcx.handle_check_contract(instance, &items))
             },
             "codegen",
@@ -594,7 +601,11 @@ impl CodegenBackend for GotocCodegenBackend {
                     write_file(
                         base_filename,
                         ArtifactType::Metadata,
-                        &results.generate_metadata(),
+                        &results.generate_metadata(
+                            crate::kani_middle::transform::check_aliasing::footprints_ungated(
+                                &queries,
+                            ),
+                        ),
                         queries.args().output_pretty_json,
                     );
                 }
@@ -922,8 +933,10 @@ impl GotoCodegenResults {
             machine_model: new_machine_model(tcx.sess),
         }
     }
-    /// Method that generates `KaniMetadata` from the given compilation results.
-    pub fn generate_metadata(&self) -> KaniMetadata {
+    /// Method that generates `KaniMetadata` from the given compilation results. `footprints_ungated`
+    /// is whether the compiler ran the ungated mode of footprint contracts
+    /// (`KaniMetadata::footprints_ungated`).
+    pub fn generate_metadata(&self, footprints_ungated: bool) -> KaniMetadata {
         // Maps the goto-context "unsupported features" data into the KaniMetadata "unsupported features" format.
         // TODO: Do we really need different formats??
         let unsupported_features = self
@@ -960,6 +973,7 @@ impl GotoCodegenResults {
             // which is the only ReachabilityType under which the compiler calls this function.
             contracted_functions: vec![],
             autoharness_md: None,
+            footprints_ungated,
         }
     }
 

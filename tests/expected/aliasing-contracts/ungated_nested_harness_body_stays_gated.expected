@@ -1,0 +1,3 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and a pointer into an allocation was stored in memory before the call
+Verification failed for - outer
+Complete - 2 successfully verified harnesses, 2 failures, 4 total.

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! The source `w.r` reaches its field through a user `Deref`, which calls the stubbed footprint
-//! function `id`, and the holders of the stub's sources are computed once, in specification mode,
-//! before its checks. The caller, which passes `q` and `w.r` into one byte, fails closed at the
-//! placement check (Miri: UB, "write access ... is forbidden"). Before, `id`'s stub reset the
-//! placement check between `f`'s items, and the caller was only GATED. The control, whose `Deref`
-//! calls no stub, is `fail_field_source_deref_stub_control`.
+//! The default mode of `ungated_fail_field_source_deref_stub`: the source `w.r` reaches its field
+//! through a user `Deref`, which calls the stubbed footprint function `id`, and the holders of the
+//! stub's sources are computed once, in specification mode, before its checks. The caller, which
+//! passes `q` and `w.r` into one byte, fails closed at the placement check (Miri: UB, "write access
+//! ... is forbidden"). Before, `id`'s stub reset the placement check between `f`'s items, and the
+//! caller was GATED.
 
 use std::ops::Deref;
 

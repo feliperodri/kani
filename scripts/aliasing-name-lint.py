@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWLIST = os.path.join(ROOT, "scripts", "aliasing-name-lint.txt")
 
 # The aliasing checks, the contracts (function and loop contracts, footprints), their codegen and
-# hooks, Kani's recognition of its own functions and attributes, and the driver's proof record.
+# hooks, Kani's recognition of its own functions and attributes, and the driver's ungated record.
 FILES = [
     "kani-compiler/src/kani_middle/transform/check_aliasing.rs",
     "kani-compiler/src/kani_middle/transform/contracts.rs",

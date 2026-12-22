@@ -6,7 +6,7 @@
 
 // Two reborrows of `!Unpin` fields hold `r`'s tag after `r`'s storage ends. The write through
 // the first after a foreign write to its field must fail; the second's earlier write is fine.
-// From the S7 review (REVIEW-SOUND-S7-tb1/a3, a6_two_kids).
+//
 struct P {
     v: u8,
 }

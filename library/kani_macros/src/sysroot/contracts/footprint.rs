@@ -183,21 +183,21 @@ const FLAG_FIELD: u8 = 64;
 /// The mark of `kani::internal::footprint_mark` that starts a stub, before anything its clauses
 /// do (`expand_replace` keeps it first).
 pub const MARK_START: u8 = 3;
-/// The marks of `kani::internal::footprint_mark` that end a stub's footprint (the gate): one that a
-/// later version may lift (`MARK_GATE`), and one it may not, `MARK_GATE_EXCLUDED` with the reasons
-/// of the gate's exclusion list in its low bits (`Footprint::gate_exclusions`); and the start of
-/// a stub's keeps.
+/// The marks of `kani::internal::footprint_mark` that end a stub's footprint (the gate): one the
+/// ungated mode may lift (`MARK_GATE`), and one it may not, `MARK_GATE_EXCLUDED` with the reasons
+/// of the ungated mode's exclusion list in its low bits (`Footprint::ungated_exclusions`); and the
+/// start of a stub's keeps.
 pub const MARK_GATE: u8 = 5;
 pub const MARK_TAIL: u8 = 7;
 /// The end of a stub's keeps.
 pub const MARK_KEEPS_END: u8 = 13;
 pub const MARK_GATE_EXCLUDED: u8 = 0x80;
 
-/// The gate's exclusion list: the footprints whose stubs stay gated in a later version that lifts
-/// the gate. The stub soundness proof does not cover them. Each is a bit of `MARK_GATE_EXCLUDED`'s
+/// The ungated mode's exclusion list: the footprints whose stubs keep the gate in the ungated mode,
+/// because the stub soundness proof does not cover them. Each is a bit of `MARK_GATE_EXCLUDED`'s
 /// mark, which the aliasing checks name in the gate's message (`check_aliasing.rs`,
 /// `FP_EXCLUSIONS`, which lists them in this order). A footprint can be on the list for several
-/// reasons, and leaves it only when the proof covers every one: covering one covers no other.
+/// reasons, and leaves it only when the proof covers every one: lifting one reason lifts no other.
 ///
 /// - A static source (`static PATH`): the proof has no static, whose root the footprint
 ///   accesses, and the placement check counts it without the generated harness's exception.
@@ -230,7 +230,7 @@ pub const EXCLUDE_SAME_RET: u8 = 32;
 // `Cell` keeps as members of a node, which act through it). The proof covers a `Cell` keep that
 // is no member of a node (the source's tag); the end check fails closed where one is below a
 // reference the body created (no run of the stub watches that reference). A new kind of item or
-// keep has to choose its reasons here: `gate_exclusions` matches every kind without a wildcard.
+// keep has to choose its reasons here: `ungated_exclusions` matches every kind without a wildcard.
 
 fn perm_of(name: &Ident) -> syn::Result<u8> {
     Ok(match name.to_string().as_str() {
@@ -1012,10 +1012,10 @@ impl Footprint {
         out
     }
 
-    /// The reasons the footprint is on the gate's exclusion list (`EXCLUDE_STATIC` and the
-    /// others), 0 if none: its stubs stay gated in a later version that lifts the gate, as the
-    /// stub soundness proof does not cover them.
-    pub fn gate_exclusions(&self) -> u8 {
+    /// The reasons the footprint is on the ungated mode's exclusion list (`EXCLUDE_STATIC` and
+    /// the others), 0 if none: its stubs stay gated in the ungated mode, whose stub soundness proof
+    /// does not cover them.
+    pub fn ungated_exclusions(&self) -> u8 {
         fn walk(items: &[FpItem], reasons: &mut u8, new_keeps: &mut usize) {
             for item in items {
                 match item {
@@ -1046,9 +1046,9 @@ impl Footprint {
     }
 
     /// The mark that ends the footprint of a stub (the gate): `MARK_GATE`, or, for a footprint on
-    /// the gate's exclusion list, `MARK_GATE_EXCLUDED` with its reasons.
+    /// the ungated mode's exclusion list, `MARK_GATE_EXCLUDED` with its reasons.
     pub fn gate_mark(&self) -> u8 {
-        match self.gate_exclusions() {
+        match self.ungated_exclusions() {
             0 => MARK_GATE,
             reasons => MARK_GATE_EXCLUDED | reasons,
         }

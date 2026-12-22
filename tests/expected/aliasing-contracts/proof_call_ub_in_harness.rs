@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! The harness's own call is undefined behavior in its state: it passes a
+//! In the default mode, the harness's own call is undefined behavior in its state: it passes a
 //! pointer whose reference a later reborrow disabled. The proof used to assume the footprint's
 //! accesses allowed in every state, the harness's included; in the execution where the havoc chose
 //! the harness's own state, they are now checked.

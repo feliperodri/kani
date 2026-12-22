@@ -1,0 +1,4 @@
+warning: the harness `check_reset_other_instance` may check the contract of more than one instance of `reset`
+Failed Checks: Kani's aliasing checks cannot check this call of the function whose footprint the harness proves: the contract check starts on an instance of the function whose `modifies` clause Kani does not enforce in this harness
+Verification failed for - check_reset_other_instance
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! The harness frees, after the call, the memory through a shared reference's
+//! In the default mode, the harness frees, after the call, the memory through a shared reference's
 //! pointer that the call's write disabled: a deallocation writes, so it fails as undecided like an
 //! access, where it used to pass unchecked.
 

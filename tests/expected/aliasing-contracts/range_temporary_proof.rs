@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! The proof's side of `gated_range_temporary_stub.rs`. A range's bound borrows a temporary
+//! The proof's side of `ungated_range_temporary_stub.rs`. A range's bound borrows a temporary
 //! `D(0)`, which the proof's checks allocate in specification mode. The borrow made it live past
 //! the end of specification mode, so that its drop counted among the body's events, and the
 //! footprint check failed on it (a false alarm). Now the drop runs in specification mode, and both

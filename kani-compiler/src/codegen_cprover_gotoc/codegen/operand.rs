@@ -621,6 +621,17 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         // CBool and the initializer will be a single byte (a one-character array) representing the
         // bit pattern for the boolean value.
         let alloc_data = self.codegen_allocation_data(&alloc, loc);
+        // The pointers of the global's initial data (`kani::mem::idata_points_into`).
+        let pointers: Vec<Expr> = alloc_data
+            .iter()
+            .filter_map(|d| match d {
+                AllocData::Expr(e) => Some(e.clone()),
+                AllocData::Bytes(_) => None,
+            })
+            .collect();
+        if !pointers.is_empty() {
+            self.idata_pointers.entry(name.as_str().into()).or_insert(pointers);
+        }
         let alloc_typ_ref = self.ensure_struct(struct_name, struct_name, |_, _| {
             alloc_data
                 .iter()

@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this loop in the ungated mode of footprints
+Verification failed for - loop_after_stub

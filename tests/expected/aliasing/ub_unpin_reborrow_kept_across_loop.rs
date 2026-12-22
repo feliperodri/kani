@@ -6,8 +6,8 @@
 
 // Each iteration's `r` dies with its storage, while the reborrow of the last iteration, which
 // is not retagged and holds that `r`'s tag, is kept after the loop. The write through it after
-// a foreign write must fail. From the S7 review (REVIEW-SOUND-S7-tb1/a3, a2_loop_ub, here with
-// three iterations).
+// a foreign write must fail. The loop runs three iterations.
+//
 struct P {
     v: u8,
 }

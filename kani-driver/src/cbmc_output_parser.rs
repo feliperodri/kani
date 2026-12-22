@@ -141,8 +141,8 @@ impl Property {
     }
 
     /// Returns true if this is a cover of footprint contracts, which `kani::cover!` cannot
-    /// produce: the vacuity of footprint stubs and the proof record for lifting the gate (not
-    /// done in this version) rely on these only.
+    /// produce: the proof record of the ungated mode and the vacuity of footprint stubs rely on
+    /// these only.
     pub fn is_footprint_cover_property(&self) -> bool {
         self.property_id.class == kani_metadata::FOOTPRINT_COVER_CLASS
     }

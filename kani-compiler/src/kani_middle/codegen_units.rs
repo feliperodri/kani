@@ -209,7 +209,7 @@ impl CodegenUnits {
 
     /// Write compilation metadata into a file.
     pub fn write_metadata(&self, queries: &QueryDb, tcx: TyCtxt) {
-        let metadata = self.generate_metadata(tcx);
+        let metadata = self.generate_metadata(queries, tcx);
         let outpath = metadata_output_path(tcx);
         store_metadata(queries, &metadata, &outpath);
     }
@@ -219,7 +219,7 @@ impl CodegenUnits {
     }
 
     /// Generate [KaniMetadata] for the target crate.
-    fn generate_metadata(&self, tcx: TyCtxt) -> KaniMetadata {
+    fn generate_metadata(&self, queries: &QueryDb, tcx: TyCtxt) -> KaniMetadata {
         let (proof_harnesses, test_harnesses) =
             self.harness_info.values().cloned().partition(|md| md.attributes.is_proof_harness());
         KaniMetadata {
@@ -229,6 +229,9 @@ impl CodegenUnits {
             test_harnesses,
             contracted_functions: gen_contracts_metadata(tcx, &self.harness_info),
             autoharness_md: AUTOHARNESS_MD.get().cloned(),
+            footprints_ungated: crate::kani_middle::transform::check_aliasing::footprints_ungated(
+                queries,
+            ),
         }
     }
 }

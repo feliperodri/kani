@@ -75,9 +75,7 @@ pub enum UnstableFeature {
     AliasingFootprints,
     /// With `aliasing-footprints`, report a harness that uses footprint stubs as verified, not
     /// GATED, where every stub's call placement is one its proof covered and every proof it
-    /// relies on verified in the same run. Not available in this version: hidden from the help,
-    /// and rejected when the arguments are checked (`CommonArgs::validate`).
-    #[value(hide = true)]
+    /// relies on verified in the same run. Not proved for every case yet: opt in only.
     AliasingFootprintsUngated,
     /// Enable Kani's unstable async library.
     AsyncLib,

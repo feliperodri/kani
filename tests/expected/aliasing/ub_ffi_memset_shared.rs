@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
-//! C's `memset` writing through a pointer derived from a shared reference. Found by an external
-//! soundness audit: foreign calls used to be unchecked, and this verified.
+//! C's `memset` writing through a pointer derived from a shared reference. Foreign calls used to
+//! be unchecked, and this verified.
 
 extern "C" {
     fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8;

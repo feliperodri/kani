@@ -7,7 +7,7 @@
 
 // A closure that uses `r.inner` captures it by unique borrow (edition 2021 captures disjoint
 // places): the capture is `&mut (*r).inner`, which is not retagged and holds `r`'s tag after
-// `r`'s storage ends. From the S7 review (REVIEW-SOUND-S7-tb1/a3, a3_closure).
+// `r`'s storage ends.
 struct P {
     v: u8,
 }

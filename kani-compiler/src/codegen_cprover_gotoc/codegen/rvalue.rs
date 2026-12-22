@@ -1660,6 +1660,8 @@ impl GotocCtx<'_, '_> {
         // The name needs to be the same as inserted in typ.rs
         let vtable_name = self.vtable_name_stable(trait_type).intern();
         let vtable_impl_name = format!("{vtable_name}_impl_for_{src_name}");
+        // A vtable is an object no place of the program accesses (`kani::mem::is_inert_object`).
+        self.vtable_objects.insert(vtable_impl_name.as_str().into());
 
         self.ensure_global_var_init(
             vtable_impl_name,

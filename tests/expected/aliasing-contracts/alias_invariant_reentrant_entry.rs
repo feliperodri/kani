@@ -5,7 +5,8 @@
 //! An invariant that calls a function with a loop of its own whose invariant uses `kani::alias`:
 //! the inner loop's evaluation would begin while the outer one runs and replace its flags, which
 //! lost the outer clause `usable_wr(&r)`, false where the loop starts, and hid the undefined
-//! behavior at `*r = 3` (Miri: UB there). The evaluation fails as unsupported instead.
+//! behavior at `*r = 3` (Miri: UB there). The function fails closed where it starts instead: the
+//! invariant runs a loop with a contract, an effect of its evaluation.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

@@ -909,8 +909,8 @@ macro_rules! kani_intrinsics {
             }
 
             /// The assumption of a contract's postconditions in its replacement (a verified stub).
-            /// For lifting the gate (not in this version), the aliasing checks recognize it as
-            /// the only assumption that the clauses of a footprint stub may reach.
+            /// The aliasing checks' ungated mode recognizes it as the only assumption that the
+            /// clauses of a footprint stub may reach.
             #[doc(hidden)]
             #[kanitool::fn_marker = "AssumePostconditionModel"]
             #[inline(never)]
@@ -1083,10 +1083,10 @@ macro_rules! kani_intrinsics {
             /// A step of a footprint without a source (`phase`, a literal): in the proof, the
             /// snapshot (0), the assumption that the footprint's accesses are allowed (1), the
             /// end check (2) and the keeps' checks (8); in the stub, its start (3), the placement
-            /// check (4), its end (5), its end for a footprint on the gate's exclusion list
-            /// (`0x80` with the list's reasons in the low bits: statics 1, `frees` 2, keeps 4, two
-            /// or more new borrows kept 8, `same(src)` 16, `same(ret...)` 32), the start of its
-            /// keeps (7) and their end (13).
+            /// check (4), its end (5), its end for a footprint on the ungated mode's exclusion
+            /// list (`0x80` with the list's reasons in the low bits: statics 1, `frees` 2, keeps
+            /// 4, two or more new borrows kept 8, `same(src)` 16, `same(ret...)` 32), the start
+            /// of its keeps (7) and their end (13).
             /// It does nothing; the aliasing checks replace it (see [footprint_item]).
             #[doc(hidden)]
             #[inline(never)]
@@ -1130,6 +1130,21 @@ macro_rules! kani_intrinsics {
                 }
             }
 
+
+            /// The start of the window of the generated pointer harness (`#[kani::pointer_harness(N)]`)
+            /// in its buffer `buf` of `size` bytes, a window of `n` bytes: the buffer's start or, in
+            /// other executions, the start of its last `n` bytes. The harness's pointers into the
+            /// window then lie at either end of an allocation, as a caller's pointers may: the
+            /// proof runs executions whose allocation starts where a pointer's pointee does and
+            /// executions whose allocation ends where it does. The compiler calls it once per
+            /// harness, with `n <= size`.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "FootprintGenBufferModel"]
+            #[allow(clippy::not_unsafe_ptr_arg_deref)]
+            pub fn footprint_gen_buffer(buf: *mut u8, size: usize, n: usize) -> *mut u8 {
+                if super::any::<bool>() { buf.wrapping_add(size - n) } else { buf }
+            }
 
             /// A pointer argument of the generated pointer harness (see [FootprintGen]), which the
             /// compiler calls before each call of the function whose footprint is proved.

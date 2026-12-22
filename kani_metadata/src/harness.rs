@@ -60,8 +60,8 @@ pub struct HarnessMetadata {
     pub checks_state: Vec<String>,
     /// The `proof_for_contract` harnesses that prove the footprints of the functions this harness
     /// replaces by footprint stubs (`stub_verified` of a function with `#[kani::footprint]`):
-    /// if the gate is lifted (not in this version), the harness only counts as verified if they
-    /// all verified in the same run, with the covers of `FOOTPRINT_PROOF_RETURN_COVER_PREFIX` and
+    /// with `-Z aliasing-footprints-ungated`, the harness only counts as verified if they all
+    /// verified in the same run, with the covers of `FOOTPRINT_PROOF_RETURN_COVER_PREFIX` and
     /// `FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX` satisfied. Harnesses are matched by their mangled
     /// names: pretty names may collide (two harnesses of one name in two crates, or in two
     /// blocks).

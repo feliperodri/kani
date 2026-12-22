@@ -34,12 +34,12 @@ use rustc_public::ty::{FnDef, RigidTy, Span, TyKind};
 use rustc_public::{CrateDef, DefId};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-const START: &str = "kani_clause_start";
-const END: &str = "kani_clause_end";
+pub(crate) const START: &str = "kani_clause_start";
+pub(crate) const END: &str = "kani_clause_end";
 
 /// The kind of a region is the remainder of its identifier by this number, with the values of
 /// `ClauseKind` in `kani_macros`.
-const CLAUSE_KINDS: u64 = 8;
+pub(crate) const CLAUSE_KINDS: u64 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marker {
@@ -140,7 +140,7 @@ enum Exit {
 }
 
 /// The successors of a terminator other than the cleanup blocks of a panic.
-fn successors(kind: &TerminatorKind) -> Vec<BasicBlockIdx> {
+pub(crate) fn successors(kind: &TerminatorKind) -> Vec<BasicBlockIdx> {
     match kind {
         TerminatorKind::Goto { target }
         | TerminatorKind::Drop { target, .. }

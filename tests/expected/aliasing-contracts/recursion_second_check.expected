@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check this call of the function whose footprint the harness proves: the contract check of an earlier call ended before this call, which would start a second check
+Verification failed for - check_set_twice_some
+Verification failed for - check_set_twice
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

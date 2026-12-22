@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --harness check_unrelated --cbmc-args --object-bits 12
 
-//! Undefined behavior in a footprint proof's harness after the call of the
+//! In the default mode, undefined behavior in a footprint proof's harness after the call of the
 //! function, in memory the call did not touch: the harness goes on from its own state, which the
 //! proof's havoc had replaced, and the undefined behavior is reported.
 

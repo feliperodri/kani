@@ -1,0 +1,920 @@
+#!/usr/bin/env python3
+"""Check that the site checks catch plausible edits of the sites they pin (the script-based test
+`aliasing_site_mutants` runs this).
+
+usage: site_mutants.py <kani repository root>
+
+Each mutant is one textual edit of the source that would weaken the ungated mode's gate (a
+precision edit, a cost edit, a refactoring that drops a case). The script copies the sources the
+site checks read into a scratch directory, checks that every site check passes on the copy, then,
+for each mutant, applies its edit, runs every site check, and restores the file. A mutant passes
+if every site check still passes: then no check pins what it changes. A mutant whose text is not
+found in the source fails too: the code moved, and the mutant must follow it.
+Exit status 0 when every site check passes on the source and every mutant fails one of them."""
+import os, shutil, subprocess, sys, tempfile
+
+CA = 'kani-compiler/src/kani_middle/transform/check_aliasing.rs'
+FP = 'library/kani_core/src/aliasing_footprint.rs'
+HK = 'kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs'
+RV = 'kani-compiler/src/codegen_cprover_gotoc/codegen/rvalue.rs'
+RN = 'kani-driver/src/harness_runner.rs'
+CI = 'kani-compiler/src/codegen_cprover_gotoc/compiler_interface.rs'
+AL = 'library/kani_core/src/aliasing.rs'
+CV = 'kani-compiler/src/kani_middle/transform/check_values.rs'
+CE = 'kani-compiler/src/kani_middle/clause_exits.rs'
+WA = 'library/kani_core/src/aliasing_watched.rs'
+DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
+        'library/kani_core/verus', 'library/kani_macros/src']
+VERUS = 'library/kani_core/verus'
+# Each site check, with the argument it takes (the root, or the library's sources).
+CHECKS = [('check_escape_sites.py', '.'), ('check_global_sites.py', '.'),
+          ('check_total_sites.py', '.'), ('check_event_sites.py', '.'),
+          ('check_count_sites.py', '.'), ('check_keep_sites.py', 'library/kani_core/src'),
+          ('check_after_call_sites.py', 'library/kani_core/src')]
+
+MUTANTS = [
+    # The placement check's lowering.
+    ('the placement check counts no incomplete argument', CA,
+     '''                if !self.flat_paths_complete(ty)
+                    || (self.pass.footprints_ungated && !self.prov_complete(ty, false))
+                {''',
+     '''                if false && !self.flat_paths_complete(ty) {'''),
+    ('the placement check counts an argument complete without the provenance walk', CA,
+     '''                if !self.flat_paths_complete(ty)
+                    || (self.pass.footprints_ungated && !self.prov_complete(ty, false))
+                {''',
+     '''                if !self.flat_paths_complete(ty) {'''),
+    ('the placement check drops the stored pointers', CA,
+     '''                    for stored in self.stored_pointers(body, &Place::from(local), ty, &path) {
+                        let action = match stored {''',
+     '''                    for stored in self.stored_pointers(body, &Place::from(local), ty, &path)
+                        .into_iter()
+                        .take(0)
+                    {
+                        let action = match stored {'''),
+    ('the placement check skips the first argument', CA,
+     '''            let exempt = if window_ptrs == 1 { window } else { 0 };
+            for local in 1..=body.arg_count() {''',
+     '''            let exempt = if window_ptrs == 1 { window } else { 0 };
+            for local in 2..=body.arg_count() {'''),
+    ('the placement check reads no metadata word', CA,
+     '''                        Some(leaf) if self.is_dyn_wide(leaf) => Some(1),
+''', ''),
+    ('a protected tag does not count', FP,
+     '''            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None => {
+                    f.a_unknown = true;''',
+     '''            if tag == 1 {
+                return;
+            }
+            let size = match super::mem::checked_size_of_raw(ptr) {
+                Some(size) => size,
+                None => {
+                    f.a_unknown = true;'''),
+    ('an argument word counts nothing', FP,
+     '''            if super::mem::pointer_object(ptr) == wfp_m!().tracked_object_id {
+                wfp!().a_unknown = true;
+            }''', ''),
+    ('two pointers covered by the separate call', FP,
+     '            f.covered = known & ((f.a_count <= 1) | generated);',
+     '            f.covered = known & ((f.a_count <= 2) | generated);'),
+    ('the extent check no longer compares its count', FP,
+     '                & (f.e_count == f.a_count)\n', ''),
+    # The gate.
+    ('the fragment drops havocked loop heads', FP,
+     '            let fragment = fragment & !f.loop_havocked;\n',
+     '            let fragment = fragment;\n'),
+    ('the fragment drops pointers made from integers', FP,
+     '            let fragment = !f.exposed_before_stub & !wfp_m!().exposed_values;',
+     '            let fragment = !f.exposed_before_stub & true;'),
+    ('the fragment drops the heads of loops with a contract', FP,
+     '            let fragment = fragment & !fp_past_loop_head();\n', ''),
+    ('the loop head flag reads false', FP,
+     '''        fn fp_past_loop_head() -> bool {
+            unsafe { WATCHED_PAST_LOOP_HEAD }
+        }''',
+     '''        fn fp_past_loop_head() -> bool {
+            false
+        }'''),
+    ('the escape check passes', FP,
+     '            (wfp_calls!(spec) != 0) || !unsafe { WATCHED_FP_ESCAPED_AT_CALL }',
+     '            (wfp_calls!(spec) != 0) || !unsafe { WATCHED_FP_ESCAPED_AT_CALL } || true'),
+    ('the check of globals only for two pointers', FP,
+     '                (f.a_count > 0) && super::mem::is_global_object(wfp_m!().tracked_object_id);',
+     '                (f.a_count > 1) && super::mem::is_global_object(wfp_m!().tracked_object_id);'),
+    # The proof's separate case.
+    ('an empty pointee is tight', FP,
+     '''            if end == 0 {
+                return false;
+            }''',
+     '''            if end == 0 {
+                return true;
+            }'''),
+    ('a small pointee is tight', FP,
+     '''            if end == 0 {
+                return false;
+            }''',
+     '''            if end < 8 {
+                return true;
+            }'''),
+    ('a pointer into a global is separate', FP,
+     '''            if super::mem::is_global_object(obj) {
+                f.sep_ok = false;
+            }''', ''),
+    ('two pointers into one object are separate', FP,
+     '''            if fp_sep_seen(&f.sep_objs, f.sep_n, obj) {
+                f.sep_ok = false;
+            }''', ''),
+    ('no cover of an execution that is not separate', CA,
+     '''                self.insert_cover(
+                    body,
+                    Operand::Copy(Place::from(not_separate)),
+                    &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_NOT_SEPARATE_COVER_PREFIX),
+                    source,
+                    position,
+                );''', ''),
+    ('generated pointers count as the harness\'s own', FP,
+     '            wfp!().g_in == 0', '            true'),
+    ('the separate case ignores executions that are not separate', RN,
+     '                            && record.all_separate.contains(&instance)\n', ''),
+    ('an undecided cover counts as never satisfied', RN,
+     '''        let unsatisfied =
+            matches!(property.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable);''',
+     '''        let unsatisfied = !matches!(property.status, CheckStatus::Satisfied);'''),
+    # Stores and the escape bit.
+    ('an assignment of a value that holds no pointer stores no tags', CA,
+     '                let stores_tags = self.is_memory(lhs) && self.is_sized(lhs_ty);',
+     '                let stores_tags = self.is_memory(lhs)\n'
+     '                    && self.is_sized(lhs_ty)\n'
+     '                    && self.may_hold_pointer(lhs_ty, MAX_RETAG_SEARCH_DEPTH);'),
+    ('every aggregate counts as seen', CA,
+     '''            Rvalue::Aggregate(AggregateKind::Adt(def, ..), _) => def.kind() == AdtKind::Union,''',
+     '''            Rvalue::Aggregate(AggregateKind::Adt(..), _) => true,'''),
+    ('every constant counts as seen', CA,
+     '''            | Rvalue::Repeat(Operand::Constant(constant), _) => !self.const_may_carry(constant),''',
+     '''            | Rvalue::Repeat(Operand::Constant(constant), _) => true,'''),
+    ('a store never escapes', CA,
+     '''        if !seen {
+            self.escape_actions(place, ty, frame, after);
+        }''', ''),
+    ('every assignment counts as seen', CA,
+     '''                    let seen = self.escape_seen(rvalue);''',
+     '''                    let seen = true;'''),
+    ('a union\'s bytes count as listed', CA,
+     '''    fn escape_paths_complete(&self, ty: Ty) -> bool {
+        self.prov_complete(ty, false)
+    }''',
+     '''    fn escape_paths_complete(&self, ty: Ty) -> bool {
+        self.prov_complete(ty, true)
+    }'''),
+    ('the escape walk on pointers only', CA,
+     '''        for suffix in self.prov_paths(ty) {
+            if let Some((ptr, guard)) = self.path_place_from(place, ty, &suffix) {
+                let meta''',
+     '''        for suffix in self.flat_paths(ty) {
+            if let Some((ptr, guard)) = self.path_place_from(place, ty, &suffix) {
+                let meta'''),
+    ('the provenance walk with a catch-all', CA,
+     '''            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => {}
+        }
+    }''',
+     '''            | K::Placeholder(_)
+            | K::Infer(_)
+            | K::Error(_) => {}
+            _ => {}
+        }
+    }'''),
+    ('leaves without function pointers', CA, '''    is_pointer(ty) || is_fn_ptr(ty)
+}''', '''    is_pointer(ty)
+}'''),
+    ('function pointers carry nothing', CA,
+     '''            K::FnDef(..) => return false,
+            K::RawPtr(..) | K::Ref(..) | K::FnPtr(..) => return true,''',
+     '''            K::FnDef(..) | K::FnPtr(..) => return false,
+            K::RawPtr(..) | K::Ref(..) => return true,'''),
+    ('unions carry nothing', CA,
+     '''                return ty.layout().map_or(true, |layout| layout.shape().size.bytes() != 0);''',
+     '''                return false;'''),
+    ('unions always listed by the provenance walk', CA,
+     'K::Adt(def, _) if def.is_union() => unions || !self.may_carry_provenance(ty, 1),',
+     'K::Adt(def, _) if def.is_union() => true,'),
+    ('trait objects complete without a walk', CA,
+     '''            | K::FnDef(..)
+            | K::FnPtr(..) => true,
+            // Unions, unsized values, trait objects, coroutines, the pointers that `is_pointer`''',
+     '''            | K::FnDef(..)
+            | K::Dynamic(..)
+            | K::FnPtr(..) => true,
+            // Unions, unsized values, trait objects, coroutines, the pointers that `is_pointer`'''),
+    ('paths_complete with a catch-all', CA,
+     '''            | K::Error(_) => !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH),
+        }''',
+     '''            | K::Error(_) => !self.may_hold_pointer(ty, MAX_RETAG_SEARCH_DEPTH),
+            _ => true,
+        }'''),
+    ('constants escape nothing', CA,
+     '''                if self.pass.footprints_ungated && self.const_may_carry(constant) {
+                    out.push(Action::FpEscapeUnknown { frame: false });
+                }''', '''                let _ = constant;'''),
+    ('unevaluated constants carry nothing', CA,
+     '''ConstantKind::Ty(_) | ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => true,''',
+     '''ConstantKind::Ty(_) | ConstantKind::Unevaluated(_) | ConstantKind::Param(_) => false,'''),
+    ('union constants not read', CA,
+     '''            && self.const_may_carry(constant)
+        {
+            actions.push(Action::FpEscapeUnknown { frame: false });
+        }''',
+     '''            && false
+        {
+            actions.push(Action::FpEscapeUnknown { frame: false });
+        }'''),
+    ('a stub havoc unseen', CA,
+     '''                    } else if self.pass.footprints_ungated {
+                        before.push(Action::FpHavoc { ptr: args[0].clone() });
+                    }''', '''                    }'''),
+    ('a havoc ignores globals', FP,
+     '''            if (wfp!().a_count > 0) || unsafe { WATCHED_FP_X_GLOBAL } {''',
+     '''            if wfp!().a_count > 0 {'''),
+    ('a havoc never keeps the bit', FP,
+     '''            if unsafe { WATCHED_FP_HAVOC_BYTES } >= core::mem::size_of::<*const u8>() {
+                unsafe { WATCHED_FP_ESCAPED_KEPT = true };
+            }''', ''),
+    ('entry stores need tags', CA,
+     '''            if !(in_memory && self.stores_value(ty, &tags)) {''',
+     '''            if !(in_memory && !tags.is_empty()) {'''),
+    ('no drop store at all', CA,
+     '''                if !self.is_memory(place) && self.is_sized(ty) {
+                    let tags: Vec<_> = self''',
+     '''                if false && !self.is_memory(place) && self.is_sized(ty) {
+                    let tags: Vec<_> = self'''),
+    ('the drop store needs tags', CA,
+     '''                    if self.stores_value(ty, &tags) {
+                        self.store_tags(place, ty, tags, &mut before);''',
+     '''                    if tags.len() == 1 {
+                        self.store_tags(place, ty, tags, &mut before);'''),
+    ('a value reaches memory only with tags', CA,
+     '''        !tags.is_empty() || (self.pass.footprints_ungated && self.is_sized(ty))''',
+     '''        !tags.is_empty()'''),
+    ('inert objects without vtables', HK, '|| vtables.contains(*name))', ')'),
+    ('vtables not recorded', RV,
+     '''        self.vtable_objects.insert(vtable_impl_name.as_str().into());
+''', ''),
+    # The clause walk.
+    ('the clause walk accepts inline assembly', CA,
+     '''                TerminatorKind::InlineAsm { .. } => return true,
+                // Control flow,''',
+     '''                TerminatorKind::InlineAsm { .. } => continue,
+                // Control flow,'''),
+    ('the clause walk accepts kani::assume', CA,
+     '''                        Ok(KaniFunction::Hook(KaniHook::Assume)) => return true,
+''',
+     '''                        Ok(KaniFunction::Hook(KaniHook::Assume)) => continue,
+'''),
+    ('the clause walk accepts calls through pointers', CA,
+     '''                    let Some(RigidTy::FnDef(def, fn_args)) =
+                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                    else {
+                        return true;
+                    };''',
+     '''                    let Some(RigidTy::FnDef(def, fn_args)) =
+                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
+                    else {
+                        continue;
+                    };'''),
+    ('the clause walk accepts writes through copy_nonoverlapping', CA,
+     '''                    StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy))
+                        if !frame.operand_is_local(&copy.dst) =>''',
+     '''                    StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy))
+                        if false && !frame.operand_is_local(&copy.dst) =>'''),
+    ('the clause walk takes every hook as pure', CA,
+     '''                        Ok(KaniFunction::Hook(hook)) => {
+                            if clause_hook_pure(hook) {
+                                continue;
+                            }
+                            return true;
+                        }''',
+     '''                        Ok(KaniFunction::Hook(_hook)) => {
+                            continue;
+                        }'''),
+    ('slice_validity_assume is pure', CA,
+     '''        KaniHook::Assume
+        | KaniHook::SliceValidityAssume
+        | KaniHook::InitContracts''',
+     '''        KaniHook::SliceValidityAssume => true,
+        KaniHook::Assume
+        | KaniHook::InitContracts'''),
+    ('the shadow memory writes are pure', CA,
+     '''        | KaniHook::AliasingShadowSet => false,''',
+     '''        => false,
+        KaniHook::AliasingShadowSet => true,'''),
+    ('the harness intrinsic is pure', CA,
+     '''        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny | KaniIntrinsic::AutomaticHarness => {''',
+     '''        KaniIntrinsic::AutomaticHarness => true,
+        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny => {'''),
+    # A harness's start.
+    ('a harness start may run twice', AL,
+     '''            if unsafe { RUN_STARTED } {''',
+     '''            if false && unsafe { RUN_STARTED } {'''),
+    ('the start never marks the run', AL,
+     '''            unsafe { RUN_STARTED = true };''', ''),
+    ('a harness entry does not check its start', CA,
+     '''            body.insert_call(&start, &mut source, InsertPosition::Before, vec![], ret);
+''', ''),
+    # The loop head's flag.
+    ('the loop head no longer sets the flag', WA,
+     '''            watched_mark_past_loop_head();
+''', ''),
+    ('the loop head flag is never set', WA,
+     '''            unsafe { WATCHED_PAST_LOOP_HEAD = true };
+        }''',
+     '''            unsafe { WATCHED_PAST_LOOP_HEAD = false };
+        }'''),
+    # The separate check's unknown pointers.
+    ('the separate check ignores pointer arguments in enum variants', CA,
+     '''                    self.insert(body, Action::FpSep { ptr }, &mut source, InsertPosition::Before);''',
+     '''                    if ptr.is_some() {
+                        self.insert(body, Action::FpSep { ptr }, &mut source, InsertPosition::Before);
+                    }'''),
+    ('an unknown pointer passes the separate check', FP,
+     '''            wfp!().sep_ok = false;
+        }
+
+        /// The end of that check''',
+     '''        }
+
+        /// The end of that check'''),
+    # Initial data of `extern` statics.
+    ('extern statics point nowhere', HK,
+     '''        for (name, typ) in externs {''',
+     '''        for (name, typ) in externs.into_iter().take(0) {'''),
+    ('the clause walk skips foreign functions', CA,
+     '''            if callee.is_foreign_item() {
+                return true;
+            }''',
+     '''            if callee.is_foreign_item() {
+                continue;
+            }'''),
+    ('the clause walk skips functions without a body', CA,
+     '''            let Some(callee_body) = callee.body() else { return true };
+            work.push((callee_body, callee_mask, false));''',
+     '''            if let Some(callee_body) = callee.body() {
+                work.push((callee_body, callee_mask, false));
+            }'''),
+    # The values of a footprint range's elements.
+    ('a range of a footprint gets no check of its values', CA,
+     '''            .then(|| self.fp_range_valid(&ptr, pointee, &args[1], &args[2], unit))''',
+     '''            .then(|| None::<Action>)'''),
+    ('a range of bytes gets no check of its values', CA,
+     '''        if !self.pass.footprints_ungated || !matches!(unit, 1 | 2) {''',
+     '''        if !self.pass.footprints_ungated || !matches!(unit, 1) {'''),
+    ('the window exempts two pointers at once', CA,
+     '''            let exempt = if window_ptrs == 1 { window } else { 0 };''',
+     '''            let exempt = window;'''),
+    ('a stored pointer gets the window', CA,
+     '''                                if let Some(valid) = self.fp_input_valid(body, &ptr, 0) {''',
+     '''                                if let Some(valid) = self.fp_input_valid(body, &ptr, window) {'''),
+    ('an invalid element of a range leaves the placement covered', FP,
+     '''            if !valid {
+                wfp!().covered = false;
+            }
+        }''',
+     '''            let _ = valid;
+        }'''),
+    ('the check of a range reads its first element only', FP,
+     '''            let index: usize = super::any_raw();''',
+     '''            let index: usize = first;'''),
+    # Loop contracts whose clauses have an effect.
+    ('a function with a loop whose contract has an effect does not fail closed', CA,
+     '''        if loop_effects {''',
+     '''        if false && loop_effects {'''),
+    ('the invariant\'s closure is not walked', CA,
+     '''        if stub_clause_effects(tcx, &closure_body) {
+            return true;
+        }
+    }
+    // The regions of loop clauses''',
+     '''        let _ = &closure_body;
+    }
+    // The regions of loop clauses'''),
+    ('every call of an invariant counts as a predicate of kani::alias', CA,
+     '''                && is_alias_predicate(&locals, func)''',
+     '''                && !locals.is_empty()'''),
+    ('a hook counts as a predicate of kani::alias', CA,
+     '''            KaniModel::AliasUsableRd
+                | KaniModel::AliasUsableWr''',
+     '''            KaniModel::AliasUsableRd
+                | KaniModel::AssumePostcondition
+                | KaniModel::AliasUsableWr'''),
+    ('an invariant\'s closure that is not `Fn` is no effect', CA,
+     '''        let Ok(instance) = Instance::resolve_closure(def, &closure_args, ClosureKind::Fn) else {
+            return true;
+        };''',
+     '''        let Ok(instance) = Instance::resolve_closure(def, &closure_args, ClosureKind::Fn) else {
+            continue;
+        };'''),
+    ('the regions of loop clauses are not checked', CA,
+     '''    region_effects(tcx, body, &stmts, &terms)
+}''',
+     '''    let _ = region_effects;
+    false
+}'''),
+    ('a program statement like a loop clause\'s writes no variable of the program', CA,
+     '''                && !region_writes.contains(&stmt)''',
+     '''                && !region_writes.iter().any(|write| write.kind == stmt.kind)'''),
+    ('a write through a pointer in a loop clause is no effect', CA,
+     '''        !outside.contains(&place.local)
+            && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))''',
+     '''        !outside.contains(&place.local)'''),
+    ('a call in a loop clause is not walked', CA,
+     '''                if !fresh(destination) || walk(&block.terminator) {''',
+     '''                if !fresh(destination) {'''),
+    ('a call outside the regions writes no local', CA,
+     '''                TerminatorKind::Call { destination, .. } => {
+                    outside.insert(destination.local);
+                }''',
+     '''                TerminatorKind::Call { .. } => {}'''),
+    # The clause walk's internals.
+    ('the clause walk runs loops with a contract', CA,
+     '''                    if is_loop_contract_register_fn(callee) {
+                        return true;
+                    }
+                    (callee, local_args)''',
+     '''                    (callee, local_args)'''),
+    ('the register of a loop\'s contract is not recognized', CA,
+     '''        == Some("kani_register_loop_contract")''',
+     '''        == Some("kani_register_loop_contract_impl")'''),
+    ('the clause walk does not walk drop glue', CA,
+     '''                TerminatorKind::Drop { place, .. } => {
+                    let Ok(ty) = place.ty(body.locals()) else { return true };
+                    // Drop glue gets a pointer to the dropped place.
+                    let mask = if frame.write_is_local(place) { 1 } else { 0 };
+                    (Instance::resolve_drop_in_place(ty), mask)
+                }
+''', '''                TerminatorKind::Drop { .. } => continue,
+'''),
+    ('drop glue always gets a local pointer', CA,
+     '''                    let mask = if frame.write_is_local(place) { 1 } else { 0 };''',
+     '''                    let mask = 1;'''),
+    ('write_bytes counts as non-writing', CA,
+     '''    "volatile_load",
+];''', '''    "volatile_load",
+    "write_bytes",
+];'''),
+    ('volatile_store counts as non-writing', CA,
+     '''    "volatile_load",
+];''', '''    "volatile_load",
+    "volatile_store",
+];'''),
+    ('the clause walk accepts every Rust intrinsic', CA,
+     '''                        if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                            && args''',
+     '''                        if false && !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                            && args'''),
+    ('the clause walk\'s limit fails open', CA,
+     '''            if visited.len() > LIMIT {
+                return true;
+            }''',
+     '''            if visited.len() > LIMIT {
+                return false;
+            }'''),
+    ('an unresolved callee is skipped', CA,
+     '''                    let Ok(callee) = Instance::resolve(def, &fn_args) else { return true };''',
+     '''                    let Ok(callee) = Instance::resolve(def, &fn_args) else { continue };'''),
+    ('an explicit tail call in a clause is skipped', CA,
+     '''            // A body that rustc_public cannot convert (an explicit tail call): codegen reports it.
+            if has_explicit_tail_call(tcx, callee) {
+                return true;
+            }
+            // Nor can it see a function without a body.''',
+     '''            // A body that rustc_public cannot convert (an explicit tail call): codegen reports it.
+            if has_explicit_tail_call(tcx, callee) {
+                continue;
+            }
+            // Nor can it see a function without a body.'''),
+    ('kani::any of any type is free of effects', CA,
+     '''                        Ok(KaniFunction::Model(KaniModel::Any)) => {
+                            if ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0)) {
+                                continue;
+                            }
+                            return true;
+                        }''',
+     '''                        Ok(KaniFunction::Model(KaniModel::Any)) => continue,'''),
+    ('the replacement\'s havocs of incomplete types are free of effects', CA,
+     '''                            if root
+                                && from_kani_macros(tcx, span)
+                                && ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0))
+                            {''',
+     '''                            if root && from_kani_macros(tcx, span) {'''),
+    ('the assumption of postconditions is free of effects outside the macros', CA,
+     '''                        Ok(KaniFunction::Model(KaniModel::AssumePostcondition)) => {
+                            if root && from_kani_macros(tcx, span) {''',
+     '''                        Ok(KaniFunction::Model(KaniModel::AssumePostcondition)) => {
+                            if root {'''),
+    ('a call destination stays in the clause frames', CA,
+     '''            if let TerminatorKind::Call { destination, .. } = &block.terminator.kind
+                && destination.projection.is_empty()
+            {
+                external.insert(destination.local);
+            }''', ''),
+    ('an address-taken local stays in the clause frames', CA,
+     '''                    {
+                        external.insert(taken.local);
+                    }''', '''                    {}'''),
+    ('a place two dereferences deep is in the clause frames', CA,
+     '''        (Some(0), None) => local.contains(&place.local),''',
+     '''        (Some(0), _) => local.contains(&place.local),'''),
+    ('a wildcard arm over the clause walk\'s statements', CA,
+     '''                    StatementKind::Intrinsic(
+                        NonDivergingIntrinsic::CopyNonOverlapping(_)
+                        | NonDivergingIntrinsic::Assume(_),
+                    )
+                    | StatementKind::FakeRead(..)
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType { .. }
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop => {}''',
+     '''                    _ => {}'''),
+    ('a wildcard arm over the clause walk\'s terminators', CA,
+     '''                TerminatorKind::Goto { .. }
+                | TerminatorKind::SwitchInt { .. }
+                | TerminatorKind::Resume
+                | TerminatorKind::Abort
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::Assert { .. } => continue,''',
+     '''                _ => continue,'''),
+    # The entry stores.
+    ('the entry stores skip the first argument', CA,
+     '''        for local in 1..=body.arg_count() {
+            let tags: Vec<_> = entry_tags''',
+     '''        for local in 2..=body.arg_count() {
+            let tags: Vec<_> = entry_tags'''),
+    # The escape test.
+    ('the escape test skips every pointer', FP,
+     '''            if (obj == wfp_m!().tracked_object_id) & (obj != 0) {''',
+     '''            if (obj == wfp_m!().tracked_object_id) & (obj == 0) {'''),
+    # The loop head's compiler side.
+    ('a loop head only for loops with carried pointers', CA,
+     '''            actions.push(Action::LoopHead {
+                snapshot,
+                common,
+                outer: outer_loops.get(&head).copied(),
+            });''',
+     '''            if carried.is_some() {
+                actions.push(Action::LoopHead {
+                    snapshot,
+                    common,
+                    outer: outer_loops.get(&head).copied(),
+                });
+            }'''),
+    # The driver's record.
+    ('should_panic proofs count', RN,
+     '''                    Some(record) if record.should_panic => panicking.push(proof),
+''', ''),
+    ('#[kani::stub] callers stay ungated', RN,
+     '''            || user_stubbed
+''', ''),
+    ('--prove-safety-only keeps the ungated mode', RN,
+     '''        if *prove_safety_only {''', '''        if false && *prove_safety_only {'''),
+    ('turned-off unwinding checks keep the ungated mode', RN,
+     '''        if *no_unwinding_checks {''', '''        if false && *no_unwinding_checks {'''),
+    # The stub's value havocs and the checks of values.
+    ('bool and char count as complete under valid-value checks', CA,
+     '''        Some(RigidTy::Bool | RigidTy::Char) => !any_bytes,''',
+     '''        Some(RigidTy::Bool | RigidTy::Char) => true,'''),
+    ('Option and Result count as complete under valid-value checks', CA,
+     '''            !any_bytes
+                && (tcx.is_diagnostic_item(rustc_span::sym::Option, internal)''',
+     '''            (tcx.is_diagnostic_item(rustc_span::sym::Option, internal)'''),
+    ('the stub\'s havocs count as complete under initialization checks', CA,
+     '''            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),''',
+     '''            ) => ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),'''),
+    ('a modifies target counts as complete for every value of its type', CA,
+     '''            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),''',
+     '''            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, checks.valid, 0)),'''),
+    ('the stub\'s raw pointer havocs count as complete under initialization checks', CA,
+     '''            ) => !checks.uninit,
+            // The result.''',
+     '''            ) => true,
+            // The result.'''),
+    ('the stub\'s havocs ignore the valid-value checks', CA,
+     '''havoc_complete(tcx, ty, checks.valid, 0)''',
+     '''havoc_complete(tcx, ty, false, 0)'''),
+    ('the valid-value checks are not read', CA,
+     '''        valid: checks.contains(&ExtraChecks::Validity),''',
+     '''        valid: false,'''),
+    # The whole arm lists of the stub's value havocs.
+    ('slice targets fall to the default arm', CA,
+     '''                KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice)
+                | KaniFunction::Intrinsic(KaniIntrinsic::WriteAny),
+            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),''',
+     '''                KaniFunction::Model(KaniModel::WriteAnySlim)
+                | KaniFunction::Intrinsic(KaniIntrinsic::WriteAny),
+            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),'''),
+    ('slim targets fall to the default arm', CA,
+     '''                KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice)
+                | KaniFunction::Intrinsic(KaniIntrinsic::WriteAny),
+            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),''',
+     '''                KaniFunction::Model(KaniModel::WriteAnySlice)
+                | KaniFunction::Intrinsic(KaniIntrinsic::WriteAny),
+            ) => !checks.uninit && ty.is_some_and(|ty| havoc_complete(tcx, ty, true, 0)),'''),
+    ('the result havoc falls to the default arm', CA,
+     '''                KaniFunction::Model(KaniModel::Any)
+                | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies),''',
+     '''                KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies),'''),
+    ('a fast path: without checks of values every havoc is complete', CA,
+     '''fn stub_havoc_complete(tcx: TyCtxt, body: &Body, checks: ValueChecks) -> bool {
+''',
+     '''fn stub_havoc_complete(tcx: TyCtxt, body: &Body, checks: ValueChecks) -> bool {
+    if !checks.valid && !checks.uninit {
+        return true;
+    }
+'''),
+    ('an extra complete type before the ADT arm', CA,
+     '''        Some(RigidTy::Adt(def, args)) => {
+            let internal = rustc_internal::internal(tcx, def.def_id());
+            !any_bytes''',
+     '''        Some(RigidTy::Adt(def, _)) if def.trivial_name().starts_with("NonZero") => !any_bytes,
+        Some(RigidTy::Adt(def, args)) => {
+            let internal = rustc_internal::internal(tcx, def.def_id());
+            !any_bytes'''),
+    ('references counted complete', CA,
+     '''                    arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, any_bytes, depth + 1))
+                })
+        }
+        _ => false,''',
+     '''                    arg.ty().is_none_or(|ty| havoc_complete(tcx, *ty, any_bytes, depth + 1))
+                })
+        }
+        Some(RigidTy::Ref(..)) => true,
+        _ => false,'''),
+    ('the contract pass maps a havoc to a model the rule does not list', 'kani-compiler/src/kani_middle/transform/contracts.rs',
+     '''        let kani_write_any_str = kani_fns.get(&KaniModel::WriteAnyStr.into()).copied();''',
+     '''        let kani_write_any_str = kani_fns.get(&KaniModel::WriteAnyStr.into()).copied();
+        let _kani_any_box = kani_fns.get(&KaniModel::AnyBox.into()).copied();'''),
+    # The inputs' values.
+    ('a reference\'s pointee counts as covered byte by byte', CA,
+     '''            _ if ptr_ty.kind().is_raw_ptr() && size <= window => None,''',
+     '''            _ if size <= window || ptr_ty.kind().is_ref() => None,'''),
+    ('an unsized input needs no check', CA,
+     '''            return if free { None } else { Some(unknown) };''',
+     '''            return None;'''),
+    ('an input whose values the checks cannot tell needs no check', CA,
+     '''            ValueCheck::Unknown => Some(unknown),''',
+     '''            ValueCheck::Unknown => None,'''),
+    ('a stored pointer\'s pointee is not checked', CA,
+     '''                                if let Some(valid) = self.fp_input_valid(body, &ptr, 0) {
+                                    self.insert(body, valid, &mut source, InsertPosition::Before);
+                                }''', ''),
+    ('an invalid input leaves the placement known', FP,
+     '''            if !valid {
+                wfp!().a_unknown = true;
+            }''', ''),
+    ('the input check runs outside specification mode', FP,
+     '''            aliasing_spec(true);
+            // SAFETY: the bytes are allocated (above).''',
+     '''            // SAFETY: the bytes are allocated (above).'''),
+    ('a stub passes its gate with initialization checks', CA,
+     '''                            && !self.pass.value_checks.uninit
+                            && phase == 5''',
+     '''                            && phase == 5'''),
+    # Which types the checks of values can tell, and the checks of arguments and results.
+    ('a direct-tag enum with a gap in its discriminants counts as exact', CA,
+     '''                && values.len() as u128 == span + 1''', ''),
+    ('an enum whose tag is no scalar of its layout counts as exact', CA,
+     '''            let Some((bits, range)) = tag else { return false };''',
+     '''            let Some((bits, range)) = tag else { return true };'''),
+    ('a slice reference counts as exact without its length check', CA,
+     '''            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))''',
+     '''            || matches!(pointee.kind(), K::Slice(_) | K::Str)'''),
+    ('a type without a predicate counts as checked', CA,
+     '''        Err(_) => ValueCheck::Unknown,''',
+     '''        Err(_) => ValueCheck::Exact,'''),
+    ('the predicate drops the requirement of a scalar', CV,
+     '''        FieldsShape::Primitive => Ok(ty_req()),''',
+     '''        FieldsShape::Primitive => Ok(vec![]),'''),
+    # The exact set, arm by arm: each edit widens the types the checks rely on the predicate for.
+    ('a type past the depth bound counts as exact', CA,
+     '''    use rustc_middle::ty::TyKind as K;
+    if depth > 16 {
+        return false;
+    }''',
+     '''    use rustc_middle::ty::TyKind as K;
+    if depth > 16 {
+        return true;
+    }'''),
+    ('a reference to a trait object counts as exact', CA,
+     '''            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))''',
+     '''            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))
+            || matches!(pointee.kind(), K::Dynamic(..))'''),
+    ('a pattern type over char counts as exact', CA,
+     '''            K::RawPtr(pointee, _) => thin(*pointee),
+            _ => false,
+        },''',
+     '''            K::RawPtr(pointee, _) => thin(*pointee),
+            _ => true,
+        },'''),
+    ('an array counts as exact whatever its element', CA,
+     '''        K::Array(elem, _) => {
+            validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, lengths)
+        }''',
+     '''        K::Array(_, _) => true,'''),
+    ('a tuple counts as exact when one of its fields is', CA,
+     '''        K::Tuple(fields) => fields
+            .iter()
+            .all(|field| validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths)),''',
+     '''        K::Tuple(fields) => fields
+            .iter()
+            .any(|field| validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths)),'''),
+    ('a closure counts as exact whatever it captures', CA,
+     '''        K::Closure(_, args) => {
+            args.as_closure().upvar_tys().iter().all(|field| {
+                validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths)
+            })
+        }''',
+     '''        K::Closure(..) => true,'''),
+    ('a transparent wrapper (a struct of one field) counts as exact whatever its field', CA,
+     '''        K::Adt(def, args) if def.is_struct() => def
+            .all_fields()''',
+     '''        K::Adt(def, args) if def.is_struct() => def.all_fields().count() == 1 || def
+            .all_fields()'''),
+    ('an enum counts as exact whatever its layout', CA,
+     '''        K::Adt(def, args) if def.is_enum() => {
+            enum_validity_exact(tcx, ty, *def, *args, depth, lengths)
+        }''',
+     '''        K::Adt(def, args) if def.is_enum() => true,'''),
+    ('the never type counts as exact', CA,
+     '''        K::Adt(..)
+        | K::Never
+        | K::FnDef(..)''',
+     '''        K::Never => true,
+        K::Adt(..)
+        | K::FnDef(..)'''),
+    ('a trait object counts as exact', CA,
+     '''        | K::Slice(_)
+        | K::Dynamic(..)
+        | K::Foreign(_)''',
+     '''        | K::Slice(_)
+        | K::Foreign(_)'''),
+    ('an enum without variants counts as exact', CA,
+     '''        VariantsShape::Empty => false,''',
+     '''        VariantsShape::Empty => true,'''),
+    ('a one-variant enum with a stored tag counts as exact', CA,
+     '''            def.repr().int.is_none()
+                && !def.repr().c()
+                && def.variants()''',
+     '''            def.variants()'''),
+    ('a niche enum whose untagged variant is among its niche variants counts as exact', CA,
+     '''                && !niche.contains(&untagged)
+''',
+     ''''''),
+    ('a niche enum whose other variants have fields counts as exact', CA,
+     '''                    } else {
+                        variant.fields.is_empty()
+                    }''',
+     '''                    } else {
+                        variant.fields.iter().all(field_exact)
+                    }'''),
+    ('a niche enum whose layout is no single scalar counts as exact', CA,
+     '''            matches!(shape.value_repr, ValueRepr::Scalar(_))
+                && !niche.contains(&untagged)''',
+     '''            true
+                && !niche.contains(&untagged)'''),
+    ('a directly tagged enum with a field that is not exact counts as exact', CA,
+     '''                && def.variants().iter().all(|variant| variant.fields.iter().all(field_exact))''',
+     ''''''),
+    ('an unsized type counts as checked', CA,
+     '''    if !ty.layout().is_ok_and(|layout| layout.shape().is_sized())
+        || !validity_exact(tcx, ty, 0, lengths)''',
+     '''    if !validity_exact(tcx, ty, 0, lengths)'''),
+    ('a by-value argument is not checked', CA,
+     '''                if let Some(check) = self.fp_value_valid(local, ty) {''',
+     '''                if let Some(check) = None::<Action> {'''),
+    ('a by-value argument the checks can tell is not checked', CA,
+     '''            ValueCheck::Exact => Some(Action::FpArgValueValid { local }),''',
+     '''            ValueCheck::Exact => None,'''),
+    ('a slice reference longer than isize::MAX bytes passes', FP,
+     '''            if overflow | (bytes > isize::MAX as usize) {''',
+     '''            if overflow {'''),
+    ('the proof does not check its result', CA,
+     '''                    before.push(Action::FpResultValid);''', ''),
+    ('a result whose values the checks cannot tell passes the stub', CA,
+     '''                            && value_check(tcx, ty, false) != ValueCheck::Unknown''', ''),
+    ('an unreadable input passes as a value', FP,
+     '''            if !unsafe { super::mem::is_allocated(ptr as *const (), core::mem::size_of::<T>()) } {
+                wfp!().a_unknown = true;
+                return;
+            }''',
+     '''            if !unsafe { super::mem::is_allocated(ptr as *const (), core::mem::size_of::<T>()) } {
+                return;
+            }'''),
+    ('loop contracts pass under should_panic', CA,
+     '''            self.pass.footprints_should_panic && loop_contract_present(self.tcx, body);''',
+     '''            false && loop_contract_present(self.tcx, body);'''),
+    # Mutants that weaken the input, range, escape and clause checks in ways the earlier mutants miss.
+    ('the input check runs only for pointers into the tracked object', FP,
+     '''        fn watched_fp_arg_valid<T>(ptr: *const T) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }''',
+     '''        fn watched_fp_arg_valid<T>(ptr: *const T) {
+            if wfp_calls!(spec) != 0 {
+                return;
+            }
+            if super::mem::pointer_object(ptr as *const u8) != wfp_m!().tracked_object_id {
+                return;
+            }'''),
+    ('the range check skips the sources of a stub with a window', CA,
+     '''            _ => pointee,
+        };
+        match value_check(self.tcx, elem_ty, false) {''',
+     '''            _ => pointee,
+        };
+        if self.fp.stub_args.is_some() {
+            return None;
+        }
+        match value_check(self.tcx, elem_ty, false) {'''),
+    ('the result havoc falls to the default arm', CA,
+     '''                KaniFunction::Model(KaniModel::Any)
+                | KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies),
+            ) => {''',
+     '''                KaniFunction::Intrinsic(KaniIntrinsic::AnyModifies),
+            ) => {'''),
+    ('the call site exempts atomic additions before the read-modify-write arm', CA,
+     '''                        name if is_atomic_rmw(name) => self.escape_rmw(body, &args[0], &mut after),''',
+     '''                        "atomic_xadd" | "atomic_xsub" => {}
+                        name if is_atomic_rmw(name) => self.escape_rmw(body, &args[0], &mut after),'''),
+    # Integer words and read-modify-writes of atomics.
+    ('a stored integer word is not read as a pointer', CA,
+     '''        let (words, complete) = self.int_word_paths(ty);''',
+     '''        let (words, complete) = (Vec::<Vec<PathElem>>::new(), true);'''),
+    ('an incomplete walk of integer words is complete', CA,
+     '''        if !complete {
+            out.push(Action::FpEscapeUnknown { frame });
+        }''', ''),
+    ('only 16-byte integers are words', CA,
+     '''            layout.shape().size.bytes() >= MachineInfo::target().pointer_width.bytes()''',
+     '''            layout.shape().size.bytes() > MachineInfo::target().pointer_width.bytes()'''),
+    ('a long array of integer words counts as complete', CA,
+     '''                    return !self.may_hold_int_word(elem);''',
+     '''                    return true;'''),
+    ('a fetch_or is no read-modify-write', CA,
+     '''        && !["atomic_load", "atomic_store", "atomic_xchg", "atomic_cxchg"]''',
+     '''        && !["atomic_load", "atomic_store", "atomic_xchg", "atomic_cxchg", "atomic_or"]'''),
+    ('a read-modify-write of a pointer is an integer\'s', CA,
+     '''            (Some(pointee), Some(place)) if !is_prov_leaf(pointee) => {''',
+     '''            (Some(pointee), Some(place)) => {'''),
+    ('a read-modify-write of an atomic leaves the escape bit alone', CA,
+     '''                        name if is_atomic_rmw(name) => self.escape_rmw(body, &args[0], &mut after),
+''', ''),
+]
+
+
+def run_checks(scratch):
+    """The names of the site checks that fail on `scratch`."""
+    failed = []
+    for script, arg in CHECKS:
+        r = subprocess.run([sys.executable, '-I', os.path.join(scratch, VERUS, script),
+                            os.path.join(scratch, arg)], capture_output=True, text=True)
+        if r.returncode != 0:
+            failed.append(script)
+    return failed
+
+
+def main(root):
+    with tempfile.TemporaryDirectory() as scratch:
+        for d in DIRS:
+            shutil.copytree(os.path.join(root, d), os.path.join(scratch, d))
+        failed = run_checks(scratch)
+        if failed:
+            print(f'the site checks fail on the source: {", ".join(failed)}')
+            return 1
+        missed = []
+        for name, rel, old, new in MUTANTS:
+            path = os.path.join(scratch, rel)
+            text = open(path).read()
+            if text.count(old) != 1:
+                missed.append(f'{name}: its text is found {text.count(old)} times in {rel}')
+                continue
+            open(path, 'w').write(text.replace(old, new))
+            try:
+                if not run_checks(scratch):
+                    missed.append(f'{name}: every site check passes')
+            finally:
+                open(path, 'w').write(text)
+        for m in missed:
+            print(f'mutant not caught: {m}')
+        if missed:
+            return 1
+        print(f'site_mutants: {len(MUTANTS)} mutants, each caught by a site check')
+        return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else '.'))

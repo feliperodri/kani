@@ -44,7 +44,7 @@ use rustc_span::Span;
 use rustc_span::respan;
 use rustc_span::span_bug;
 use rustc_target::callconv::FnAbi;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
 
 /// A minimal context needed for recording our results. This allows us to move ownership of the
@@ -123,6 +123,23 @@ pub struct GotocCtx<'tcx, 'r> {
     /// The instance of the function under contract verification whose `modifies` clause the
     /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
     pub enforced_contract_instance: Option<Instance>,
+    /// Whether the harness calls `kani::mem::is_global_object`: its goto function
+    /// (`GLOBAL_OBJECT_FN`) gets its body once the whole harness is codegened
+    /// (`codegen_global_object_fn`).
+    pub uses_global_object: bool,
+    /// Whether the harness calls `kani::mem::idata_points_into`: its goto function
+    /// (`IDATA_POINTS_INTO_FN`) gets its body once the whole harness is codegened
+    /// (`codegen_idata_points_into_fn`).
+    pub uses_idata_points_into: bool,
+    /// The globals whose initial data holds pointers, by symbol name, with those pointers
+    /// (`codegen_alloc_in_memory`): what `codegen_idata_points_into_fn` answers from.
+    pub idata_pointers: BTreeMap<InternedString, Vec<Expr>>,
+    /// Whether the harness calls `kani::mem::is_inert_object`: its goto function
+    /// (`INERT_OBJECT_FN`) gets its body once the whole harness is codegened
+    /// (`codegen_inert_object_fn`).
+    pub uses_inert_object: bool,
+    /// The vtables codegened, by symbol name (`codegen_vtable`), for `codegen_inert_object_fn`.
+    pub vtable_objects: BTreeSet<InternedString>,
 }
 
 /// Constructor
@@ -161,6 +178,11 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             quantifier_copies: HashMap::new(),
             invariant_copies: HashMap::new(),
             enforced_contract_instance: None,
+            uses_global_object: false,
+            uses_idata_points_into: false,
+            idata_pointers: BTreeMap::new(),
+            uses_inert_object: false,
+            vtable_objects: BTreeSet::new(),
         }
     }
 

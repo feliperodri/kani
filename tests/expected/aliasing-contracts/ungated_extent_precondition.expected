@@ -1,0 +1,3 @@
+** GATED: the harness relies on footprint stubs whose placement only a generated pointer harness covers, and no generated proof of that size that verified returned from a call of the instantiation with its pointers at each placement in the window, its memory predicates asking about no memory past the window: 
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Verification failed for - caller

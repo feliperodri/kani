@@ -1,0 +1,3 @@
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_write_then_read`
+VERIFICATION:- FAILED
+Verification failed for - separate_call

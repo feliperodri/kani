@@ -1,0 +1,3 @@
+** GATED: the harness relies on footprint stubs of instantiations that no generated pointer harness (`#[kani::pointer_harness]`) that verified returned from, with each pointer argument alone at the start of its allocation, the allocation ending where its pointee or the footprint's last range in it ends, and no memory predicate asking about memory outside an allocation, and in which every execution with the harness's own pointers that returned had each of them so, with a pointee that is not empty and not in a global: 
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Verification failed for - separate_call

@@ -1,0 +1,4 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and a pointer into an allocation was stored in memory before the call
+** GATED: the only failed checks are footprint gate checks
+Verification failed for - caller
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

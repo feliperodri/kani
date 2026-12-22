@@ -1,0 +1,5 @@
+Failed Checks: Undefined Behavior: the function whose footprint this harness proves returns a value that is no value of its type, which its footprint's stubs cannot stand for
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_h`
+Verification failed for - check_h
+Verification failed for - caller
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

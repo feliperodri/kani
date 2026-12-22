@@ -4,7 +4,7 @@
 
 //! As `alias_invariant_reentrant_entry`, where the outer clause fails where an iteration ends:
 //! each iteration reads through `r` and then writes through the root (Miri: UB at the read in the
-//! second iteration). The evaluation fails as unsupported.
+//! second iteration). The function fails closed where it starts.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

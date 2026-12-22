@@ -733,7 +733,7 @@ macro_rules! kani_aliasing_watched {
             if wcalls!(spec) != 0 {
                 return;
             }
-            // Footprints: undecided after a stub where the gate is lifted (not in this version).
+            // Footprints: in the ungated mode, undecided after a stub (`kani_aliasing_footprint!`).
             fp_note_int_pointer();
             wrun!(m, s, { m::watched_note_exposed(s) })
         }

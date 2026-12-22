@@ -47,18 +47,6 @@ impl ValidateArgs for CommonArgs {
             ));
         }
 
-        // This version has no mode that lifts the gate of footprint stubs.
-        if self.unstable_features.contains(UnstableFeature::AliasingFootprintsUngated) {
-            return Err(Error::raw(
-                ErrorKind::ValueValidation,
-                format!(
-                    "The `{}` option is not available in this version: a harness that relies on \
-                     a footprint stub is reported as GATED.",
-                    UnstableFeature::AliasingFootprintsUngated.as_argument_string()
-                ),
-            ));
-        }
-
         // Warn if a deprecated unstable feature is enabled.
         for feature in self.unstable_features.iter() {
             let stabilization_version = feature.stabilization_version();

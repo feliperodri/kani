@@ -237,7 +237,7 @@ def main(src):
     # new field read fails here until someone checks the early returns against it.
     initial = {
         'depth': r'0', 'stubbed': r'false', 'loop_havocked': r'false', 'assume': r'false', 'pre_unknown': r'false',
-        'freed': r'false', 'lift_gate': r'false', 'real_wt': r'false', 'real_args': r'false',
+        'freed': r'false', 'ungated': r'false', 'real_wt': r'false', 'real_args': r'false',
         'after_call': r'watched_m::FpAfterCall\s*\{\s*touched:\s*false,\s*post:\s*false,\s*saved_post:\s*false,\s*'
                       r'allocated:\s*false\s*\}',
     }
