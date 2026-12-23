@@ -326,20 +326,70 @@ fn alarm_replay_label_text(function: &str, item: &str) -> String {
     )
 }
 
+/// The text of the footprint item whose source `span` covers, as written in the attribute, with its
+/// whitespace collapsed: from its kind (`rd`, `wr`, `frees`) to its closing parenthesis
+/// (`wr(p[0..2])`, `rd(p.bytes[0..1])`, `rd(static m::S)`). The footprint macros give an item's
+/// call the span of its source only, so the kind before it and the range after it are read from
+/// the file around that span. `None` where the file's text is not there or not of that form.
+fn footprint_item_text(tcx: TyCtxt, span: rustc_span::Span) -> Option<String> {
+    let file = tcx.sess.source_map().lookup_source_file(span.lo());
+    let text = file.src.as_ref()?;
+    let bytes = text.as_bytes();
+    let start = span.lo().0.checked_sub(file.start_pos.0)? as usize;
+    let end = span.hi().0.checked_sub(file.start_pos.0)? as usize;
+    if start > end || end > bytes.len() {
+        return None;
+    }
+    // Back to the item's opening parenthesis, over the rest of a source's path.
+    let mut open = start;
+    while open > 0
+        && (bytes[open - 1].is_ascii_alphanumeric() || b"_.: \t\r\n".contains(&bytes[open - 1]))
+    {
+        open -= 1;
+    }
+    if open == 0 || bytes[open - 1] != b'(' {
+        return None;
+    }
+    let mut kind = open - 1;
+    while kind > 0 && bytes[kind - 1].is_ascii_whitespace() {
+        kind -= 1;
+    }
+    let kind_end = kind;
+    while kind > 0 && (bytes[kind - 1].is_ascii_alphanumeric() || bytes[kind - 1] == b'_') {
+        kind -= 1;
+    }
+    if !matches!(&text[kind..kind_end], "rd" | "wr" | "frees") {
+        return None;
+    }
+    // On to its closing parenthesis, over the range.
+    let mut depth = 0usize;
+    let mut close = end;
+    loop {
+        match bytes.get(close)? {
+            b'(' | b'[' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' | b']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        close += 1;
+        if close - end > 200 {
+            return None;
+        }
+    }
+    Some(text[kind..=close].split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// The labels of the footprint stubs of a unit (`FootprintUnit::stubbed`), by the value the
 /// stub's start records in `WATCHED_ALARM_LABEL` (`watched_fp_alarm_stub`): from 16 on, in the
-/// order of the functions' names, with each function's DefId and name. A stub without one (the
+/// order of the functions' paths, with each function's DefId and path. A stub without one (the
 /// stub of the function a unit proves, at its inner calls) records the generic label 2.
 pub fn alarm_stub_labels(
     tcx: TyCtxt,
     footprints: Option<&FootprintUnit>,
 ) -> Vec<(u8, rustc_span::def_id::DefId, String)> {
     let Some(footprints) = footprints.filter(|_| alarm_labels_enabled()) else { return vec![] };
-    let mut stubbed: Vec<(String, rustc_span::def_id::DefId)> = footprints
-        .stubbed
-        .iter()
-        .map(|def_id| (tcx.item_name(*def_id).to_string(), *def_id))
-        .collect();
+    let mut stubbed: Vec<(String, rustc_span::def_id::DefId)> =
+        footprints.stubbed.iter().map(|def_id| (tcx.def_path_str(*def_id), *def_id)).collect();
     stubbed.sort_by(|(a, x), (b, y)| (a, x.krate, x.index).cmp(&(b, y.krate, y.index)));
     stubbed
         .into_iter()
@@ -1546,7 +1596,7 @@ impl AliasingPass {
                     .is_none_or(|owner| self.reenters(tcx, owner)),
                 owner_loops: fp_owner_instance(tcx, owner, instance)
                     .is_none_or(|owner| may_run_loop_contract(tcx, owner)),
-                owner_name: tcx.item_name(owner).to_string(),
+                owner_name: tcx.def_path_str(owner),
                 alarm_label: self
                     .alarm_stub_labels
                     .iter()
@@ -12354,19 +12404,21 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let function =
             self.fp.stub.as_ref().map_or("the function", |stub| stub.owner_name.as_str());
         let span = rustc_internal::internal(self.tcx, span);
-        let source = self.tcx.sess.source_map().span_to_snippet(span).ok();
-        let source = source.as_deref().filter(|text| !text.is_empty() && text.len() <= 80);
-        let item = source.map(|source| {
-            let kind = if unit == 4 {
-                "frees"
-            } else if is_write {
-                "wr"
-            } else {
-                "rd"
-            };
-            let range = if unit == 1 || unit == 2 { "[..]" } else { "" };
-            format!("{kind}({source}{range})")
-        });
+        // The item as written; else its kind and source, with `[..]` for a range.
+        let item =
+            footprint_item_text(self.tcx, span).filter(|text| text.len() <= 80).or_else(|| {
+                let source = self.tcx.sess.source_map().span_to_snippet(span).ok();
+                let source = source.filter(|text| !text.is_empty() && text.len() <= 80)?;
+                let kind = if unit == 4 {
+                    "frees"
+                } else if is_write {
+                    "wr"
+                } else {
+                    "rd"
+                };
+                let range = if unit == 1 || unit == 2 { "[..]" } else { "" };
+                Some(format!("{kind}({source}{range})"))
+            });
         alarm_replay_label_text(function, item.as_deref().unwrap_or("this item"))
     }
 

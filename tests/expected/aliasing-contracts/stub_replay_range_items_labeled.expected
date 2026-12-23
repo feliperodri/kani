@@ -1,0 +1,9 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it from item `wr(p[0..2])` of the footprint of `m1::access`, which the stub replays at this call in place of the function's own accesses: the call has this undefined behavior only if the function makes this access, and a footprint can describe more accesses than the function makes"\
+stub_replay_range_items_labeled.rs:11:26 in function m1::access::{closure#0}
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it from item `rd(p.bytes[0..1])` of the footprint of `m2::access`, which the stub replays at this call in place of the function's own accesses: the call has this undefined behavior only if the function makes this access, and a footprint can describe more accesses than the function makes"\
+stub_replay_range_items_labeled.rs:29:26 in function m2::access::{closure#0}
+Verification failed for - bytes_item
+Verification failed for - range_item
+Complete - 2 successfully verified harnesses, 2 failures, 4 total.
