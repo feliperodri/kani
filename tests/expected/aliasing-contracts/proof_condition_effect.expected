@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: the evaluation of its conditions or ranges
+Verification failed for - check_f
+Verification failed for - check_f_generated
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.
