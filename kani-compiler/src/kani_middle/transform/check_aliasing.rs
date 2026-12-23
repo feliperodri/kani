@@ -556,6 +556,11 @@ const MSG_FP_GATE_ESCAPED: &str = "Footprint stub used: the aliasing checks rely
     covers that (the footprint gate)";
 const MSG_FP_GATE: &str = "Footprint stub used: the aliasing checks rely on a function's \
     footprint here, and footprint stubs are not proved sound yet (the footprint gate)";
+/// The gate's check in the ungated mode, where the stubs are proved sound under conditions that
+/// the call does not meet.
+const MSG_FP_GATE_UNGATED: &str = "Footprint stub used: the aliasing checks rely on a function's \
+    footprint here, and the conditions under which footprint stubs are proved sound do not hold \
+    at this call (the footprint gate)";
 /// The ungated mode's exclusion list (`kani_macros`' `Footprint::ungated_exclusions`, whose
 /// `EXCLUDE_*` bits these are, in its order): what keeps a footprint's stubs gated in the ungated
 /// mode, for the gate's message there. The last reasons are the checks' own, which the macros
@@ -10974,7 +10979,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         source,
                         position,
                         Some(never),
-                        MSG_FP_GATE,
+                        if self.pass.footprints_ungated {
+                            MSG_FP_GATE_UNGATED
+                        } else {
+                            MSG_FP_GATE
+                        },
                     );
                 }
                 // The label of the reports after the stub, which its start records.
@@ -11149,6 +11158,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             | if stub.owner_loops { FP_EXCLUDE_LOOP } else { 0 };
                         let msg = if self.pass.footprints_ungated && excluded != 0 {
                             fp_excluded_gate_msg(excluded)
+                        } else if self.pass.footprints_ungated {
+                            MSG_FP_GATE_UNGATED.to_string()
                         } else {
                             MSG_FP_GATE.to_string()
                         };
