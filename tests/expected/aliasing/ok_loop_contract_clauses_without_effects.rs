@@ -4,7 +4,7 @@
 //! Loop contracts whose clauses only read: an invariant that calls a function and reads the length
 //! of a slice, `on_entry`, `prev`, `loop_decreases` and `loop_modifies`. None of them fails closed
 //! (the functions with clauses that have an effect do, in
-//! `loop_contract_clause_effects_fail_closed`). Miri: no undefined behavior.
+//! `unsupported_loop_contract_clause_effects`). Miri: no undefined behavior.
 #![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]
 
 fn le(a: u8, b: u8) -> bool {

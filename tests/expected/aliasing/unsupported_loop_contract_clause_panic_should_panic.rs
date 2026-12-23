@@ -1,9 +1,10 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// kani-flags: -Z aliasing-checks -Z loop-contracts -Z unstable-options --prove-safety-only --cbmc-args --object-bits 12
+// kani-flags: -Z aliasing-checks -Z loop-contracts -Z unstable-options --cbmc-args --object-bits 12
 
-//! The twin of `loop_contract_clause_panic_safety_only_fails_closed` without the UB: the function still fails
-//! closed, as every function with a loop contract does under `--prove-safety-only`. Miri: no UB.
+//! The twin of `ub_loop_contract_clause_panic_should_panic` without the UB (the write through the
+//! reference comes before the write through the raw pointer): the function still fails closed, as every function
+//! with a loop contract does in a harness that expects a panic. Miri: no UB.
 
 #![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]
 #![allow(unused, unreachable_code)]
@@ -28,6 +29,7 @@ fn f(n: u8) {
 
 #[cfg(kani)]
 #[kani::proof]
+#[kani::should_panic]
 fn check_f() {
     f(kani::any())
 }

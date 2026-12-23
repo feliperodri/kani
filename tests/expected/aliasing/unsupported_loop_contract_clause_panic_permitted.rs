@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z function-contracts -Z loop-contracts -Z unstable-options --cbmc-args --object-bits 12
 
-//! The twin of `loop_contract_clause_panic_permitted_fails_closed` without the UB: the function still fails closed,
+//! The twin of `ub_loop_contract_clause_panic_permitted` without the UB: the function still fails closed,
 //! as every function with a loop contract does in the check of a contract that permits a panic. Miri: no UB.
 
 #![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]
