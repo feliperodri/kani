@@ -1,0 +1,3 @@
+Failed Checks: Kani's aliasing checks cannot check a call that a function contract replaces
+Verification failed for - unsupported_contract_replace_in_clause
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
