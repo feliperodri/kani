@@ -240,11 +240,30 @@ DIGESTS = {
     'determine_failed_properties': '2780b6d43107ae9367f7418af8ee94bc815833a170c57437df9fc83209d49df5',
     'codegen_panic': 'd48108ef45e2b4d604a8078f2e6ea2918b36a10a106c81163fc04c303ca772ae',
     'PropertyClass': '35a3abd69028da3bb7edeefe36ee2a325c88b30052eb148df5f51dfe125f8a6f',
+    # Rule 27: the clauses that mention a value the rules read, and whole texts they rely on.
+    'mentions panic_not_failure': 'fc165a84985cbd42e1915525aed8f2990a88df155856b30b34e957f292f2834f',
+    'mentions panic_cut': 'b4f048fd826c3111745ebdf83235f13b81a19313c2a7b55569f70a0b24735bc5',
+    'mentions loop_panic_cut': '3c3399372737ad65b9c0fd6645ba75a9e4df15be1e9ce31f1d4286054e68887e',
+    'mentions loop_effects': '5b00c755c681dbac1768881108ee342b9195ae2f9421da16d9906f47db6b6e28',
+    'mentions fp_clause_effect': 'ca319ea0fbe2c5e080849906ec91fe8c3864fb20afa507c4137d58a0e10791ce',
+    'mentions should_panic': '244cfa69d90ae4f0ece096e2a5ee6cb6baa7e5ef2fa2471969f14b43708589d0',
+    'mentions Panic': '310d20a57587fd5bbab9f680c847075cbc3ac81502ba5e749819e3a4dc989be8',
+    'group_by_stubs': 'b55a1afc1572e00d705eee16a231dc86e93cba902b11594c200935dfdd7182a1',
+    'scan': '6987d957aacbadb82f93912d60a741b63a7e5a5b5d5422e0f16cabef65b04456',
+    'rvalue_is_local': 'e66f870064e27055139b5a7e4de5f489a65dc408f9740cdfecc48a552c07a89c',
+    'ClauseFrame': '340b522dfd6f075dd1f8129ffb637cdfdfc6413cb06a42d46d637598d6ce4d18',
+    'impl ClauseFrame': 'e0c0f085fcfc86c5529126cabd580ef8ce7a689c9f474e5842daa2db57040ee0',
 }
 
 
 # The places in Kani's codegen that give a failure the class `Panic` (rule 23).
 PANIC_CLASS_USES = 7
+
+# The places in Kani's compiler that give a property a class that the driver does not count as a
+# failure (rule 27): a panic (with `should_panic` and `--prove-safety-only`), a cover, a coverage
+# check and a reachability check.
+NON_FAILURE_CLASS_USES = {'Panic': 7, 'Cover': 3, 'CodeCoverage': 3, 'ReachabilityCheck': 4,
+                          'AliasingFootprintCover': 1}
 
 # The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
 # rules that read it: the panic shortcut, the loop-contract rule and the footprint gate.
@@ -391,6 +410,18 @@ def one(fns, name, errors, where):
         errors.append(f'{where}: {len(bodies)} functions named {name}, not one')
         return None
     return code(bodies[0])
+
+
+def mentions(c, name):
+    """Each clause of the code `c` that mentions the word `name`, in order: the text between the
+    `;`, `{`, `}` or `,` before the mention and the one after it, so that a new binding, read or
+    write of the name, or an edit next to one, changes the list."""
+    out = []
+    for m in re.finditer(r'\b' + re.escape(name) + r'\b', c):
+        a = max(c.rfind(ch, 0, m.start()) for ch in ';{},') + 1
+        ends = [k for k in (c.find(ch, m.end()) for ch in ';{},') if k >= 0]
+        out.append(c[a:(min(ends) if ends else len(c) - 1) + 1].strip())
+    return out
 
 
 def in_order(c, parts):
@@ -1378,6 +1409,98 @@ def main(root):
     lowering = block_after(ca_text, ca_text.find('=> {', i) + 3) if i >= 0 else None
     if lowering is None or hashlib.sha256(lowering.encode()).hexdigest() != DIGESTS['unsupported_lowering']:
         errors.append('check_aliasing.rs: the lowering of Action::Unsupported is not the reviewed one')
+
+    # 27. Every clause that mentions a value that rules 17, 23 and 24 read, by digest: the unit's
+    # list of the ways in which a panic is no failure (`panic_not_failure`) and the values the
+    # rules derive from it (`panic_cut`, `loop_panic_cut`), the loop rule's effects
+    # (`loop_effects`), the field of a proof's clause check (`fp_clause_effect`), the driver's
+    # record of a `should_panic` proof, and the word `Panic` in Kani's codegen; so that a
+    # shadowing binding, a write, a glob import or an alias fails here. A property's class is
+    # named by its path only: no import of the variants of `PropertyClass` or of a renamed
+    # `PropertyClass`, no type alias of it, no conversion into it from a string, and no string
+    # "panic"; and the classes that the driver does not count as failures (a panic, a cover, a
+    # coverage or a reachability check) are given in the reviewed number of places.
+    def rs_files(rel):
+        full = os.path.join(root, rel)
+        if not os.path.isdir(full):
+            return [rel]
+        found = []
+        for dirpath, _, files in os.walk(full):
+            found += [os.path.relpath(os.path.join(dirpath, name), root) for name in files
+                      if name.endswith('.rs')]
+        return sorted(found)
+    codes = {}
+    def code_of(rel):
+        if rel not in codes:
+            codes[rel] = code(read(rel))
+        return codes[rel]
+    for name, places in (('panic_not_failure', ('kani-compiler/src',)),
+                         ('panic_cut', ('kani-compiler/src',)),
+                         ('loop_panic_cut', ('kani-compiler/src',)),
+                         ('loop_effects', ('kani-compiler/src',)),
+                         ('fp_clause_effect', ('kani-compiler/src',)),
+                         ('should_panic', ('kani-driver/src/harness_runner.rs', 'kani-driver/src/call_cbmc.rs')),
+                         ('Panic', ('kani-compiler/src/codegen_cprover_gotoc',))):
+        found = [f'{rel}: {clause}' for place in places for rel in rs_files(place)
+                 for clause in mentions(code_of(rel), name)]
+        if hashlib.sha256('\n'.join(found).encode()).hexdigest() != DIGESTS[f'mentions {name}']:
+            errors.append(f'the clauses that mention `{name}` are not the reviewed ones ({len(found)} '
+                          'of them): a binding, a write or an alias of it changes what rules 17, 23 '
+                          'and 24 read')
+    class_uses = {cls: 0 for cls in NON_FAILURE_CLASS_USES}
+    for rel in rs_files('kani-compiler/src'):
+        c = code_of(rel)
+        # An item starts the code or follows a `;`, `{` or `}`. Strings are not skipped: `code` cuts
+        # a line at `//` also inside a string, so the quotes it leaves may not pair.
+        item = r'(?:^|(?<=[;{}]))\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?'
+        for statement in re.findall(item + r'(use\s[^;]*;)', c):
+            if re.search(r'\bPropertyClass\b\s*(?:::|as\b)', statement):
+                errors.append(f'{rel}: `{statement}` imports the variants of PropertyClass or renames it')
+        if re.search(item + r'type\s+\w+[^;=]*=\s*[\w:]*\bPropertyClass\b', c):
+            errors.append(f'{rel}: a type alias of PropertyClass')
+        for clause in mentions(c, 'PropertyClass'):
+            if re.search(r'(?:::|\.)\s*(?:from_str|try_from|parse|from_repr)\b|\btransmute\s*(?:::|\()',
+                         clause):
+                errors.append(f'{rel}: `{clause}` converts a value into a PropertyClass')
+        if '"panic"' in c:
+            errors.append(f'{rel}: the string "panic", the name of the class of a panic')
+        for cls in class_uses:
+            class_uses[cls] += len(re.findall(r'\bPropertyClass::' + cls + r'\b', c))
+    if class_uses != NON_FAILURE_CLASS_USES:
+        errors.append(f'codegen: the classes that are no failures are given in {class_uses} places, not '
+                      f'{NON_FAILURE_CLASS_USES}: a check of one of these classes is no failure')
+    if '#[derive(Debug, Clone, EnumString, AsRefStr, PartialEq)] #[strum(serialize_all = "snake_case")] ' \
+            'pub enum PropertyClass {' not in code(as_text):
+        errors.append('assert.rs: PropertyClass derives other conversions than the reviewed ones')
+    # Whole texts the panic ways and the walks rely on: the codegen units' grouping by the ways
+    # (`group_by_stubs`), the reach scan of a callee (`scan`), the walks' notion of a frame local
+    # (`rvalue_is_local`, `ClauseFrame`), and the markers of the setters of a permitted panic,
+    # which `checks_contract_permitting_panics` finds by them.
+    for path, names in (('kani-compiler/src/kani_middle/codegen_units.rs', ('group_by_stubs',)),
+                        ('kani-compiler/src/kani_middle/transform/check_aliasing.rs',
+                         ('scan', 'rvalue_is_local'))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    for start, key in (('struct ClauseFrame {', 'ClauseFrame'), ('impl ClauseFrame {', 'impl ClauseFrame')):
+        i = ca_text.find(start)
+        block = block_after(ca_text, i) if i >= 0 and ca_text.count(start) == 1 else None
+        if block is None or hashlib.sha256(block.encode()).hexdigest() != DIGESTS[key]:
+            errors.append(f'check_aliasing.rs: `{start}` is not the reviewed text (its digest differs)')
+    lib = code(read('library/kani_core/src/lib.rs'))
+    kf = code(read('kani-compiler/src/kani_middle/kani_functions.rs'))
+    for marker, name, variant in (('SetPanicsOnlyIfModel', 'set_panics_only_if', 'SetPanicsOnlyIf'),
+                                  ('SetPanicsIfModel', 'set_panics_if', 'SetPanicsIf')):
+        if lib.count(f'#[kanitool::fn_marker = "{marker}"] #[unsafe(export_name = '
+                     f'"__VERIFIER_kani_{name}")] pub fn {name}(cond: bool) -> PanicPermission {{') != 1 or \
+                len(re.findall(r'\b' + marker + r'\b', lib)) != 1 or \
+                kf.count(f'#[strum(serialize = "{marker}")] {variant},') != 1 or \
+                len(re.findall(r'\b' + marker + r'\b', kf)) != 1:
+            errors.append(f'lib.rs, kani_functions.rs: the setter {name} is not the model {marker}')
 
     for e in errors:
         print(e)

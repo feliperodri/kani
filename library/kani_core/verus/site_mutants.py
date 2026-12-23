@@ -33,6 +33,7 @@ LIB = 'library/kani_core/src/lib.rs'
 IN = 'kani-compiler/src/codegen_cprover_gotoc/codegen/intrinsic.rs'
 KM = 'kani-compiler/src/kani_middle/mod.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
+CU = 'kani-compiler/src/kani_middle/codegen_units.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
         'library/kani_core/verus', 'library/kani_macros/src']
 VERUS = 'library/kani_core/verus'
@@ -1289,6 +1290,125 @@ MUTANTS = [
     ('a read-modify-write of an atomic leaves the escape bit alone', CA,
      '''                        name if is_atomic_rmw(name) => self.escape_rmw(body, &args[0], &mut after),
 ''', ''),
+    # The bindings and writes of the panic ways, the classes of the codegen, and the walks' helpers (rule 27).
+    ("the transform shadows the unit's list of panic ways and drops --prove-safety-only", MO,
+     '''        let panic_not_failure = check_aliasing::panic_not_failure(tcx, queries, unit);
+''',
+     '''        let panic_not_failure = check_aliasing::panic_not_failure(tcx, queries, unit);
+        let panic_not_failure = panic_not_failure
+            .filter(|way| *way != check_aliasing::PanicNotFailure::SafetyOnly);
+'''),
+    ('the pass rewrites its list of panic ways before the walk of the clauses reads it', CA,
+     '''        let panic_cut = matches!(
+            self.panic_not_failure,''',
+     '''        self.panic_not_failure =
+            self.panic_not_failure.filter(|way| *way == PanicNotFailure::ShouldPanic);
+        let panic_cut = matches!(
+            self.panic_not_failure,'''),
+    ('a shadowing binding drops --prove-safety-only from the loop-contract rule', CA,
+     '''        let loop_panic_cut =
+            self.pass.panic_not_failure.filter(|_| loop_contract_present(self.tcx, body));
+''',
+     '''        let loop_panic_cut =
+            self.pass.panic_not_failure.filter(|_| loop_contract_present(self.tcx, body));
+        let loop_panic_cut = loop_panic_cut.filter(|way| *way != PanicNotFailure::SafetyOnly);
+'''),
+    ('the codegen units merge harnesses whose panic ways differ', CU,
+     '''        let key = (contracts, stub_map, panics);''',
+     '''        let key = (contracts, stub_map, panics.is_some());'''),
+    ('the check of an uninhabited type gets the class of a panic through a glob import', IN,
+     '''            return self.codegen_fatal_error(
+                PropertyClass::SafetyCheck,
+                &format!("attempted to instantiate uninhabited type `{}`", *target_ty),''',
+     '''            return self.codegen_fatal_error(
+                {
+                    use PropertyClass::*;
+                    Panic
+                },
+                &format!("attempted to instantiate uninhabited type `{}`", *target_ty),'''),
+    ('every unsupported construct gets the class of a panic through a glob import', AS,
+     '''        entry.push(loc);
+
+        self.codegen_assert_assume(
+            Expr::bool_false(),
+            PropertyClass::UnsupportedConstruct,''',
+     '''        entry.push(loc);
+
+        self.codegen_assert_assume(
+            Expr::bool_false(),
+            {
+                use PropertyClass::*;
+                Panic
+            },'''),
+    ('an unreachable terminator gets the class of a panic through a glob import', ST,
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Unreachable,''',
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                {
+                    use PropertyClass::*;
+                    Panic
+                },'''),
+    ('rvalue_is_local takes a projected operand of a frame local for a frame local', CA,
+     '''    let operand_is_local = |operand: &Operand| match operand {
+        Operand::Copy(place) | Operand::Move(place) => {
+            place.projection.is_empty() && local.contains(&place.local)
+        }''',
+     '''    let operand_is_local = |operand: &Operand| match operand {
+        Operand::Copy(place) | Operand::Move(place) => local.contains(&place.local),'''),
+    ('ClauseFrame takes a projected operand of a frame local for a frame local', CA,
+     '''            Operand::Copy(place) | Operand::Move(place) => {
+                place.projection.is_empty() && self.local.contains(&place.local)
+            }''',
+     '''            Operand::Copy(place) | Operand::Move(place) => self.local.contains(&place.local),'''),
+    ('the driver records a should_panic proof as an ordinary one', RN,
+     '''                        should_panic: result.harness.attributes.should_panic,''',
+     '''                        should_panic: false && result.harness.attributes.should_panic,'''),
+    ('the setter of panics_if loses its marker', LIB,
+     '''            #[kanitool::fn_marker = "SetPanicsIfModel"]''',
+     '''            #[kanitool::fn_marker = "SetPanicsIfModelRenamed"]'''),
+    ('the reach scan reads a fallback body as writing nothing', CA,
+     '''        if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) && !fallback {
+            return Reach::everything();
+        }
+''',
+     '''        if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) && !fallback {
+            return Reach::everything();
+        }
+        if fallback {
+            return Reach { runs: true, ..Reach::default() };
+        }
+'''),
+    ("a shadowing binding keeps the loop rule's effects only where a panic way applies", CA,
+     '''        let loop_effects = loop_contract_effects(self.tcx, body);
+''',
+     '''        let loop_effects = loop_contract_effects(self.tcx, body);
+        let loop_effects = loop_effects && self.pass.panic_not_failure.is_some();
+'''),
+    ('an unreachable terminator gets the class of a cover', ST,
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Unreachable,''',
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Cover,'''),
+    ('an unreachable terminator gets the class of a cover through a type alias', ST,
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Unreachable,''',
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                {
+                    type Class = PropertyClass;
+                    Class::Cover
+                },'''),
+    ('an unreachable terminator gets its class from a string', ST,
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Unreachable,''',
+     '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                "panic".parse().unwrap(),'''),
+    ('an unreachable terminator gets the class of a cover through a renamed import', ST,
+     ('''use super::{PropertyClass, bb_label};''',
+      '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                PropertyClass::Unreachable,'''),
+     ('''use super::{PropertyClass, PropertyClass as Class, bb_label};''',
+      '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
+                Class::Cover,''')),
 ]
 
 
