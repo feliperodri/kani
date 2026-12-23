@@ -191,6 +191,9 @@ pub const MARK_GATE: u8 = 5;
 pub const MARK_TAIL: u8 = 7;
 /// The end of a stub's keeps.
 pub const MARK_KEEPS_END: u8 = 13;
+/// The start of the proof's computation of the kept pointers' addresses, after the body (the
+/// keeps' end checks, mark 8, end it): the aliasing checks walk that code for effects.
+pub const MARK_KEPT: u8 = 9;
 pub const MARK_GATE_EXCLUDED: u8 = 0x80;
 
 /// The ungated mode's exclusion list: the footprints whose stubs keep the gate in the ungated mode,

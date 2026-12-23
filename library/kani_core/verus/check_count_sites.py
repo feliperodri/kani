@@ -204,7 +204,21 @@ DIGESTS = {
     'region_effects': '1d2307fd647715106eaccb104731965d32d85232e60876edde28543547eaa785',
     'clause_call_effects': '0ade7128a1d02d3ff9c57d00bd50ed14aae96b2920fcc856426d92fb76bea90d',
     # The code a footprint proof runs before its simulation (rule 24).
-    'footprint_clause_effects': 'a8fd24f8ada395219f92e11261bac9cc451aefaa0d9613d9fea3d7235f64d45b',
+    'footprint_clause_effects': 'f1fdaaa85df640a4a111d3155ba5f95a882586f6bd13498c2d7dc37c96c97ab9',
+    'footprint_clause_regions': 'ecfb01509c7c030c0564147af2bd25b001a85b8361c021d0e927fa45b0cd67e5',
+    'footprint_clause_may_panic': 'e6e41f6b56fadb67da3f9a61df09cdce362b6e7a28407fe43ec674c7d6b90a38',
+    'clause_may_panic': 'e26e14f77ac5d26b9748e50523e04b5ea9b8fce3ce243fe162b44ca22d58e21c',
+    'check_footprint_arm': '3b4f005007eb4448bb4d0604d01a9a0954fc6bb1d492f14bd172852153084853',
+    'add_frees_targets': '1fe246151dd88aa26f0d6f6016ec4f4c900198ff8c8e40f7e7ee077700a377bf',
+    'stub_clause_effects': '1f90e3912a7e504d205744ed07104234bdf94af23b97c02f25e27844063bae77',
+    'assert_message_classes': 'e0c5f6dce20330c23f20d3cd8043feebd2f84bfe67725a0b5a753d377240e357',
+    'hook_assert': '6a9314c226f6b1a238cf1ab27ec52621931e6c79ad0e0f19382b1708edcaad49',
+    'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
+    'codegen_fatal_error': '7c928cb6b0a04eb0a9813e0128565b8dd1ed8d5e9a47446d196e7e7602bf81a3',
+    'codegen_assert_assume_false': 'f246e3a1230acc307a34e170244e7a46f529e8d2264c4b2edd0eb6d2d349187c',
+    'bracket_clause_expr': '0d286fd1a5089faaff1c8718c58969da5849ab1a1b9151741d23972dc7e872a0',
+    'enter_contract_clause_guard': 'b3e502f82f2293ce1a10124e6992d73adfe4d2a07a711e6cc2c3f0250b0dda97',
+    'enter_contract_clause': '5816f7d2bca19f014714fa816db2a386a67dc0fcd41b583e22b7d43dca61bb87',
     'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
     # What rule 23's list and its readers rely on.
     'checks_contract_permitting_panics': '68fb6046a1a2c32c15e3d16b277f4d521a97c592fbc724be910a4d61094a6e69',
@@ -1095,9 +1109,9 @@ def main(root):
     # 23. The ways in which a panic ends an execution without a failure: one list
     # (`panic_not_failure`), computed once per unit, which every rule of the aliasing checks that
     # relies on panics being failures reads (the panic shortcut, the loop-contract rule, the
-    # footprint gate; the clauses of function contracts rely on them too, and do not read it), and
-    # the places that make a panic no failure, by digest, so that a new way fails here until the
-    # list is reviewed against it.
+    # footprint gate, and the walk of a footprint proof's clauses, rule 24; the clauses of function
+    # contracts rely on them too, and do not read it), and the places that make a panic no failure,
+    # by digest, so that a new way fails here until the list is reviewed against it.
     for name, text in (('panic_not_failure', R_PANIC_NOT_FAILURE),
                        ('harness_panic_not_failure', R_HARNESS_PANIC_NOT_FAILURE),
                        ('loop_contract_message', R_LOOP_CONTRACT_MESSAGE),
@@ -1141,13 +1155,26 @@ def main(root):
     # without one, and, where it holds, puts `Action::Unsupported` at the function's entry; the
     # contract macros put the conditions, ranges and holders (the prepass) between those two marks,
     # which only the proof's closure holds.
-    if 'instrumenter.fp_clause_effects = holds_proof_begin(&body) && instance .body() ' \
-            '.is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));' \
-            not in ca or \
-            'if self.fp_clause_effects { let msg = MSG_FP_CLAUSE_EFFECT.to_string(); self.insert(body, ' \
-            'Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' not in ca:
-        errors.append('check_aliasing.rs: a footprint proof whose conditions or ranges have an effect '
-                      'does not fail closed at its entry')
+    if ca.count('let panic_cut = matches!( self.panic_not_failure, Some(PanicNotFailure::ShouldPanic | '
+                'PanicNotFailure::SafetyOnly) ); instrumenter.fp_clause_effect = if !holds_proof_begin(&body) { '
+                'None } else { match instance.body().map(MutableBody::from) { None => Some(MSG_FP_CLAUSE_EFFECT), '
+                'Some(original) if footprint_clause_effects(tcx, &original) => { Some(MSG_FP_CLAUSE_EFFECT) } '
+                'Some(original) if panic_cut && footprint_clause_may_panic(tcx, &original) => { '
+                'Some(MSG_FP_CLAUSE_PANIC) } Some(_) => None, } };') != 1:
+        errors.append('check_aliasing.rs: a footprint proof whose clauses have an effect, or may panic where '
+                      'a panic is no failure, does not fail closed')
+    # The field is written once and read once, where the closure starts, as a statement of `run`
+    # itself (not under a condition).
+    if len(re.findall(r'\bfp_clause_effect\b', ca)) != 4:
+        errors.append('check_aliasing.rs: fp_clause_effect is read or written outside the pinned places')
+    run_fn = one(ca_fns, 'run', errors, 'check_aliasing.rs')
+    ins = 'if let Some(msg) = self.fp_clause_effect { let msg = msg.to_string(); self.insert(body, ' \
+          'Action::Unsupported { msg }, &mut source, InsertPosition::Before); }'
+    if run_fn is None or run_fn.count(ins) != 1 or code_depth(run_fn, run_fn.find(ins)) != 1:
+        errors.append('check_aliasing.rs: the check of a footprint proof\'s clauses is not a statement of '
+                      'run where the closure starts')
+    if ca.count('9 => {} 8 => {') != 1:
+        errors.append('check_aliasing.rs: the mark of the kept pointers is lowered to something')
     hpb = one(ca_fns, 'holds_proof_begin', errors, 'check_aliasing.rs')
     if hpb is not None and hpb != (
             '{ body.blocks().iter().any(|block| match &block.terminator.kind { TerminatorKind::Call { '
@@ -1155,21 +1182,74 @@ def main(root):
             'KaniFunction::try_from(instance) == Ok(KaniFunction::Model(KaniModel::FootprintMark)) }) '
             '&& args.first().and_then(const_uint) == Some(0) } _ => false, }) }'):
         errors.append('check_aliasing.rs: holds_proof_begin misses the start of a footprint proof')
-    fce = one(ca_fns, 'footprint_clause_effects', errors, 'check_aliasing.rs')
-    if fce is not None and hashlib.sha256(fce.encode()).hexdigest() != DIGESTS['footprint_clause_effects']:
-        errors.append('check_aliasing.rs: footprint_clause_effects is not the reviewed text (its digest '
-                      'differs)')
-    ck = code(read('library/kani_macros/src/sysroot/contracts/check.rs'))
-    if not in_order(ck, ('let begin = mark(0);', 'let prepass = footprint.prepass();',
-                         'let sim_end = mark(1);',
-                         '#begin #statics #prepass #sources #sim #sim_end')):
-        errors.append('check.rs: the proof does not evaluate the footprint\'s conditions and ranges '
-                      'between its marks 0 and 1')
-    marks = sum(code(read(os.path.join('library/kani_macros/src/sysroot/contracts', name))).count(m)
-                for name in os.listdir(os.path.join(root, 'library/kani_macros/src/sysroot/contracts'))
-                if name.endswith('.rs') for m in ('mark(0)', 'mark(1)'))
-    if marks != 2:
-        errors.append(f'contracts: the marks 0 and 1 occur {marks} times, not once each in the proof')
+    for name in ('footprint_clause_effects', 'footprint_clause_regions', 'footprint_clause_may_panic',
+                 'clause_may_panic', 'stub_clause_effects'):
+        fce = one(ca_fns, name, errors, 'check_aliasing.rs')
+        if fce is not None and hashlib.sha256(fce.encode()).hexdigest() != DIGESTS[name]:
+            errors.append(f'check_aliasing.rs: {name} is not the reviewed text (its digest differs)')
+    # 25. A permitted panic is no cut of the footprint's clauses: a panic while a clause is
+    # evaluated is never permitted (`panic_permitted_flag`, by digest above: the flag holds only at
+    # clause depth 0), every footprint clause is evaluated in a bracket that raises the depth
+    # (`bracket_clause_expr`, `enter_contract_clause_guard`, `enter_contract_clause`, the depth's
+    # symbol), and the macros bracket each clause expression of a footprint.
+    for path, names in (('library/kani_macros/src/sysroot/contracts/helpers.rs', ('bracket_clause_expr',)),
+                        ('library/kani_core/src/lib.rs', ('enter_contract_clause_guard', 'enter_contract_clause')),
+                        ('kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs',
+                         ('codegen_fatal_error', 'codegen_assert_assume_false'))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    if '#[unsafe(export_name = "__CPROVER_kani_contract_clause_depth")] static mut CONTRACT_CLAUSE_DEPTH: usize = 0;' \
+            not in code(read('library/kani_core/src/lib.rs')):
+        errors.append('lib.rs: the clause depth is not the symbol that the codegen of a permitted panic reads')
+    fpm = code(read('library/kani_macros/src/sysroot/contracts/footprint.rs'))
+    for bracketed in ('let value = bracket_clause_expr(in_own_closure(cond));',
+                      'let value = bracket_clause_expr(quote!((#lo, #hi)));',
+                      'bracket_clause_expr(quote_spanned!(src.span=> {',
+                      'let address = bracket_clause_expr(quote!( ::core::ptr::addr_of!((*#arg) #(. #fields)*) ));',
+                      'bracket_clause_expr(ret_address(quote!(&#result), path, keep, 0))'):
+        if fpm.count(bracketed) != 1:
+            errors.append(f'footprint.rs: a clause expression of a footprint is not bracketed: `{bracketed}`')
+    # The places that give a failure its class, so that a swap that keeps the count of `Panic` fails
+    # here too: the classes of Rust's assertions of the MIR, and of the two assertion hooks.
+    st_text = read('kani-compiler/src/codegen_cprover_gotoc/codegen/statement.rs')
+    i = st_text.find('let (msg, property_class) = match msg {')
+    classes = block_after(st_text, i) if i >= 0 else None
+    if classes is None or hashlib.sha256(classes.encode()).hexdigest() != DIGESTS['assert_message_classes']:
+        errors.append('statement.rs: the classes of the MIR\'s assertions are not the reviewed ones')
+    hk_all = read('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs')
+    for key, header in (('hook_assert', 'impl GotocHook for Assert {'),
+                        ('hook_panic_assert', 'impl GotocHook for PanicAssert {')):
+        i = hk_all.find(header)
+        block = block_after(hk_all, i) if i >= 0 else None
+        if block is None or hashlib.sha256(block.encode()).hexdigest() != DIGESTS[key]:
+            errors.append(f'hooks.rs: the class of `{header}` is not the reviewed one')
+    ck_text = read('library/kani_macros/src/sysroot/contracts/check.rs')
+    ck = code(ck_text)
+    i = ck_text.find('ContractConditionsData::Footprint { footprint } => {')
+    # The arm's block: the brace after `=>` (the pattern has one of its own).
+    arm = block_after(ck_text, ck_text.find('=> {', i) + 3) if i >= 0 else None
+    if arm is None or hashlib.sha256(arm.encode()).hexdigest() != DIGESTS['check_footprint_arm']:
+        errors.append('check.rs: the proof\'s check body is not the reviewed one: the footprint\'s '
+                      'clauses must lie between marks 0 and 1, and the kept addresses between marks 9 '
+                      'and 8 (its digest differs)')
+    cfns = {}
+    for name, fbody in functions(ck_text):
+        cfns.setdefault(name, []).append(fbody)
+    aft = one(cfns, 'add_frees_targets', errors, 'check.rs')
+    if aft is not None and hashlib.sha256(aft.encode()).hexdigest() != DIGESTS['add_frees_targets']:
+        errors.append('check.rs: add_frees_targets is not the reviewed text (its digest differs)')
+    marks = {m: sum(code(read(os.path.join('library/kani_macros/src/sysroot/contracts', name))).count(m)
+                    for name in os.listdir(os.path.join(root, 'library/kani_macros/src/sysroot/contracts'))
+                    if name.endswith('.rs'))
+             for m in ('mark(0)', 'mark(1)', 'mark(MARK_KEPT)')}
+    if any(count != 1 for count in marks.values()) or \
+            'pub const MARK_KEPT: u8 = 9;' not in code(read('library/kani_macros/src/sysroot/contracts/footprint.rs')):
+        errors.append(f'contracts: the marks 0, 1 and 9 of the proof occur {marks} times, not once each')
 
     # 23, what the list and its readers rely on: the scan that finds a contract that permits a
     # panic (`checks_contract_permitting_panics`, whole, and the contract macros' calls of its two

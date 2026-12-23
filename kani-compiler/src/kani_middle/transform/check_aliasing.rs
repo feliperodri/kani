@@ -101,10 +101,10 @@ use rustc_public::mir::alloc::{AllocId, GlobalAlloc};
 use rustc_public::mir::mono::{Instance, InstanceKind};
 use rustc_public::mir::visit::{Location, MirVisitor, PlaceContext};
 use rustc_public::mir::{
-    AggregateKind, BasicBlock, BinOp, Body, BorrowKind, CastKind, ConstOperand, Local, Mutability,
-    NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
-    Safety, SourceInfo, Statement, StatementKind, Terminator, TerminatorKind, UnOp, UnwindAction,
-    VarDebugInfoContents, WithRetag,
+    AggregateKind, AssertMessage, BasicBlock, BinOp, Body, BorrowKind, CastKind, ConstOperand,
+    Local, Mutability, NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem,
+    RawPtrKind, Rvalue, Safety, SourceInfo, Statement, StatementKind, Terminator, TerminatorKind,
+    UnOp, UnwindAction, VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
 use rustc_public::target::MachineInfo;
@@ -533,10 +533,18 @@ const MSG_FP_RECURSION_KEEPS: &str = "Kani's aliasing checks cannot check the fo
     recursive function that keeps pointers (`returns`, `stores`) or frees memory (`frees`)";
 /// A footprint proof whose conditions or ranges may have an effect (`footprint_clause_effects`).
 const MSG_FP_CLAUSE_EFFECT: &str = "Kani's aliasing checks cannot check this footprint: the \
-    evaluation of its conditions or ranges (those of its `where` clauses too, and the code that \
-    reaches the fields it names) may write memory, assume, allocate, or call a function outside \
-    Rust or without a body, which the program, which never evaluates them, does not do: the proof \
-    evaluates them before the body, which it would then check only in the states they leave";
+    evaluation of its clauses (its conditions and ranges, those of its `where` clauses too, the \
+    boxes of its `frees` items, and the code that reaches the fields it names or the pointers it \
+    keeps) may write memory, assume, allocate, or call a function outside Rust or without a body, \
+    which the program, which never evaluates them, does not do: the proof would check the body, \
+    or its end, only in the states they leave";
+/// A footprint proof whose clauses may panic in a unit where a panic ends an execution without a
+/// failure (`footprint_clause_may_panic`).
+const MSG_FP_CLAUSE_PANIC: &str = "Kani's aliasing checks cannot check this footprint in a harness \
+    that expects a panic (`kani::should_panic`), or with `--prove-safety-only`: the evaluation of \
+    its clauses may panic (an overflow, an index out of bounds, a failed `assert!`), and the panic \
+    would end the execution without a failure, as the expected one or as an assumption, before \
+    the body or its end, while the program never evaluates them";
 const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
     with more pointers in its arguments than they pass tags for";
 const MSG_FP_GENERIC: &str = "Kani's aliasing checks cannot check this call that a footprint stub \
@@ -970,7 +978,11 @@ impl PanicNotFailure {
 ///   end the executions that reach the loop, which the program, never evaluating the clause, does
 ///   not;
 /// - no footprint stub passes its gate: its clauses may panic before the gate where the
-///   function's body would not.
+///   function's body would not;
+/// - the proof of a footprint whose clauses may panic fails closed where its closure starts
+///   (`footprint_clause_may_panic`), in a harness that expects a panic or with
+///   `--prove-safety-only`: the panic would end the execution before the body. Under a permitted
+///   panic it is no cut: a panic while a clause is evaluated is never permitted.
 ///
 /// The clauses of function contracts rely on panics being failures too, and do not read it: a
 /// precondition that Kani asserts at a call, or an argument of `old`, that panics in a harness
@@ -1347,11 +1359,29 @@ impl TransformPass for AliasingPass {
         instrumenter.stub_start = stub_start;
         // On the code of the proof's closure as the contract macros wrote it: the passes before
         // this one add the instrumentation of other checks (initialization, for example), whose
-        // writes to their own state are no effect of the footprint's clauses.
-        instrumenter.fp_clause_effects = holds_proof_begin(&body)
-            && instance
-                .body()
-                .is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));
+        // writes to their own state are no effect of the footprint's clauses. Where a panic ends
+        // an execution without a failure, a clause that may panic cuts as an effect does; a
+        // permitted panic does not: a panic while a clause is evaluated is never permitted (the
+        // flag of a permitted panic holds only at clause depth 0, `panic_permitted_flag`, and the
+        // macros evaluate every footprint clause in a bracket, `bracket_clause_expr`).
+        let panic_cut = matches!(
+            self.panic_not_failure,
+            Some(PanicNotFailure::ShouldPanic | PanicNotFailure::SafetyOnly)
+        );
+        instrumenter.fp_clause_effect = if !holds_proof_begin(&body) {
+            None
+        } else {
+            match instance.body().map(MutableBody::from) {
+                None => Some(MSG_FP_CLAUSE_EFFECT),
+                Some(original) if footprint_clause_effects(tcx, &original) => {
+                    Some(MSG_FP_CLAUSE_EFFECT)
+                }
+                Some(original) if panic_cut && footprint_clause_may_panic(tcx, &original) => {
+                    Some(MSG_FP_CLAUSE_PANIC)
+                }
+                Some(_) => None,
+            }
+        };
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -2977,9 +3007,10 @@ struct Instrumenter<'a, 'tcx> {
     /// The body starts a footprint stub (the replacement closure that holds the stub's start):
     /// in the ungated mode, it returns with `Action::FpEscapeRestore`.
     stub_start: bool,
-    /// The body is a footprint proof's closure whose conditions or ranges may have an effect
-    /// (`footprint_clause_effects`): it fails closed at its entry.
-    fp_clause_effects: bool,
+    /// The body is a footprint proof's closure whose clauses may have an effect
+    /// (`footprint_clause_effects`), or may panic where a panic ends an execution without a
+    /// failure (`footprint_clause_may_panic`): it fails closed at its entry, with this message.
+    fp_clause_effect: Option<&'static str>,
 }
 
 impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
@@ -3053,7 +3084,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             proof_harness: false,
             automatic_footprint: None,
             stub_start: false,
-            fp_clause_effects: false,
+            fp_clause_effect: None,
         };
         instrumenter.own_closure_fn_ptr = instrumenter.closure_fn_ptr_target(body, instance);
         instrumenter
@@ -4051,10 +4082,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             let msg = MSG_LOOP_CONTRACT_EFFECT.to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
-        // A footprint proof whose conditions or ranges may have an effect fails closed where its
-        // closure starts (`footprint_clause_effects`).
-        if self.fp_clause_effects {
-            let msg = MSG_FP_CLAUSE_EFFECT.to_string();
+        // A footprint proof whose clauses may have an effect, or may panic where a panic ends an
+        // execution without a failure, fails closed where its closure starts
+        // (`footprint_clause_effects`, `footprint_clause_may_panic`).
+        if let Some(msg) = self.fp_clause_effect {
+            let msg = msg.to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
         // In a unit where a panic may end an execution without a failure, any loop contract: a
@@ -11116,6 +11148,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         let ret = unit_place(body, span);
                         body.insert_call(&model, source, position, vec![], ret);
                     }
+                    // The start of the proof's computation of the kept pointers' addresses: only
+                    // the walk of the footprint's clauses reads it (`footprint_clause_regions`).
+                    9 => {}
                     8 => {
                         // The keeps' end checks (`watched_fp_keep_check`), for every keep number
                         // (the model skips those the footprint does not have).
@@ -17409,32 +17444,20 @@ fn clause_call_effects(tcx: TyCtxt, body: &MutableBody, terminator: &Terminator)
     stub_clause_effects(tcx, &alone)
 }
 
-/// Whether the code that a footprint proof runs before it simulates the footprint may change or
-/// cut the executions in which the proof checks the body (`MSG_FP_CLAUSE_EFFECT`). That code lies
-/// between the proof's first two marks (`footprint_mark(0)` and `footprint_mark(1)`, which only
-/// the proof's own closure holds): there the contract macros evaluate the footprint's conditions,
-/// the bounds of its ranges and of its keeps' `where` clauses, and the holders of its field
-/// sources, and take the addresses of its statics and stored places. The program never runs that
-/// code, and the proof runs it in specification mode, where the checks see nothing: a condition
-/// that sets `*p = 0` would leave the body only the executions in which `*p` is 0. The code runs
-/// from the target of the first mark up to the block of the second, whose statements count.
-/// - Its statements are the macros' own: they write the code's own locals (the values of the
-///   conditions and ranges, the holders, the guards of the clauses' brackets and their drop
-///   flags), without a dereference. A write through a dereference, or to an argument or the
-///   return place of the closure, and a copy into memory are effects.
-/// - The user's code runs in its calls: the closure of each condition and bound, and a `Deref`
-///   that a field source reaches its field through. A call or drop whose place is not such a
-///   local, or whose walk on its own (`clause_call_effects`, the clause walk) finds an effect,
-///   other than a panic, is one: a write outside the walk's frames, `kani::assume`, a call of a
-///   foreign function, of one without a body or through a pointer, inline assembly, a loop with a
-///   contract. Kani's footprint hooks have empty bodies.
-///
-/// A body with the first mark fails closed unless it holds each of the two marks once.
-fn footprint_clause_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
+/// The blocks of the code that a footprint proof's closure runs to evaluate the footprint's
+/// clauses, which the program never runs: from the target of each start mark up to its end mark,
+/// whose statements count. One region lies between the proof's marks 0 and 1, before the body:
+/// there the contract macros evaluate the conditions, the bounds of the ranges and of the keeps'
+/// `where` clauses, the holders of field sources and the boxes of `frees` items, and take the
+/// addresses of the statics and stored places. The other lies between mark 9 and the keeps' end
+/// checks (mark 8), after the body: there they compute the addresses of the kept pointers in the
+/// result, through the fields that the keeps name. Only the proof's own closure holds marks 0, 1
+/// and 9. `None` where the marks are not those the macros write (a start without exactly one end,
+/// or a start twice), which fails closed; no region where the body holds no start.
+fn footprint_clause_regions(body: &MutableBody) -> Option<Vec<(Vec<bool>, usize)>> {
     use crate::kani_middle::clause_exits::successors;
     let blocks = body.blocks();
-    let mut begins = vec![];
-    let mut ends = vec![];
+    let mut marks: HashMap<u128, Vec<(usize, Option<usize>)>> = HashMap::new();
     for (index, block) in blocks.iter().enumerate() {
         let TerminatorKind::Call { func, args, target, .. } = &block.terminator.kind else {
             continue;
@@ -17444,73 +17467,231 @@ fn footprint_clause_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
         }) {
             continue;
         }
-        match args.first().and_then(const_uint) {
-            Some(0) => begins.push(*target),
-            Some(1) => ends.push(index),
-            _ => {}
+        if let Some(phase) = args.first().and_then(const_uint) {
+            marks.entry(phase).or_default().push((index, *target));
         }
     }
-    if begins.is_empty() {
-        return false;
-    }
-    let ([Some(first)], [end]) = (begins.as_slice(), ends.as_slice()) else { return true };
-    let mut in_region = vec![false; blocks.len()];
-    let mut queue = vec![*first];
-    while let Some(index) = queue.pop() {
-        if index == *end || in_region[index] {
+    let mut regions = vec![];
+    for (start, end) in [(0, 1), (9, 8)] {
+        let starts = marks.get(&start).cloned().unwrap_or_default();
+        if starts.is_empty() {
             continue;
         }
-        in_region[index] = true;
-        queue.extend(successors(&blocks[index].terminator.kind));
+        let ends = marks.get(&end).cloned().unwrap_or_default();
+        let ([(_, Some(first))], [(end_block, _)]) = (starts.as_slice(), ends.as_slice()) else {
+            return None;
+        };
+        let mut in_region = vec![false; blocks.len()];
+        let mut queue = vec![*first];
+        while let Some(index) = queue.pop() {
+            if index == *end_block || in_region[index] {
+                continue;
+            }
+            in_region[index] = true;
+            queue.extend(successors(&blocks[index].terminator.kind));
+        }
+        regions.push((in_region, *end_block));
     }
+    Some(regions)
+}
+
+/// Whether the code that a footprint proof runs to evaluate the footprint's clauses
+/// (`footprint_clause_regions`) may change or cut the executions in which the proof checks the
+/// body, or its end (`MSG_FP_CLAUSE_EFFECT`). The program never runs that code, and the proof runs
+/// it in specification mode, where the checks see nothing: a condition that sets `*p = 0` would
+/// leave the body only the executions in which `*p` is 0, and an assumption in the `Deref` of a
+/// kept field would leave the end check only some of the body's executions.
+/// - Its statements are the macros' own: they write the code's own locals (the values of the
+///   conditions and ranges, the holders, the addresses, the guards of the clauses' brackets and
+///   their drop flags), without a dereference. A write through a dereference, or to an argument or
+///   the return place of the closure, and a copy into memory are effects.
+/// - The user's code runs in its calls: the closure of each condition and bound, and a `Deref`
+///   that a source, a `frees` item or a kept field is reached through. A call or drop whose place
+///   is not such a local, or whose walk on its own (`clause_call_effects`, the clause walk) finds
+///   an effect, other than a panic, is one: a write outside the walk's frames, `kani::assume`, a
+///   call of a foreign function, of one without a body or through a pointer, inline assembly, a
+///   loop with a contract. Kani's footprint hooks have empty bodies.
+///
+/// A body whose marks are not the macros' fails closed (`footprint_clause_regions`).
+fn footprint_clause_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
+    let Some(regions) = footprint_clause_regions(body) else { return true };
+    let blocks = body.blocks();
     // A local of the code's own: no argument nor the return place, and no dereference.
     let own = |place: &Place| {
         place.local > body.arg_count()
             && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
     };
-    for (index, block) in blocks.iter().enumerate() {
-        if !in_region[index] && index != *end {
-            continue;
-        }
-        for stmt in &block.statements {
-            match &stmt.kind {
-                StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => {
-                    if !own(place) {
+    for (in_region, end) in &regions {
+        for (index, block) in blocks.iter().enumerate() {
+            if !in_region[index] && index != *end {
+                continue;
+            }
+            for stmt in &block.statements {
+                match &stmt.kind {
+                    StatementKind::Assign(place, _)
+                    | StatementKind::SetDiscriminant { place, .. } => {
+                        if !own(place) {
+                            return true;
+                        }
+                    }
+                    StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => {
+                        return true;
+                    }
+                    StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
+                    | StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    | StatementKind::FakeRead(..)
+                    | StatementKind::PlaceMention(_)
+                    | StatementKind::AscribeUserType { .. }
+                    | StatementKind::Coverage(_)
+                    | StatementKind::ConstEvalCounter
+                    | StatementKind::Nop => {}
+                }
+            }
+            if !in_region[index] {
+                continue;
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Call { destination: place, .. }
+                | TerminatorKind::Drop { place, .. } => {
+                    if !own(place) || clause_call_effects(tcx, body, &block.terminator) {
                         return true;
                     }
                 }
-                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => {
-                    return true;
-                }
-                StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
-                | StatementKind::StorageLive(_)
-                | StatementKind::StorageDead(_)
-                | StatementKind::FakeRead(..)
-                | StatementKind::PlaceMention(_)
-                | StatementKind::AscribeUserType { .. }
-                | StatementKind::Coverage(_)
-                | StatementKind::ConstEvalCounter
-                | StatementKind::Nop => {}
+                TerminatorKind::InlineAsm { .. } => return true,
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::SwitchInt { .. }
+                | TerminatorKind::Resume
+                | TerminatorKind::Abort
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::Assert { .. } => {}
             }
         }
-        if !in_region[index] {
-            continue;
-        }
-        match &block.terminator.kind {
-            TerminatorKind::Call { destination: place, .. }
-            | TerminatorKind::Drop { place, .. } => {
-                if !own(place) || clause_call_effects(tcx, body, &block.terminator) {
-                    return true;
-                }
-            }
+    }
+    false
+}
+
+/// Whether the code that a footprint proof runs to evaluate the footprint's clauses
+/// (`footprint_clause_regions`) may fail a check of the class `panic` (`MSG_FP_CLAUSE_PANIC`),
+/// which ends the execution without a failure in a harness that expects a panic (the driver
+/// counts it as the expected one) and with `--prove-safety-only` (Kani compiles it to an
+/// assumption): where the effects walk (`footprint_clause_effects`) takes a panic as a failure
+/// that Kani reports, these ways make it a cut. Each terminator of the regions is walked with
+/// `clause_may_panic`; a body whose marks are not the macros' fails closed.
+fn footprint_clause_may_panic(tcx: TyCtxt, body: &MutableBody) -> bool {
+    let Some(regions) = footprint_clause_regions(body) else { return true };
+    let blocks = body.blocks();
+    let mut visited = HashSet::new();
+    regions.iter().any(|(in_region, _)| {
+        blocks.iter().enumerate().any(|(index, block)| {
+            in_region[index]
+                && clause_may_panic(tcx, body.locals(), &block.terminator, &mut visited)
+        })
+    })
+}
+
+/// Whether the terminator `terminator` of clause code, in a body with `locals`, may fail a check
+/// of the class `panic`, itself or in what it calls or drops, transitively: an `Assert` terminator
+/// of the kinds that Kani reports as a panic (an overflow, an index out of bounds, a division by
+/// zero; not the checks of pointers and enums, which are safety checks), a call of a panic function (`is_panic_function`, which `panic!`, `unwrap` and
+/// `process::exit` reach), Kani's hooks of `panic` and `assert!` (`KaniHook::Panic`,
+/// `KaniHook::PanicAssert`), the abort intrinsics, inline assembly, and every call it cannot
+/// follow: through a pointer, of a foreign function, of one without a body or with an explicit
+/// tail call. Past 4096 functions, the answer is yes. Kani's other hooks and its intrinsics give
+/// their checks other classes. `visited` holds the functions walked so far.
+fn clause_may_panic(
+    tcx: TyCtxt,
+    locals: &[rustc_public::mir::LocalDecl],
+    terminator: &Terminator,
+    visited: &mut HashSet<String>,
+) -> bool {
+    const LIMIT: usize = 4096;
+    let mut work: Vec<(Vec<rustc_public::mir::LocalDecl>, Terminator)> =
+        vec![(locals.to_vec(), terminator.clone())];
+    while let Some((locals, terminator)) = work.pop() {
+        let callee = match &terminator.kind {
+            // The classes that Kani's codegen gives Rust's assertions (`codegen_terminator`).
+            TerminatorKind::Assert { msg, .. } => match msg {
+                AssertMessage::BoundsCheck { .. }
+                | AssertMessage::Overflow(..)
+                | AssertMessage::OverflowNeg(..)
+                | AssertMessage::DivisionByZero(..)
+                | AssertMessage::RemainderByZero(..)
+                | AssertMessage::ResumedAfterReturn(..)
+                | AssertMessage::ResumedAfterPanic(..)
+                | AssertMessage::ResumedAfterDrop(..) => return true,
+                AssertMessage::MisalignedPointerDereference { .. }
+                | AssertMessage::NullPointerDereference
+                | AssertMessage::NullReferenceConstructed
+                | AssertMessage::InvalidEnumConstruction(..) => continue,
+            },
             TerminatorKind::InlineAsm { .. } => return true,
+            TerminatorKind::Call { func, .. } => {
+                let Some(RigidTy::FnDef(def, args)) =
+                    func.ty(&locals).ok().and_then(|ty| ty.kind().rigid().cloned())
+                else {
+                    return true;
+                };
+                if let Some(intrinsic) = def.as_intrinsic() {
+                    if matches!(intrinsic.fn_name().as_str(), "abort" | "abort_immediate") {
+                        return true;
+                    }
+                    continue;
+                }
+                match KaniFunction::try_from(def) {
+                    Ok(KaniFunction::Hook(KaniHook::Panic | KaniHook::PanicAssert)) => return true,
+                    // Kani's own bookkeeping of contract clauses, whose arithmetic its guards keep
+                    // in range.
+                    Ok(
+                        KaniFunction::Hook(_)
+                        | KaniFunction::Intrinsic(_)
+                        | KaniFunction::Model(
+                            KaniModel::EnterContractClause
+                            | KaniModel::ExitContractClause
+                            | KaniModel::EnterContractClauseGuard
+                            | KaniModel::InContractClause,
+                        ),
+                    ) => continue,
+                    _ => {}
+                }
+                let Ok(callee) = Instance::resolve(def, &args) else { return true };
+                if crate::kani_middle::is_panic_function(
+                    tcx,
+                    callee,
+                    &callee.name(),
+                    crate::kani_middle::attributes::fn_marker(callee.def).as_ref(),
+                ) {
+                    return true;
+                }
+                callee
+            }
+            TerminatorKind::Drop { place, .. } => {
+                let Ok(ty) = place.ty(&locals) else { return true };
+                Instance::resolve_drop_in_place(ty)
+            }
             TerminatorKind::Goto { .. }
             | TerminatorKind::SwitchInt { .. }
             | TerminatorKind::Resume
             | TerminatorKind::Abort
             | TerminatorKind::Return
-            | TerminatorKind::Unreachable
-            | TerminatorKind::Assert { .. } => {}
+            | TerminatorKind::Unreachable => continue,
+        };
+        if callee.is_foreign_item()
+            || !matches!(callee.kind, InstanceKind::Item | InstanceKind::Shim)
+        {
+            return true;
+        }
+        if !visited.insert(callee.mangled_name()) {
+            continue;
+        }
+        if visited.len() > LIMIT || has_explicit_tail_call(tcx, callee) {
+            return true;
+        }
+        let Some(callee_body) = callee.body() else { return true };
+        let callee_locals = callee_body.locals().to_vec();
+        for block in callee_body.blocks {
+            work.push((callee_locals.clone(), block.terminator));
         }
     }
     false

@@ -467,12 +467,12 @@ MUTANTS = [
      '            (!def.is_box() || inhabited(args.type_at(0)))',
      '            (!def.is_box() || true)'),
     # Footprint proofs whose conditions or ranges have an effect.
-    ('a footprint proof whose conditions have an effect does not fail closed', CA,
-     '''        if self.fp_clause_effects {''',
-     '''        if false && self.fp_clause_effects {'''),
+    ('a footprint proof whose clauses have an effect does not fail closed', CA,
+     '''        if let Some(msg) = self.fp_clause_effect {''',
+     '''        if let Some(msg) = self.fp_clause_effect.filter(|_| false) {'''),
     ('a footprint proof is walked only where its body is missing', CA,
-     '''                .is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));''',
-     '''                .is_none();'''),
+     '''                Some(original) if footprint_clause_effects(tcx, &original) => {''',
+     '''                Some(original) if false && footprint_clause_effects(tcx, &original) => {'''),
     ('the start of a footprint proof is the stub\'s', CA,
      '''            }) && args.first().and_then(const_uint) == Some(0)''',
      '''            }) && args.first().and_then(const_uint) == Some(3)'''),
@@ -483,12 +483,12 @@ MUTANTS = [
      '''        place.local > body.arg_count()
             && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))''',
      '''        place.local > body.arg_count()'''),
-    ('the proof-clause walk covers only the first block', CA,
-     '''        queue.extend(successors(&blocks[index].terminator.kind));
-    }
-    // A local of the code's own''',
-     '''    }
-    // A local of the code's own'''),
+    ('the proof-clause walk covers only the first block of a region', CA,
+     '''            queue.extend(successors(&blocks[index].terminator.kind));
+        }
+        regions.push((in_region, *end_block));''',
+     '''        }
+        regions.push((in_region, *end_block));'''),
     ('a call walk finds no effect', CA,
      '''    stub_clause_effects(tcx, &alone)
 }''',
@@ -499,15 +499,104 @@ MUTANTS = [
      '''                    #begin
                     #statics
                     #prepass
+                    #frees
                     #sources
                     #sim
                     #sim_end''',
      '''                    #begin
                     #statics
+                    #frees
                     #sources
                     #sim
                     #sim_end
                     #prepass'''),
+    # Mutants of rules 23 and 24 and of the walk they share.
+    ('rule 24 only in the ungated mode (a statement after the pinned assignment)', CA,
+     '''                Some(_) => None,
+            }
+        };
+        let first_ghost = body.locals().len();''',
+     '''                Some(_) => None,
+            }
+        };
+        instrumenter.fp_clause_effect =
+            instrumenter.fp_clause_effect.filter(|_| self.footprints_ungated);
+        let first_ghost = body.locals().len();'''),
+    ('the check of a proof\'s clauses is inserted only in harnesses', CA,
+     '''        if let Some(msg) = self.fp_clause_effect {
+            let msg = msg.to_string();
+            self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+        }''',
+     '''        if is_harness {
+            if let Some(msg) = self.fp_clause_effect {
+                let msg = msg.to_string();
+                self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+            }
+        }'''),
+    ('the prepass runs before mark 0, and the region holds an empty one', 'library/kani_macros/src/sysroot/contracts/check.rs',
+     ('''                let sim_end = mark(1);''',
+      '''                    #(#assumes)*
+                    #begin'''),
+     ('''                let sim_end = mark(1);
+                let pre = prepass;
+                let prepass = quote!();''',
+      '''                    #(#assumes)*
+                    #pre
+                    #begin''')),
+    ('the shared clause walk takes a str havoc as free of effects', CA,
+     'Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => return true,',
+     'Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => continue,'),
+    ('a class swap that keeps the count of Panic: a null dereference is a panic, an overflow a safety check', ST,
+     ('''                    | AssertMessage::NullReferenceConstructed => {
+                        (msg.description().unwrap(), PropertyClass::SafetyCheck)
+                    }''',
+      '''                    | AssertMessage::ResumedAfterPanic { .. } => {
+                        (msg.description().unwrap(), PropertyClass::Panic)
+                    }'''),
+     ('''                    | AssertMessage::NullReferenceConstructed => {
+                        (msg.description().unwrap(), PropertyClass::Panic)
+                    }''',
+      '''                    | AssertMessage::ResumedAfterPanic { .. } => {
+                        (msg.description().unwrap(), PropertyClass::SafetyCheck)
+                    }''')),
+    ('a class swap in the hooks: kani::assert is a panic, assert! an assertion', HK,
+     ('        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Assertion)\n',
+      '        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Panic)\n',
+      'PropertyClass::SwappedToPanic'),
+     ('        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::SwappedToPanic)\n',
+      '        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Assertion)\n',
+      'PropertyClass::Panic')),
+    ('a fourth way: every fatal error is an assumption under --prove-safety-only', AS,
+     '''        let loc = self.codegen_caller_span_stable(span);
+        self.codegen_assert_assume_false(property_class, msg, loc)''',
+     '''        let loc = self.codegen_caller_span_stable(span);
+        if self.queries.args().prove_safety_only {
+            return Stmt::assume(Expr::bool_false(), loc);
+        }
+        self.codegen_assert_assume_false(property_class, msg, loc)'''),
+    # The footprint proof's clauses that may panic, and why a permitted panic is no cut.
+    ('a proof\'s clauses that may panic are no cut with --prove-safety-only', CA,
+     '            Some(PanicNotFailure::ShouldPanic | PanicNotFailure::SafetyOnly)',
+     '            Some(PanicNotFailure::ShouldPanic)'),
+    ('the walk of a clause that may panic passes an overflow check', CA,
+     '                | AssertMessage::ResumedAfterDrop(..) => return true,',
+     '                | AssertMessage::ResumedAfterDrop(..) => continue,'),
+    ('the walk of a clause that may panic passes Kani\'s panic hook', CA,
+     '            Ok(KaniFunction::Hook(KaniHook::Panic | KaniHook::PanicAssert)) => return true,',
+     '            Ok(KaniFunction::Hook(KaniHook::PanicAssert)) => return true,'),
+    ('the kept pointers\' addresses are no clause code', CA,
+     '    for (start, end) in [(0, 1), (9, 8)] {',
+     '    for (start, end) in [(0, 1)] {'),
+    ('a condition of a footprint is evaluated outside a bracket', 'library/kani_macros/src/sysroot/contracts/footprint.rs',
+     '                        let value = bracket_clause_expr(in_own_closure(cond));',
+     '                        let value = in_own_closure(cond);'),
+    ('a permitted panic is permitted in a clause too', 'library/kani_core/src/lib.rs',
+     '''            pub fn enter_contract_clause_guard() -> ContractClauseGuard {
+                enter_contract_clause();''',
+     '''            pub fn enter_contract_clause_guard() -> ContractClauseGuard {'''),
+    ('the boxes of frees items are evaluated after the simulation again', 'library/kani_macros/src/sysroot/contracts/check.rs',
+     '                    values.elems.push(parse_quote!(#local));',
+     '                    values.elems.push(parse_quote!(kani::internal::FootprintFrees(::core::ptr::null())));'),
     # Loop contracts whose clauses have an effect.
     ('a function with a loop whose contract has an effect does not fail closed', CA,
      '''        if loop_effects {''',
@@ -1080,10 +1169,19 @@ def main(root):
         for name, rel, old, new in MUTANTS:
             path = os.path.join(scratch, rel)
             text = open(path).read()
-            if text.count(old) != 1:
-                missed.append(f'{name}: its text is found {text.count(old)} times in {rel}')
+            # A mutant of several edits of one file gives them as tuples, applied in order.
+            edits = list(zip(old, new)) if isinstance(old, tuple) else [(old, new)]
+            mutated = text
+            found = True
+            for edit_old, edit_new in edits:
+                if mutated.count(edit_old) != 1:
+                    missed.append(f'{name}: its text is found {mutated.count(edit_old)} times in {rel}')
+                    found = False
+                    break
+                mutated = mutated.replace(edit_old, edit_new)
+            if not found:
                 continue
-            open(path, 'w').write(text.replace(old, new))
+            open(path, 'w').write(mutated)
             try:
                 if not run_checks(scratch):
                     missed.append(f'{name}: every site check passes')

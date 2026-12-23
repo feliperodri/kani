@@ -10,7 +10,7 @@ use syn::{Block, Expr, FnArg, Local, LocalInit, Pat, PatIdent, ReturnType, Stmt,
 
 use super::{
     ContractConditionsData, ContractConditionsHandler, ContractMode, INTERNAL_RESULT_IDENT,
-    footprint::{PHASE_SIM, mark},
+    footprint::{MARK_KEPT, PHASE_SIM, mark},
     helpers::*,
     shared::{build_ensures, split_for_remembers},
 };
@@ -111,7 +111,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // A compile error, emitted inside the body so that the closures keep the shape
                 // that the expansion of the remaining contract attributes expects.
                 let stores_error = self.check_stored_places(footprint, &body_stmts);
-                self.add_frees_targets(footprint, &mut body_stmts);
+                let frees = self.add_frees_targets(footprint, &mut body_stmts);
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
@@ -121,19 +121,26 @@ impl<'a> ContractConditionsHandler<'a> {
                 let sources = footprint.keep_sources();
                 let sim = footprint.accesses(PHASE_SIM);
                 let sim_end = mark(1);
+                let kept_begin = (footprint.keeps > 0).then(|| mark(MARK_KEPT));
                 let kept = footprint.kept();
                 let keep_checks = (footprint.keeps > 0).then(|| mark(8));
                 let check = mark(2);
+                // The code that evaluates the footprint's clauses, where the aliasing checks walk
+                // it for effects: from mark 0 to mark 1, before the body (the conditions, the
+                // ranges, the holders of field sources, and the boxes of `frees` items), and from
+                // the keeps' mark to their end checks, after it (the addresses of kept pointers).
                 quote!({
                     #stores_error
                     #(#assumes)*
                     #begin
                     #statics
                     #prepass
+                    #frees
                     #sources
                     #sim
                     #sim_end
                     #(#rest_of_body)*
+                    #kept_begin
                     #kept
                     #keep_checks
                     #check
@@ -179,10 +186,30 @@ impl<'a> ContractConditionsHandler<'a> {
     /// to the tuple of the modifies wrapper's argument as a `kani::internal::FootprintFrees`
     /// (see `codegen_modifies_contract`). Without it, the check rejects the deallocation of
     /// memory the body did not allocate.
-    fn add_frees_targets(&self, footprint: &super::footprint::Footprint, body_stmts: &mut [Stmt]) {
+    ///
+    /// The targets are evaluated where the footprint's other clauses are, between the proof's
+    /// marks 0 and 1, into locals that the tuple then holds: the dereference of a source that is
+    /// not a `Box` runs its type's `Deref`, which the aliasing checks walk there. The returned
+    /// statements bind those locals.
+    fn add_frees_targets(
+        &self,
+        footprint: &super::footprint::Footprint,
+        body_stmts: &mut [Stmt],
+    ) -> TokenStream2 {
         let freed = footprint.freed_args();
+        let mut bindings = TokenStream2::new();
         if freed.is_empty() {
-            return;
+            return bindings;
+        }
+        let targets: Vec<Ident> = (0..freed.len())
+            .map(|index| clause_ident(&format!("__kani_fp_frees_target_{index}")))
+            .collect();
+        for (arg, local) in freed.iter().zip(&targets) {
+            let arg = Ident::new(arg, Span::call_site());
+            let target = bracket_clause_expr(quote!(kani::internal::FootprintFrees(
+                ::core::ptr::from_ref(&*#arg)
+            )));
+            bindings.extend(quote!(let #local = #target;));
         }
         let wrapper_arg_ident = Ident::new(WRAPPER_ARG, Span::call_site());
         for stmt in body_stmts.iter_mut() {
@@ -194,15 +221,12 @@ impl<'a> ContractConditionsHandler<'a> {
                 && ident == &wrapper_arg_ident
                 && let Expr::Tuple(values) = expr.as_mut()
             {
-                for arg in &freed {
-                    let arg = Ident::new(arg, Span::call_site());
-                    let target = bracket_clause_expr(quote!(kani::internal::FootprintFrees(
-                        ::core::ptr::from_ref(&*#arg)
-                    )));
-                    values.elems.push(parse_quote!(#target));
+                for local in &targets {
+                    values.elems.push(parse_quote!(#local));
                 }
             }
         }
+        bindings
     }
 
     /// A compile error if a `stores` place of `footprint` is not inside one of the function's
