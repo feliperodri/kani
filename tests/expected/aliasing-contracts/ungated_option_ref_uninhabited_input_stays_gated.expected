@@ -1,0 +1,4 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the conditions under which footprint stubs are proved sound do not hold at this call (the footprint gate)
+** GATED: the only failed checks are footprint gate checks
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

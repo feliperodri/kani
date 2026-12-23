@@ -1,0 +1,5 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the conditions under which footprint stubs are proved sound do not hold at this call (the footprint gate)
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
+Verification failed for - caller
+Verification failed for - caller_plain
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
