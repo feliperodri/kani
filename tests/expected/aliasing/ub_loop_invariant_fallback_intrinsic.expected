@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this function: the evaluation of a clause of a loop contract in it
+VERIFICATION:- FAILED
