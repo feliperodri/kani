@@ -962,7 +962,8 @@ impl PanicNotFailure {
 }
 
 /// Why a panic may end an execution of `unit` without a failure, if it may: the one list of those
-/// ways, which every rule that relies on panics being failures reads. Where one applies:
+/// ways, which every rule of the aliasing checks that relies on panics being failures reads. Where
+/// one applies:
 /// - the panic shortcut is off (`panic_shortcut_enabled`);
 /// - every function with a loop contract fails closed where it starts: a clause of the contract
 ///   may panic (the walk of its effects exempts panics, `region_effects`), and the panic would
@@ -970,6 +971,12 @@ impl PanicNotFailure {
 ///   not;
 /// - no footprint stub passes its gate: its clauses may panic before the gate where the
 ///   function's body would not.
+///
+/// The clauses of function contracts rely on panics being failures too, and do not read it: a
+/// precondition that Kani asserts at a call, or an argument of `old`, that panics in a harness
+/// that expects a panic, or with `--prove-safety-only`, ends the execution without a failure (in
+/// the check of a contract that permits a panic, a clause's panic stays a failure). Kani's check
+/// of contract clauses that panic covers them (upstream, kani#5372), not the aliasing checks.
 ///
 /// Without the checks it returns at once: the pass is not run, and nothing else reads the value.
 pub fn panic_not_failure(
