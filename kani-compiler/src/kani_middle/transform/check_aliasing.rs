@@ -10402,6 +10402,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // never produces and treats as an unknown tag: it tells the wrapper that this
                 // "cannot check" result does not stop the execution, so it must not make the
                 // monitor answer `OK` afterwards (`watched_aliasing_access_bytes`).
+                // This site checks `ACCESS_UNKNOWN_TAG` only. In a footprint proof's harness,
+                // after the call of the proof's target touched the tracked byte, the access returns
+                // `ACCESS_UNKNOWN_FOOTPRINT_POST` instead, which the watched-tag monitor's pruning
+                // counts as reported (`wpoison!`): the run's later reports are dropped with no
+                // check failed here. That hides nothing: there every later event at the tracked
+                // byte returns the same result and fails closed.
                 let tag = if self.pass.watched && cost_opt("poison") {
                     UNMODELED_TAG
                 } else {

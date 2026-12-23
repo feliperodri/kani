@@ -226,7 +226,13 @@ macro_rules! kani_aliasing_watched {
         /// `$is_write` and `$is_dealloc` say which results the instrumentation reports after the
         /// event (`insert_access_checks`): `ACCESS_WRITE_FROZEN` only after a write, and
         /// `ACCESS_PROTECTED_DEALLOC` only after a deallocation. A result it does not report does
-        /// not poison the run, so that it hides nothing that it hid before. A macro, so that the
+        /// not poison the run, so that it hides nothing that it hid before. One site checks fewer
+        /// results than that: the creation of a shared reference whose `UnsafeCell` bytes the
+        /// checks do not know (`Action::UnmodeledRetag`) asserts `ACCESS_UNKNOWN_TAG` only, and in
+        /// a footprint proof's harness, after the call touched the tracked byte, it gets
+        /// `ACCESS_UNKNOWN_FOOTPRINT_POST`, which poisons the run with no failed check there. Every
+        /// later event at that byte gets the same result and fails closed, so nothing is hidden. A
+        /// macro, so that the
         /// wrappers of the accesses, which every access runs, need no call: it reads and writes the
         /// statics in place, inside functions with the pointer checks off.
         macro_rules! wpoison {

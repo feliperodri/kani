@@ -119,19 +119,23 @@ it in place, deallocating memory that such an argument points to, an access thro
 created from an integer that no exposed pointer allows, a write to read-only memory, and an atomic
 load of read-only memory that needs writable memory.
 
-After an execution's first failed aliasing check, the checks report no undefined behavior on that
-execution: the proof that their reports are right covers only that first one. Only those reports are
-dropped (and, without footprints, the execution's later "cannot check" results): footprint gate
-checks, a harness's GATED status and "cannot check" results with footprints are reported as before.
-A report computed under an over-approximation ends with a sentence that starts with "This report may
-be a false alarm" and names it: after the head of a loop with a contract (the head stands for the
-iterations by a summary of the states they may reach), at an item of a footprint that a stub replays
-in place of the function's accesses (the report names the item and the function), after such a stub
-(from the state it summarized), or in the proof of a footprint (from the state of any caller the
-footprint allows). A footprint may describe more accesses than its function makes. That proof covers
-only reports without that sentence: for those, the execution violates Tree Borrows at the reported
-access or before it. A labeled report still fails the harness; to tell whether it is real, check the
-code without the over-approximation, for example with the loop unwound, or run it under Miri.
+The checks follow one byte and the references whose permissions decide its accesses, a choice that
+CBMC makes in every way, each a run of the checks. After a run's first failed aliasing check, that
+run reports no more undefined behavior: the proof that the reports are right covers only that first
+one. Other runs, which follow other references, still report later violations on the same path.
+Without footprints, the run's later "cannot check" results are dropped too; with footprints they are
+reported as before. Footprint gate checks, a harness's GATED status and the check of an atomic load
+from read-only memory, which depends on that memory alone, do not change. A report computed under an
+over-approximation ends with a sentence that starts with "This report may be a false alarm" and
+names it: after the head of a loop with a contract (the head stands for the iterations by a summary
+of the states they may reach), at an item of a footprint that a stub replays in place of the
+function's accesses (the report names the item and the function), after such a stub (from the state
+it summarized), or in the proof of a footprint (from the state of any caller the footprint allows).
+A footprint may describe more accesses than its function makes. That proof covers only reports
+without that sentence: for those, the execution violates Tree Borrows at the reported access or
+before it. A labeled report still fails the harness; to tell whether it is real, check the code
+without the over-approximation, for example with the loop unwound, or run it under Miri. The
+tag-table monitor (`KANI_ALIASING_MONITOR=table`) neither drops nor labels reports.
 
 When the checks cannot decide an access, they fail with a message that starts with "Kani's
 aliasing checks" and says what they could not follow, most often:
