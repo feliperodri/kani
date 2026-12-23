@@ -1030,11 +1030,12 @@ impl GotocCtx<'_, '_> {
     /// The body of `READ_ONLY_OBJECT_FN`, if the harness calls it: whether `obj` is the object of
     /// a global whose allocation rustc interned as immutable (`codegen_alloc_in_memory` records
     /// them): the memory of a constant, a promoted value or a literal, a static without interior
-    /// mutability, and the memory that such a global's initial data points to. Miri rejects every
-    /// write to it ("writing to allocN which is read-only"); a thread-local of that kind counts
-    /// too, which a program can only name through a shared reference, so every write to it is
-    /// undefined behavior in Miri either way. One test per global, in a flat sequence of
-    /// statements.
+    /// mutability that is no thread-local, and the memory that such a global's initial data points
+    /// to. Miri rejects every write to it ("writing to allocN which is read-only"), and the atomic
+    /// loads that need writable memory. A thread-local is left out (`codegen_static`): Miri gives
+    /// each thread a copy in writable memory, so such a load of it is no undefined behavior, and a
+    /// write to one without interior mutability goes through the shared reference that names it,
+    /// which the borrow rules check. One test per global, in a flat sequence of statements.
     pub fn codegen_read_only_object_fn(&mut self) {
         if !self.uses_read_only_object {
             return;

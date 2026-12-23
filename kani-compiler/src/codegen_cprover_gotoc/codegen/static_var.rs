@@ -5,8 +5,10 @@
 
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::kani_middle::{is_interior_mut, readable_name};
+use cbmc::InternedString;
 use rustc_public::CrateDef;
 use rustc_public::mir::mono::{Instance, StaticDef};
+use rustc_public::rustc_internal;
 use tracing::debug;
 
 impl GotocCtx<'_, '_> {
@@ -21,11 +23,19 @@ impl GotocCtx<'_, '_> {
         let symbol_name = Instance::from(def).mangled_name();
         self.codegen_alloc_in_memory(
             alloc,
-            symbol_name,
+            symbol_name.clone(),
             self.codegen_span_stable(def.span()),
             is_interior_mut(self.tcx, def.ty()),
             false,
         );
+        // A thread-local is no read-only memory (`kani::mem::is_read_only_object`), even of a
+        // type without interior mutability, which rustc interns as immutable: Miri gives each
+        // thread a copy of it in writable memory ("not in read-only memory"). A write to one goes
+        // through the shared reference that names it, which the aliasing checks check.
+        if self.tcx.is_thread_local_static(rustc_internal::internal(self.tcx, def.def_id())) {
+            let name: InternedString = symbol_name.as_str().into();
+            self.read_only_globals.remove(&name);
+        }
     }
 
     /// Mutates the Goto-C symbol table to add a forward-declaration of the static variable.

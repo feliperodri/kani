@@ -90,9 +90,9 @@ cannot name those objects (in a harness with stubs, for example, or where the lo
 allocate), the head forgets every stored tag. The pointers in the initial value of a static, a
 constant or a promoted value have the root tag of the allocation they point to, as in Miri. Where
 that allocation is read-only (the memory of a constant, a promoted value or a literal, or of a
-static without interior mutability), a write to it is undefined behavior whatever the pointer's
-tag, and so is an atomic load of it whose ordering is not `Relaxed` or that is wider than a
-pointer, which the checks report, as Miri does.
+static without interior mutability that is not a thread-local), a write to it is undefined
+behavior whatever the pointer's tag, and so is an atomic load of it whose ordering is not
+`Relaxed` or that is wider than a pointer, which the checks report, as Miri does.
 
 As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harness. The byte is
 chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks

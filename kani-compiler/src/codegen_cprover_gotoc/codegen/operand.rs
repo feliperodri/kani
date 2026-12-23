@@ -689,7 +689,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         }
         // Memory that rustc interned as immutable (`kani::mem::is_read_only_object`): a
         // constant's, a promoted value's, a literal's, a static's without interior mutability, and
-        // the memory those point to.
+        // the memory those point to. `codegen_static` takes a thread-local out again.
         if alloc.mutability == Mutability::Not {
             self.read_only_globals.insert(name.as_str().into());
         }

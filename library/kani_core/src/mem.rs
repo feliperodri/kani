@@ -333,10 +333,11 @@ macro_rules! kani_mem {
         }
 
         /// Whether `obj` is the object ID of a global whose memory is read-only: the memory of a
-        /// constant, a promoted value or a literal, of a static without interior mutability, and
-        /// the memory such a global's initial data points to (every allocation that rustc
-        /// interned as immutable). Writing it is undefined behavior
-        /// ("mutating immutable bytes"), whatever the pointer. Kani generates the answer from the
+        /// constant, a promoted value or a literal, of a static without interior mutability that
+        /// is no thread-local, and the memory such a global's initial data points to (every
+        /// allocation that rustc interned as immutable, but thread-locals, which each thread
+        /// copies into writable memory). Writing it is undefined behavior ("mutating immutable
+        /// bytes"), whatever the pointer. Kani generates the answer from the
         /// globals it codegened, once the whole harness is codegened.
         #[doc(hidden)]
         #[allow(dead_code)]
