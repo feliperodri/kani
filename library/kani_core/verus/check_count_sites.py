@@ -207,10 +207,10 @@ DIGESTS = {
     'footprint_clause_effects': 'f1fdaaa85df640a4a111d3155ba5f95a882586f6bd13498c2d7dc37c96c97ab9',
     'footprint_clause_regions': 'ecfb01509c7c030c0564147af2bd25b001a85b8361c021d0e927fa45b0cd67e5',
     'footprint_clause_may_panic': 'e6e41f6b56fadb67da3f9a61df09cdce362b6e7a28407fe43ec674c7d6b90a38',
-    'clause_may_panic': 'e26e14f77ac5d26b9748e50523e04b5ea9b8fce3ce243fe162b44ca22d58e21c',
+    'clause_may_panic': '2c0e10a107652d6556f96a7b91dc2dbaa73b1f4ade5f25e63cb822a74f8063e5',
     'check_footprint_arm': '3b4f005007eb4448bb4d0604d01a9a0954fc6bb1d492f14bd172852153084853',
     'add_frees_targets': '1fe246151dd88aa26f0d6f6016ec4f4c900198ff8c8e40f7e7ee077700a377bf',
-    'stub_clause_effects': '1f90e3912a7e504d205744ed07104234bdf94af23b97c02f25e27844063bae77',
+    'stub_clause_effects': '0e6a8bb5f7e2cc9fd9cb3efdced4a576aef971e21e4377260151011cd77a847a',
     'assert_message_classes': 'e0c5f6dce20330c23f20d3cd8043feebd2f84bfe67725a0b5a753d377240e357',
     'hook_assert': '6a9314c226f6b1a238cf1ab27ec52621931e6c79ad0e0f19382b1708edcaad49',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
@@ -219,6 +219,21 @@ DIGESTS = {
     'bracket_clause_expr': '0d286fd1a5089faaff1c8718c58969da5849ab1a1b9151741d23972dc7e872a0',
     'enter_contract_clause_guard': 'b3e502f82f2293ce1a10124e6992d73adfe4d2a07a711e6cc2c3f0250b0dda97',
     'enter_contract_clause': '5816f7d2bca19f014714fa816db2a386a67dc0fcd41b583e22b7d43dca61bb87',
+    'prepass': '28963f2c2887d9c70fc93989b82662278bc93e088f6d11193ea4afce24c4d44a',
+    'holder_value': '784077431a3c5440fa0afc5666c0bbfd64ad4481223ba6234c7cd6f352a2b992',
+    'holder_assign': '2fb6cf6541b0a7370a14f9fe2517048fc9047c1b782c0fb844b2fd9f2d051531',
+    'kept': '6014493ed15a08fa0f9bfa550c112b73dabae4b2d93d8cac6c875041ca771b94',
+    'kept_address': '195324ca8469e7d06cbe333bdc5c01f09c426b1587416462e5b877fe0fbe140a',
+    'exit_contract_clause': '48a367d6390d6cb735d8571c04509da5b6030245965eccdf45f2509086c3c246',
+    'guard_drop': '55e78c6891639968fe8d20dbef2177f6e4f7eaff7acd7c1d79e87d92a6f84e53',
+    'codegen_assert_hook': '2b39192a7b16a0b2e3b9d8f8da7d477e04e7c9b5ab4d3837dbfd0b8db2a35ffd',
+    'codegen_never_return_intrinsic': '96fd4b03189606db072330c03354891b236801d90192bd0b7d17aa129b91bb95',
+    'has_explicit_tail_call': '53b1a43a4b97282e6af14a99ccbe0f7ab3a3af0ee2e62094b90107e017c08736',
+    'is_panic_function': '4974758852d8fee1faed239b1a8183da15e8ce11b358d80676654f4bfdb5ed4e',
+    'intrinsic_fallback': '07fcb051f902805568095651e777da09f5721a7fa899294b24e2a14a3d52a605',
+    'uses_kani_model': '8bba469d48cad4ad15976f98b06bbd718fec6a04a477e735aaf752606ce87156',
+    'assert_arm': '612523a500d48be959704b3d67a825dd5856000445909b11e145f1ff6a334a59',
+    'unsupported_lowering': '3a0ac676704fb5985bb1ada36520637b2445591dcf16ad60c546630d1b912986',
     'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
     # What rule 23's list and its readers rely on.
     'checks_contract_permitting_panics': '68fb6046a1a2c32c15e3d16b277f4d521a97c592fbc724be910a4d61094a6e69',
@@ -233,7 +248,7 @@ PANIC_CLASS_USES = 7
 
 # The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
 # rules that read it: the panic shortcut, the loop-contract rule and the footprint gate.
-R_PANIC_NOT_FAILURE = '{ if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) { return None; } unit.harnesses .iter() .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness)) .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly)) }'
+R_PANIC_NOT_FAILURE = '{ if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) { return None; } if queries.args().prove_safety_only { return Some(PanicNotFailure::SafetyOnly); } unit.harnesses.iter().find_map(|harness| harness_panic_not_failure(tcx, queries, *harness)) }'
 R_HARNESS_PANIC_NOT_FAILURE = '{ if !queries.args().ub_check.contains(&ExtraChecks::Aliasing) { None } else if !harness .def .tool_attrs(&["kanitool".to_string(), "should_panic".to_string()]) .is_empty() { Some(PanicNotFailure::ShouldPanic) } else if checks_contract_permitting_panics(tcx, queries, harness) { Some(PanicNotFailure::PermittedPanic) } else { None } }'
 R_LOOP_CONTRACT_MESSAGE = '{ match self { PanicNotFailure::ShouldPanic => MSG_LOOP_CONTRACT_SHOULD_PANIC, PanicNotFailure::PermittedPanic => MSG_LOOP_CONTRACT_PERMITTED_PANIC, PanicNotFailure::SafetyOnly => MSG_LOOP_CONTRACT_SAFETY_ONLY, } }'
 R_PANIC_SHORTCUT = '{ queries.args().ub_check.contains(&ExtraChecks::Aliasing) && panic_not_failure.is_none() && unit.stubs.is_empty() && unit.harnesses.iter().all(|harness| { harness .def .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()]) .is_empty() }) }'
@@ -623,17 +638,19 @@ def main(root):
             'clause_intrinsic_pure(intrinsic) { continue; } return true; }',
             'TerminatorKind::InlineAsm { .. } => return true,',
             'if callee.is_foreign_item() { return true; }',
-            'if !matches!(callee.kind, InstanceKind::Item | InstanceKind::Shim) { return true; }',
+            'if !matches!( callee.kind, InstanceKind::Item | InstanceKind::Shim | InstanceKind::Intrinsic ) '
+            '{ return true; }',
             'let Some(callee_body) = callee.body() else { return true }; '
             'work.push((callee_body, callee_mask, false));']):
         errors.append('check_aliasing.rs: the clause walk takes a write, a call through a pointer, '
                       'an assumption, inline assembly, a hook, a foreign function or a function '
                       'without a body as free of effects')
     if walk is not None and not in_order(walk, [
-            'if let Some(intrinsic) = def.as_intrinsic() { if '
+            'if let Some(intrinsic) = def.as_intrinsic() { let Some(fallback) = intrinsic_fallback(def, '
+            '&fn_args) else { return true; }; if fallback.is_none() { if '
             '!NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str()) && '
             'args.iter().enumerate().any(|(index, arg)| { arg.ty(body.locals()).is_ok_and(is_pointer) '
-            '&& local_args & (1u64 << index.min(63)) == 0 }) { return true; } continue; }',
+            '&& local_args & (1u64 << index.min(63)) == 0 }) { return true; } continue; } }',
             'Ok(KaniFunction::Model(KaniModel::AssumePostcondition)) => { if root && '
             'from_kani_macros(tcx, span) { continue; } return true; }',
             'Ok(KaniFunction::Hook(KaniHook::AnyRaw)) => continue, '
@@ -1312,6 +1329,55 @@ def main(root):
         errors.append(f'codegen: the class Panic is given in {panics} places, not {PANIC_CLASS_USES}: '
                       'a check that a panic stands for is absorbed by should_panic and assumed by '
                       '--prove-safety-only')
+
+    # 26. Whole texts that rules 23 to 25 rest on, so that a shadowing line, an unused pinned value,
+    # an edit of a helper, a glob import or a guard arm fails here too: the macros' bracketed clause
+    # code (`prepass`, `holder_value`, `holder_assign`, `kept`, `kept_address`), the clause depth's
+    # exit and the guard's `Drop`, the pass's field of the list, the classes of the assertion hook
+    # and of the abort intrinsics, the whole `Assert` arm of the MIR's codegen, the lowering of
+    # `Action::Unsupported` (one arm, no guard), and the helpers that the walks rely on
+    # (`has_explicit_tail_call`, `is_panic_function`, `intrinsic_fallback`, `uses_kani_model`).
+    for path, names in (('library/kani_macros/src/sysroot/contracts/footprint.rs',
+                         ('prepass', 'holder_value', 'holder_assign', 'kept', 'kept_address')),
+                        ('library/kani_core/src/lib.rs', ('exit_contract_clause',)),
+                        ('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs', ('codegen_assert_hook',)),
+                        ('kani-compiler/src/codegen_cprover_gotoc/codegen/intrinsic.rs',
+                         ('codegen_never_return_intrinsic',)),
+                        ('kani-compiler/src/kani_middle/mod.rs', ('has_explicit_tail_call', 'is_panic_function')),
+                        ('kani-compiler/src/kani_middle/transform/check_aliasing.rs', ('intrinsic_fallback',)),
+                        ('kani-compiler/src/intrinsics.rs', ('uses_kani_model',))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    lib_text = read('library/kani_core/src/lib.rs')
+    i = lib_text.find('impl Drop for ContractClauseGuard {')
+    guard_drop = block_after(lib_text, i) if i >= 0 else None
+    if guard_drop is None or hashlib.sha256(guard_drop.encode()).hexdigest() != DIGESTS['guard_drop']:
+        errors.append('lib.rs: the clause guard\'s Drop is not the reviewed one')
+    if code(read('kani-compiler/src/kani_middle/transform/mod.rs')).count(
+            'panic_not_failure, value_checks: check_aliasing::value_checks(queries),') != 1:
+        errors.append('mod.rs: the aliasing pass does not get the list of the unit as it is')
+    st_all = read('kani-compiler/src/codegen_cprover_gotoc/codegen/statement.rs')
+    i = st_all.find('TerminatorKind::Assert { cond, expected, msg, target, .. } => {')
+    arm = block_after(st_all, st_all.find('=> {', i) + 3) if i >= 0 else None
+    if arm is None or hashlib.sha256(arm.encode()).hexdigest() != DIGESTS['assert_arm']:
+        errors.append('statement.rs: the codegen of the MIR\'s assertions is not the reviewed one')
+    # The reach scan reads an intrinsic's fallback body where Kani runs it.
+    for needle in ('let fallback = match def.as_intrinsic() { Some(_) => match intrinsic_fallback(def, &args) { Some(fallback) => fallback, None => return Reach::everything(), }, None => None, }; if let Some(intrinsic) = def.as_intrinsic() && fallback.is_none() {',
+                   'let fallback = matches!(instance.kind, InstanceKind::Intrinsic) && !crate::intrinsics::uses_kani_model(&instance); if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim) && !fallback { return Reach::everything(); }'):
+        if ca.count(needle) != 1:
+            errors.append('check_aliasing.rs: the reach scan takes an intrinsic whose fallback body Kani runs as '
+                          'backend code')
+    if len(re.findall(r'Action::Unsupported \{ msg \} (?:if|=>)', ca)) != 1:
+        errors.append('check_aliasing.rs: Action::Unsupported is lowered by more than one arm, or under a guard')
+    i = ca_text.find('Action::Unsupported { msg } => {')
+    lowering = block_after(ca_text, ca_text.find('=> {', i) + 3) if i >= 0 else None
+    if lowering is None or hashlib.sha256(lowering.encode()).hexdigest() != DIGESTS['unsupported_lowering']:
+        errors.append('check_aliasing.rs: the lowering of Action::Unsupported is not the reviewed one')
 
     for e in errors:
         print(e)

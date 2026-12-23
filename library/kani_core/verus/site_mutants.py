@@ -28,6 +28,10 @@ CC = 'kani-driver/src/call_cbmc.rs'
 ST = 'kani-compiler/src/codegen_cprover_gotoc/codegen/statement.rs'
 CK = 'library/kani_macros/src/sysroot/contracts/check.rs'
 BD = 'kani-compiler/src/kani_middle/transform/body.rs'
+FPM = 'library/kani_macros/src/sysroot/contracts/footprint.rs'
+LIB = 'library/kani_core/src/lib.rs'
+IN = 'kani-compiler/src/codegen_cprover_gotoc/codegen/intrinsic.rs'
+KM = 'kani-compiler/src/kani_middle/mod.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
         'library/kani_core/verus', 'library/kani_macros/src']
@@ -597,6 +601,145 @@ MUTANTS = [
     ('the boxes of frees items are evaluated after the simulation again', 'library/kani_macros/src/sysroot/contracts/check.rs',
      '                    values.elems.push(parse_quote!(#local));',
      '                    values.elems.push(parse_quote!(kani::internal::FootprintFrees(::core::ptr::null())));'),
+    # Mutants of the bracketed clause code, the clause depth, the list's field and the classes.
+    ('a field holder is computed outside its bracket', FPM,
+     '''    let holder = holder_ident(src.holder);
+    let value = holder_value(src);
+    quote!(#holder = #value;)''',
+     '''    let holder = holder_ident(src.holder);
+    let _ = holder_value(src);
+    let SrcRoot::Arg(root) = &src.root else { unreachable!() };
+    let fields = &src.fields;
+    let value = quote!(unsafe { &raw const #root #(. #fields)* });
+    quote!(#holder = #value;)'''),
+    ('range bounds are evaluated outside their bracket', FPM,
+     '''                let value = bracket_clause_expr(quote!((#lo, #hi)));
+                out.extend(quote!(#ident = #value;));''',
+     '''                let value = bracket_clause_expr(quote!((#lo, #hi)));
+                let value = quote!((#lo, #hi));
+                out.extend(quote!(#ident = #value;));'''),
+    ('a condition is evaluated outside its bracket', FPM,
+     '''                        let value = bracket_clause_expr(in_own_closure(cond));
+                        let then = assigns(then);''',
+     '''                        let value = bracket_clause_expr(in_own_closure(cond));
+                        let value = in_own_closure(cond);
+                        let then = assigns(then);'''),
+    ('the proof computes a kept address outside a bracket', FPM,
+     '''                        let ident = kept_ident(*id);
+                        let address = Footprint::kept_address(target, *id, *keep);
+                        let (kind, perm, other) = keep_kind(kept);
+                        let [keep, kind, perm, other] =''',
+     '''                        let ident = kept_ident(*id);
+                        let address = match target {
+                            KeepTarget::Ret(path) => {
+                                let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                                let a = ret_address(quote!(&#result), path, *keep, 0);
+                                quote!(let #ident = #a;)
+                            }
+                            _ => Footprint::kept_address(target, *id, *keep),
+                        };
+                        let (kind, perm, other) = keep_kind(kept);
+                        let [keep, kind, perm, other] ='''),
+    ('leaving a clause resets the depth to 0', LIB,
+     '''                    let depth = CONTRACT_CLAUSE_DEPTH;
+                    if depth > 0 {
+                        CONTRACT_CLAUSE_DEPTH = depth - 1;
+                    }''',
+     '''                    let depth = CONTRACT_CLAUSE_DEPTH;
+                    if depth > 0 {
+                        CONTRACT_CLAUSE_DEPTH = 0;
+                    }'''),
+    ('the pass gets the list without --prove-safety-only', MO,
+     '''                panic_not_failure,
+                value_checks: check_aliasing::value_checks(queries),''',
+     '''                panic_not_failure: panic_not_failure
+                    .filter(|way| *way != check_aliasing::PanicNotFailure::SafetyOnly),
+                value_checks: check_aliasing::value_checks(queries),'''),
+    ('the assertion hook gives every failure the class Panic', HK,
+     '            gcx.codegen_assert_assume(cond, property_class, &msg, caller_loc),',
+     '            gcx.codegen_assert_assume(cond, { let _ = property_class; PropertyClass::Panic }, &msg, caller_loc),'),
+    ('the abort intrinsics are no panic', IN,
+     '''            "abort" | "abort_immediate" => self.codegen_fatal_error(
+                PropertyClass::Panic,''',
+     '''            "abort" | "abort_immediate" => self.codegen_fatal_error(
+                PropertyClass::SafetyCheck,'''),
+    ('a class override after the match of the MIR assertions, through a glob import', ST,
+     '''                        (msg.description().unwrap(), PropertyClass::Panic)
+                    }
+                };''',
+     '''                        (msg.description().unwrap(), PropertyClass::Panic)
+                    }
+                };
+                let property_class = {
+                    use PropertyClass::*;
+                    match property_class {
+                        SafetyCheck => Panic,
+                        other => other,
+                    }
+                };'''),
+    ('kani::assume counts as free of effects in the clause walk', CA,
+     '''        | KaniHook::UntrackedDeref => true,
+        KaniHook::Assume
+        | KaniHook::SliceValidityAssume''',
+     '''        | KaniHook::UntrackedDeref
+        | KaniHook::Assume => true,
+        KaniHook::SliceValidityAssume'''),
+    ('value havocs count as free of effects in the clause walk', CA,
+     '''        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny | KaniIntrinsic::AutomaticHarness => {
+            false
+        }''',
+     '''        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny => true,
+        KaniIntrinsic::AutomaticHarness => false,'''),
+    ('the fail-closed check whose message names a panic is dropped at its lowering', CA,
+     '''            Action::Unsupported { msg } => {
+                body.insert_check(&self.pass.unsupported_check_type, source, position, None, &msg);
+            }''',
+     '''            Action::Unsupported { msg } if msg.contains("expects a panic") => {}
+            Action::Unsupported { msg } => {
+                body.insert_check(&self.pass.unsupported_check_type, source, position, None, &msg);
+            }'''),
+    ('no function has an explicit tail call', KM,
+     '    instance.has_body() && !tail_call_spans(tcx, internal_body_kind(tcx, instance)).is_empty()',
+     '    false && instance.has_body() && !tail_call_spans(tcx, internal_body_kind(tcx, instance)).is_empty()'),
+    ('panic_fmt is no panic function', KM,
+     '        || Some(def_id) == tcx.lang_items().panic_fmt()\n', ''),
+    ('the clause guard leaves the clause depth as it is', LIB,
+     '''                fn drop(&mut self) {
+                    exit_contract_clause();
+                }''',
+     '''                fn drop(&mut self) {
+                    let _ = exit_contract_clause;
+                }'''),
+    # Intrinsics whose fallback body Kani runs.
+    ('the clause walk takes every intrinsic as backend code', CA,
+     '''                        if fallback.is_none() {
+                            if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())''',
+     '''                        if fallback.is_none() || true {
+                            if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())'''),
+    ('the panic walk takes every intrinsic as backend code', CA,
+     '''                        Some(Some(fallback)) => {
+                            if !visited.insert(fallback.mangled_name()) {''',
+     '''                        Some(Some(fallback)) if false => {
+                            if !visited.insert(fallback.mangled_name()) {'''),
+    ('the reach scan takes every intrinsic as backend code', CA,
+     '''                    if let Some(intrinsic) = def.as_intrinsic()
+                        && fallback.is_none()
+                    {''',
+     '''                    if let Some(intrinsic) = def.as_intrinsic()
+                        && (fallback.is_none() || true)
+                    {'''),
+    ('Kani runs no fallback body', 'kani-compiler/src/kani_middle/transform/check_aliasing.rs',
+     '    Some((!crate::intrinsics::uses_kani_model(&instance)).then_some(instance))',
+     '    Some(None.filter(|_: &Instance| !crate::intrinsics::uses_kani_model(&instance)))'),
+    ('the list puts a harness\'s way before --prove-safety-only', CA,
+     '''    if queries.args().prove_safety_only {
+        return Some(PanicNotFailure::SafetyOnly);
+    }
+    unit.harnesses.iter().find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))''',
+     '''    unit.harnesses
+        .iter()
+        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))
+        .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly))'''),
     # Loop contracts whose clauses have an effect.
     ('a function with a loop whose contract has an effect does not fail closed', CA,
      '''        if loop_effects {''',
@@ -680,10 +823,10 @@ MUTANTS = [
     "volatile_store",
 ];'''),
     ('the clause walk accepts every Rust intrinsic', CA,
-     '''                        if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
-                            && args''',
-     '''                        if false && !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
-                            && args'''),
+     '''                            if !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                                && args''',
+     '''                            if false && !NON_WRITING_INTRINSICS.contains(&intrinsic.fn_name().as_str())
+                                && args'''),
     ('the clause walk\'s limit fails open', CA,
      '''            if visited.len() > LIMIT {
                 return true;
@@ -1048,9 +1191,8 @@ MUTANTS = [
      '''            self.pass.panic_not_failure.filter(|_| loop_contract_present(self.tcx, body));''',
      '''            self.pass.panic_not_failure.filter(|_| false);'''),
     ('only the first harness of a unit is read for should_panic', CA,
-     '''        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))''',
-     '''        .take(1)
-        .find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))'''),
+     '''    unit.harnesses.iter().find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))''',
+     '''    unit.harnesses.iter().take(1).find_map(|harness| harness_panic_not_failure(tcx, queries, *harness))'''),
     ('a harness that expects a panic is no way a panic ends an execution', CA,
      '''        Some(PanicNotFailure::ShouldPanic)
     } else if checks_contract_permitting_panics(tcx, queries, harness) {''',
@@ -1060,8 +1202,12 @@ MUTANTS = [
      '''    } else if checks_contract_permitting_panics(tcx, queries, harness) {''',
      '''    } else if false {'''),
     ('--prove-safety-only is no way a panic ends an execution', CA,
-     '''        .or(queries.args().prove_safety_only.then_some(PanicNotFailure::SafetyOnly))''',
-     '''        .or(None)'''),
+     '''    if queries.args().prove_safety_only {
+        return Some(PanicNotFailure::SafetyOnly);
+    }''',
+     '''    if queries.args().prove_safety_only && false {
+        return Some(PanicNotFailure::SafetyOnly);
+    }'''),
     ('a footprint stub passes its gate where a panic ends an execution without a failure', CA,
      '''                if !self.pass.footprints_ungated || self.pass.panic_not_failure.is_some() {''',
      '''                if !self.pass.footprints_ungated {'''),
