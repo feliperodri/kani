@@ -213,7 +213,11 @@ borrow state of the caller at once. At the call, the borrow state becomes that o
 the footprint's accesses allow. The body then runs with every check, and where it returns, every
 reference that existed at the call must have at least the permissions that the footprint's
 accesses leave it, and every kept pointer the tag that its item declares. The proof fails if no
-execution of its harness runs this check. With `#[kani::pointer_harness(N)]`, Kani generates the
+execution of its harness runs this check. The proof evaluates the footprint's conditions and
+ranges before the body, which the program never does, so it fails as unsupported where their code
+(that of `where` clauses too, and a `Deref` through which a source reaches its field) may write
+memory, assume, allocate, or call a function outside Rust or without a body.
+With `#[kani::pointer_harness(N)]`, Kani generates the
 proof's pointer arguments: each raw pointer and reference argument is either the harness's own or
 any place in a window of `N` bytes, at the start or at the end of one buffer with arbitrary
 contents, so that the proof covers every relative placement of those arguments within `N` bytes.
@@ -282,9 +286,10 @@ message that names the reason:
   feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in
   the harness keep it GATED. So does a harness that expects a panic or checks a contract that
   permits one, where a panic in a stub's clauses would stand for one of the program's.
-- **Placement:** the check counts every pointer that the call's arguments carry, in any field, and
-  a type that can hide one, such as a union, keeps the gate closed. The pointers into the tracked
-  allocation have tags that the checks know, are aligned for their pointees, and are placed as the
+- **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
+  null pointer, which points into no allocation, does not count), and a type that can hide a
+  pointer, such as a union, keeps the gate closed. The pointers into the tracked allocation have
+  tags that the checks know, are aligned for their pointees, and are placed as the
   proof covered them: one pointer in each allocation, or, in at most one allocation, raw pointers
   that fit in the generated harness's window. Every range of the footprint there goes through one
   of them.
