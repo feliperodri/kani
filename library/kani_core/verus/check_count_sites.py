@@ -206,8 +206,16 @@ DIGESTS = {
     # The code a footprint proof runs before its simulation (rule 24).
     'footprint_clause_effects': 'a8fd24f8ada395219f92e11261bac9cc451aefaa0d9613d9fea3d7235f64d45b',
     'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
+    # What rule 23's list and its readers rely on.
+    'checks_contract_permitting_panics': '68fb6046a1a2c32c15e3d16b277f4d521a97c592fbc724be910a4d61094a6e69',
+    'determine_failed_properties': '2780b6d43107ae9367f7418af8ee94bc815833a170c57437df9fc83209d49df5',
+    'codegen_panic': 'd48108ef45e2b4d604a8078f2e6ea2918b36a10a106c81163fc04c303ca772ae',
+    'PropertyClass': '35a3abd69028da3bb7edeefe36ee2a325c88b30052eb148df5f51dfe125f8a6f',
 }
 
+
+# The places in Kani's codegen that give a failure the class `Panic` (rule 23).
+PANIC_CLASS_USES = 7
 
 # The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
 # rules that read it: the panic shortcut, the loop-contract rule and the footprint gate.
@@ -1081,10 +1089,11 @@ def main(root):
                 errors.append(f'check_aliasing.rs: {name} has an arm past the reviewed ones')
 
     # 23. The ways in which a panic ends an execution without a failure: one list
-    # (`panic_not_failure`), computed once per unit, which every rule that relies on panics being
-    # failures reads (the panic shortcut, the loop-contract rule, the footprint gate), and the places
-    # that make a panic no failure, by digest, so that a new way fails here until the list is
-    # reviewed against it.
+    # (`panic_not_failure`), computed once per unit, which every rule of the aliasing checks that
+    # relies on panics being failures reads (the panic shortcut, the loop-contract rule, the
+    # footprint gate; the clauses of function contracts rely on them too, and do not read it), and
+    # the places that make a panic no failure, by digest, so that a new way fails here until the
+    # list is reviewed against it.
     for name, text in (('panic_not_failure', R_PANIC_NOT_FAILURE),
                        ('harness_panic_not_failure', R_HARNESS_PANIC_NOT_FAILURE),
                        ('loop_contract_message', R_LOOP_CONTRACT_MESSAGE),
@@ -1157,6 +1166,68 @@ def main(root):
                 if name.endswith('.rs') for m in ('mark(0)', 'mark(1)'))
     if marks != 2:
         errors.append(f'contracts: the marks 0 and 1 occur {marks} times, not once each in the proof')
+
+    # 23, what the list and its readers rely on: the scan that finds a contract that permits a
+    # panic (`checks_contract_permitting_panics`, whole, and the contract macros' calls of its two
+    # setters in the check closure itself, not in a nested closure), the driver's notion of a panic
+    # (`determine_failed_properties`, whole), Kani's codegen of a panic (`codegen_panic`, whole),
+    # and the class of the fail-closed check: the aliasing pass's check is the `UnsupportedCheck`
+    # hook, whose codegen gives every failure the class `UnsupportedConstruct`, which the class
+    # names keep apart from `panic` (the `PropertyClass` enum, by digest); and the places that give
+    # a failure the class `Panic`, by count, so that a check that becomes a panic fails here.
+    for path, names in (('kani-compiler/src/kani_middle/transform/check_aliasing.rs',
+                         ('checks_contract_permitting_panics',)),
+                        ('kani-driver/src/call_cbmc.rs', ('determine_failed_properties',)),
+                        ('kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs',
+                         ('codegen_panic',))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs): check '
+                              'panic_not_failure and the fail-closed checks against it')
+    ck = code(read('library/kani_macros/src/sysroot/contracts/check.rs'))
+    for setter in ('quote!({ #(#assumes)* let __kani_panics_only_if_prev = '
+                   'kani::internal::set_panics_only_if(#cond); #(#rest_of_body)*',
+                   'quote!({ #(#assumes)* let __kani_panics_if_cond: bool = #cond; '
+                   'let __kani_panics_if_prev = kani::internal::set_panics_if(__kani_panics_if_cond); '
+                   '#(#rest_of_body)*'):
+        if ck.count(setter) != 1:
+            errors.append('check.rs: the check closure does not call the setter of a permitted panic '
+                          'itself, where checks_contract_permitting_panics finds it')
+    bd = code(read('kani-compiler/src/kani_middle/transform/body.rs'))
+    if bd.count('pub fn new_unsupported_check_assert_assume_false(queries: &QueryDb) -> CheckType { '
+                'let fn_def = queries.kani_functions()[&KaniHook::UnsupportedCheck.into()]; '
+                'CheckType::UnsupportedCheck(Instance::resolve(fn_def, &GenericArgs(vec![])).unwrap()) }') != 1:
+        errors.append('body.rs: the fail-closed check is not the UnsupportedCheck hook')
+    mo = code(read('kani-compiler/src/kani_middle/transform/mod.rs'))
+    if mo.count('let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);') != 1:
+        errors.append('mod.rs: the passes\' fail-closed check is not the UnsupportedCheck hook')
+    hk_text = read('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs')
+    i = hk_text.find('impl GotocHook for UnsupportedCheck {')
+    hook = block_after(hk_text, i) if i >= 0 else None
+    if hook is None or hook.count('PropertyClass::UnsupportedConstruct') != 2 or \
+            hook.count('PropertyClass::') != 2:
+        errors.append('hooks.rs: the UnsupportedCheck hook does not give its failure the class '
+                      'UnsupportedConstruct')
+    as_text = read('kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs')
+    i = as_text.find('pub enum PropertyClass {')
+    enum = block_after(as_text, i) if i >= 0 else None
+    if enum is None or hashlib.sha256(enum.encode()).hexdigest() != DIGESTS['PropertyClass'] or \
+            '#[strum(serialize_all = "snake_case")] pub enum PropertyClass {' not in code(as_text):
+        errors.append('assert.rs: the names of the property classes are not the reviewed ones')
+    panics = 0
+    for dirpath, _, files in os.walk(os.path.join(root, 'kani-compiler/src/codegen_cprover_gotoc')):
+        for name in files:
+            if name.endswith('.rs'):
+                panics += len(re.findall(r'\bPropertyClass::Panic\b',
+                                         code(open(os.path.join(dirpath, name)).read())))
+    if panics != PANIC_CLASS_USES:
+        errors.append(f'codegen: the class Panic is given in {panics} places, not {PANIC_CLASS_USES}: '
+                      'a check that a panic stands for is absorbed by should_panic and assumed by '
+                      '--prove-safety-only')
 
     for e in errors:
         print(e)

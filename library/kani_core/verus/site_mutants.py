@@ -25,6 +25,9 @@ CE = 'kani-compiler/src/kani_middle/clause_exits.rs'
 MO = 'kani-compiler/src/kani_middle/transform/mod.rs'
 AS = 'kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs'
 CC = 'kani-driver/src/call_cbmc.rs'
+ST = 'kani-compiler/src/codegen_cprover_gotoc/codegen/statement.rs'
+CK = 'library/kani_macros/src/sysroot/contracts/check.rs'
+BD = 'kani-compiler/src/kani_middle/transform/body.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
         'library/kani_core/verus', 'library/kani_macros/src']
@@ -409,6 +412,53 @@ MUTANTS = [
     ('the check of a range reads its first element only', FP,
      '''            let index: usize = super::any_raw();''',
      '''            let index: usize = first;'''),
+    # What the list of the ways a panic ends an execution without a failure relies on.
+    ('should_panic absorbs the fail-closed checks (their class counts as a panic)', CC,
+     '''failed_properties.iter().all(|prop| prop.property_class() == "panic");''',
+     '''failed_properties.iter().all(|prop| matches!(prop.property_class(), "panic" | "unsupported_construct"));'''),
+    ('the fail-closed check becomes a panic', HK,
+     '''                    gcx.codegen_assert_assume_false(
+                        PropertyClass::UnsupportedConstruct,
+                        &msg,
+                        caller_loc,
+                    ),''',
+     '''                    gcx.codegen_assert_assume_false(
+                        PropertyClass::Panic,
+                        &msg,
+                        caller_loc,
+                    ),'''),
+    ('the scan of a contract that permits a panic misses panics_only_if', CA,
+     'Ok(KaniFunction::Model(KaniModel::SetPanicsOnlyIf | KaniModel::SetPanicsIf))',
+     'Ok(KaniFunction::Model(KaniModel::SetPanicsIf))'),
+    ('the contract macros call the setter of panics_if from a nested closure', CK,
+     'kani::internal::set_panics_if(__kani_panics_if_cond);',
+     '(|| kani::internal::set_panics_if(__kani_panics_if_cond))();'),
+    ('the scan of a contract that permits a panic fails open without the target\'s body', CA,
+     'let Some(body) = fn_def_body_without_tail_calls(tcx, target) else { return true };',
+     'let Some(body) = fn_def_body_without_tail_calls(tcx, target) else { return false };'),
+    ('a fourth way: a panic compiles to an assumption under an environment variable', AS,
+     '        statements.push(self.codegen_assert_assume_false(PropertyClass::Panic, &msg, loc));',
+     '        if std::env::var("KANI_PANIC_ASSUME").is_ok() {\n            statements.push(Stmt::assume(Expr::bool_false(), loc));\n        } else {\n            statements.push(self.codegen_assert_assume_false(PropertyClass::Panic, &msg, loc));\n        }'),
+    ('a safety check becomes a panic (misaligned dereference)', ST,
+     '''                    AssertMessage::MisalignedPointerDereference { .. } => (
+                        "misaligned pointer dereference: address must be a multiple of its type's \\
+                    alignment",
+                        PropertyClass::SafetyCheck,
+                    ),''',
+     '''                    AssertMessage::MisalignedPointerDereference { .. } => (
+                        "misaligned pointer dereference: address must be a multiple of its type's \\
+                    alignment",
+                        PropertyClass::Panic,
+                    ),'''),
+    ('the class of the fail-closed checks is named panic', AS,
+     '''    /// Also makes other properties UNDETERMINED.
+    UnsupportedConstruct,''',
+     '''    /// Also makes other properties UNDETERMINED.
+    #[strum(serialize = "panic")]
+    UnsupportedConstruct,'''),
+    ('the passes\' fail-closed check is an assertion', BD,
+     '        let fn_def = queries.kani_functions()[&KaniHook::UnsupportedCheck.into()];',
+     '        let fn_def = queries.kani_functions()[&KaniHook::Assert.into()];'),
     # Footprint proofs whose conditions or ranges have an effect.
     ('a footprint proof whose conditions have an effect does not fail closed', CA,
      '''        if self.fp_clause_effects {''',
