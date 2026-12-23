@@ -1,3 +1,4 @@
-** GATED: the harness relies on footprint stubs, and this run assumes that panics do not happen (`--prove-safety-only`): the ungated mode counts no footprint proof from such a run
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
 Complete - 1 successfully verified harnesses, 1 failures, 2 total.
 Verification failed for - caller

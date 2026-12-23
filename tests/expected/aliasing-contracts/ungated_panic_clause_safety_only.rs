@@ -3,8 +3,9 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z aliasing-footprints-ungated -Z unstable-options --prove-safety-only --cbmc-args --object-bits 12
 
 //! With `--prove-safety-only`, a panic is an assumption: a precondition that panics cuts the
-//! caller's executions, and a proof's panicking executions are not reported. The ungated mode
-//! counts no footprint proof from such a run: GATED.
+//! caller's executions, and a proof's panicking executions are not reported. The stub's gate
+//! fails where the stub starts, and the ungated mode counts no footprint proof from such a run:
+//! GATED.
 
 fn allowed(k: u8) -> bool {
     assert!(k == 1);
