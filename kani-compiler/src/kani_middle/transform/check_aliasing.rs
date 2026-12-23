@@ -531,6 +531,12 @@ const MSG_LOOP_CONTRACT_PERMITTED_PANIC: &str = "Kani's aliasing checks cannot c
     the program never evaluates the clause";
 const MSG_FP_RECURSION_KEEPS: &str = "Kani's aliasing checks cannot check the footprint of a \
     recursive function that keeps pointers (`returns`, `stores`) or frees memory (`frees`)";
+/// A footprint proof whose conditions or ranges may have an effect (`footprint_clause_effects`).
+const MSG_FP_CLAUSE_EFFECT: &str = "Kani's aliasing checks cannot check this footprint: the \
+    evaluation of its conditions or ranges (those of its `where` clauses too, and the code that \
+    reaches the fields it names) may write memory, assume, allocate, or call a function outside \
+    Rust or without a body, which the program, which never evaluates them, does not do: the proof \
+    evaluates them before the body, which it would then check only in the states they leave";
 const MSG_FP_UNTAGGED_ARG: &str = "Kani's aliasing checks cannot check the footprint of a function \
     with more pointers in its arguments than they pass tags for";
 const MSG_FP_GENERIC: &str = "Kani's aliasing checks cannot check this call that a footprint stub \
@@ -1332,6 +1338,13 @@ impl TransformPass for AliasingPass {
         }
         instrumenter.automatic_footprint = automatic_footprint_target(tcx, instance);
         instrumenter.stub_start = stub_start;
+        // On the code of the proof's closure as the contract macros wrote it: the passes before
+        // this one add the instrumentation of other checks (initialization, for example), whose
+        // writes to their own state are no effect of the footprint's clauses.
+        instrumenter.fp_clause_effects = holds_proof_begin(&body)
+            && instance
+                .body()
+                .is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));
         let first_ghost = body.locals().len();
         instrumenter.run(&mut body, is_harness(instance, tcx) || is_automatic_harness(instance));
         self.loop_ghost_locals = loop_ghost_locals(tcx, &body, first_ghost);
@@ -2957,6 +2970,9 @@ struct Instrumenter<'a, 'tcx> {
     /// The body starts a footprint stub (the replacement closure that holds the stub's start):
     /// in the ungated mode, it returns with `Action::FpEscapeRestore`.
     stub_start: bool,
+    /// The body is a footprint proof's closure whose conditions or ranges may have an effect
+    /// (`footprint_clause_effects`): it fails closed at its entry.
+    fp_clause_effects: bool,
 }
 
 impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
@@ -3030,6 +3046,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             proof_harness: false,
             automatic_footprint: None,
             stub_start: false,
+            fp_clause_effects: false,
         };
         instrumenter.own_closure_fn_ptr = instrumenter.closure_fn_ptr_target(body, instance);
         instrumenter
@@ -4025,6 +4042,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         // whether or not the loop runs (`loop_contract_effects`).
         if loop_effects {
             let msg = MSG_LOOP_CONTRACT_EFFECT.to_string();
+            self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
+        }
+        // A footprint proof whose conditions or ranges may have an effect fails closed where its
+        // closure starts (`footprint_clause_effects`).
+        if self.fp_clause_effects {
+            let msg = MSG_FP_CLAUSE_EFFECT.to_string();
             self.insert(body, Action::Unsupported { msg }, &mut source, InsertPosition::Before);
         }
         // In a unit where a panic may end an execution without a failure, any loop contract: a
@@ -17323,6 +17346,169 @@ fn loop_contract_present(tcx: TyCtxt, body: &MutableBody) -> bool {
     })
 }
 
+/// Whether one call or drop of `body` (`terminator`, in a region of clause code: `region_effects`,
+/// `footprint_clause_effects`) may have an effect: the clause walk (`stub_clause_effects`) of it
+/// alone, in a body of its own with the function's locals, where no pointer argument counts as
+/// pointing into a frame the walk visits. A panic is no effect: Kani reports it as a failure.
+fn clause_call_effects(tcx: TyCtxt, body: &MutableBody, terminator: &Terminator) -> bool {
+    let source_info = terminator.source_info.clone();
+    let span = source_info.span;
+    let kind = match &terminator.kind {
+        // A panic, which Kani reports as a failure (the check of the invariant of a loop with
+        // `prev` is an `assert!`).
+        TerminatorKind::Call { func, .. }
+            if fn_def(body, func)
+                .and_then(|(def, args)| Instance::resolve(def, &args).ok())
+                .is_some_and(|instance| {
+                    crate::kani_middle::is_panic_function(
+                        tcx,
+                        instance,
+                        &instance.name(),
+                        crate::kani_middle::attributes::fn_marker(instance.def).as_ref(),
+                    )
+                }) =>
+        {
+            return false;
+        }
+        TerminatorKind::Call { func, args, destination, .. } => TerminatorKind::Call {
+            func: func.clone(),
+            args: args.clone(),
+            destination: destination.clone(),
+            target: Some(1),
+            unwind: UnwindAction::Continue,
+        },
+        TerminatorKind::Drop { place, .. } => {
+            TerminatorKind::Drop { place: place.clone(), target: 1, unwind: UnwindAction::Continue }
+        }
+        _ => return false,
+    };
+    let alone = Body::new(
+        vec![
+            BasicBlock {
+                statements: vec![],
+                terminator: Terminator { kind, source_info: source_info.clone() },
+            },
+            BasicBlock {
+                statements: vec![],
+                terminator: Terminator { kind: TerminatorKind::Return, source_info },
+            },
+        ],
+        body.locals().to_vec(),
+        body.arg_count(),
+        vec![],
+        None,
+        span,
+    );
+    stub_clause_effects(tcx, &alone)
+}
+
+/// Whether the code that a footprint proof runs before it simulates the footprint may change or
+/// cut the executions in which the proof checks the body (`MSG_FP_CLAUSE_EFFECT`). That code lies
+/// between the proof's first two marks (`footprint_mark(0)` and `footprint_mark(1)`, which only
+/// the proof's own closure holds): there the contract macros evaluate the footprint's conditions,
+/// the bounds of its ranges and of its keeps' `where` clauses, and the holders of its field
+/// sources, and take the addresses of its statics and stored places. The program never runs that
+/// code, and the proof runs it in specification mode, where the checks see nothing: a condition
+/// that sets `*p = 0` would leave the body only the executions in which `*p` is 0. The code runs
+/// from the target of the first mark up to the block of the second, whose statements count.
+/// - Its statements are the macros' own: they write the code's own locals (the values of the
+///   conditions and ranges, the holders, the guards of the clauses' brackets and their drop
+///   flags), without a dereference. A write through a dereference, or to an argument or the
+///   return place of the closure, and a copy into memory are effects.
+/// - The user's code runs in its calls: the closure of each condition and bound, and a `Deref`
+///   that a field source reaches its field through. A call or drop whose place is not such a
+///   local, or whose walk on its own (`clause_call_effects`, the clause walk) finds an effect,
+///   other than a panic, is one: a write outside the walk's frames, `kani::assume`, a call of a
+///   foreign function, of one without a body or through a pointer, inline assembly, a loop with a
+///   contract. Kani's footprint hooks have empty bodies.
+///
+/// A body with the first mark fails closed unless it holds each of the two marks once.
+fn footprint_clause_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
+    use crate::kani_middle::clause_exits::successors;
+    let blocks = body.blocks();
+    let mut begins = vec![];
+    let mut ends = vec![];
+    for (index, block) in blocks.iter().enumerate() {
+        let TerminatorKind::Call { func, args, target, .. } = &block.terminator.kind else {
+            continue;
+        };
+        if !direct_callee(body, func).is_some_and(|instance| {
+            KaniFunction::try_from(instance) == Ok(KaniFunction::Model(KaniModel::FootprintMark))
+        }) {
+            continue;
+        }
+        match args.first().and_then(const_uint) {
+            Some(0) => begins.push(*target),
+            Some(1) => ends.push(index),
+            _ => {}
+        }
+    }
+    if begins.is_empty() {
+        return false;
+    }
+    let ([Some(first)], [end]) = (begins.as_slice(), ends.as_slice()) else { return true };
+    let mut in_region = vec![false; blocks.len()];
+    let mut queue = vec![*first];
+    while let Some(index) = queue.pop() {
+        if index == *end || in_region[index] {
+            continue;
+        }
+        in_region[index] = true;
+        queue.extend(successors(&blocks[index].terminator.kind));
+    }
+    // A local of the code's own: no argument nor the return place, and no dereference.
+    let own = |place: &Place| {
+        place.local > body.arg_count()
+            && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+    };
+    for (index, block) in blocks.iter().enumerate() {
+        if !in_region[index] && index != *end {
+            continue;
+        }
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::Assign(place, _) | StatementKind::SetDiscriminant { place, .. } => {
+                    if !own(place) {
+                        return true;
+                    }
+                }
+                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => {
+                    return true;
+                }
+                StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
+                | StatementKind::StorageLive(_)
+                | StatementKind::StorageDead(_)
+                | StatementKind::FakeRead(..)
+                | StatementKind::PlaceMention(_)
+                | StatementKind::AscribeUserType { .. }
+                | StatementKind::Coverage(_)
+                | StatementKind::ConstEvalCounter
+                | StatementKind::Nop => {}
+            }
+        }
+        if !in_region[index] {
+            continue;
+        }
+        match &block.terminator.kind {
+            TerminatorKind::Call { destination: place, .. }
+            | TerminatorKind::Drop { place, .. } => {
+                if !own(place) || clause_call_effects(tcx, body, &block.terminator) {
+                    return true;
+                }
+            }
+            TerminatorKind::InlineAsm { .. } => return true,
+            TerminatorKind::Goto { .. }
+            | TerminatorKind::SwitchInt { .. }
+            | TerminatorKind::Resume
+            | TerminatorKind::Abort
+            | TerminatorKind::Return
+            | TerminatorKind::Unreachable
+            | TerminatorKind::Assert { .. } => {}
+        }
+    }
+    false
+}
+
 /// Whether the code of the regions of loop clauses (the statements of the blocks of `stmts`, and
 /// the terminators of those of `terms`) may write outside the regions' own locals, or calls or
 /// drops something that may (see `loop_contract_effects`).
@@ -17382,61 +17568,7 @@ fn region_effects(tcx: TyCtxt, body: &MutableBody, stmts: &[bool], terms: &[bool
         !outside.contains(&place.local)
             && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
     };
-    // The walk of one call or drop, alone in a body of its own with the function's locals: no
-    // pointer argument counts as pointing into a frame the walk visits.
-    let walk = |terminator: &Terminator| {
-        let source_info = terminator.source_info.clone();
-        let span = source_info.span;
-        let kind = match &terminator.kind {
-            // A panic, which Kani reports as a failure (the check of the invariant of a loop with
-            // `prev` is an `assert!`).
-            TerminatorKind::Call { func, .. }
-                if fn_def(body, func)
-                    .and_then(|(def, args)| Instance::resolve(def, &args).ok())
-                    .is_some_and(|instance| {
-                        crate::kani_middle::is_panic_function(
-                            tcx,
-                            instance,
-                            &instance.name(),
-                            crate::kani_middle::attributes::fn_marker(instance.def).as_ref(),
-                        )
-                    }) =>
-            {
-                return false;
-            }
-            TerminatorKind::Call { func, args, destination, .. } => TerminatorKind::Call {
-                func: func.clone(),
-                args: args.clone(),
-                destination: destination.clone(),
-                target: Some(1),
-                unwind: UnwindAction::Continue,
-            },
-            TerminatorKind::Drop { place, .. } => TerminatorKind::Drop {
-                place: place.clone(),
-                target: 1,
-                unwind: UnwindAction::Continue,
-            },
-            _ => return false,
-        };
-        let alone = Body::new(
-            vec![
-                BasicBlock {
-                    statements: vec![],
-                    terminator: Terminator { kind, source_info: source_info.clone() },
-                },
-                BasicBlock {
-                    statements: vec![],
-                    terminator: Terminator { kind: TerminatorKind::Return, source_info },
-                },
-            ],
-            body.locals().to_vec(),
-            body.arg_count(),
-            vec![],
-            None,
-            span,
-        );
-        stub_clause_effects(tcx, &alone)
-    };
+    let walk = |terminator: &Terminator| clause_call_effects(tcx, body, terminator);
     for (index, block) in blocks.iter().enumerate() {
         if !stmts[index] {
             continue;
@@ -18126,6 +18258,21 @@ fn holds_stub_start(body: &MutableBody) -> bool {
                 KaniFunction::try_from(instance)
                     == Ok(KaniFunction::Model(KaniModel::FootprintMark))
             }) && args.first().and_then(const_uint) == Some(3)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `body` holds the start of a footprint proof (`footprint_mark(0)`), which only the proof's
+/// own closure holds: the unreachable body that Kani gives a contract closure the unit does not use
+/// (`FunctionWithContractPass`) does not.
+fn holds_proof_begin(body: &MutableBody) -> bool {
+    body.blocks().iter().any(|block| match &block.terminator.kind {
+        TerminatorKind::Call { func, args, .. } => {
+            direct_callee(body, func).is_some_and(|instance| {
+                KaniFunction::try_from(instance)
+                    == Ok(KaniFunction::Model(KaniModel::FootprintMark))
+            }) && args.first().and_then(const_uint) == Some(0)
         }
         _ => false,
     })

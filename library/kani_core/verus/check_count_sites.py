@@ -93,8 +93,9 @@ cost edit) can make the gate pass where the theorem does not hold. This script p
      written outside include the arguments, the return place, call destinations and inline
      assembly outputs; a statement outside that is a region's own, span included, is the loop
      transformation's copy of it), a copy into memory, inline assembly, and a call or drop whose place is not
-     such a local or whose walk on its own (the clause walk) finds an effect, other than a panic,
-     are effects; its match over statements lists every kind, and its match over terminators too.
+     such a local or whose walk on its own (`clause_call_effects`, the clause walk) finds an effect,
+     other than a panic, are effects; its match over statements lists every kind, and its match
+     over terminators too.
  18. A footprint range's elements hold values of their type where the proof covered them with values
      only: in the ungated mode, the stub's placement item (phase 1) of a range of elements or bytes
      whose elements have invalid byte patterns, through any source but a raw pointer argument of
@@ -198,7 +199,10 @@ DIGESTS = {
     'try_from_ty': 'c9418587cfebd412c94456508d9c09b829f471360746fcf1ae58c992135c9281',
     'niche_payload_is_single_range': '1760ca17dd7b5e28b555d349321d32679a5d336d820b753cf9b604f75ec7207f',
     'loop_contract_effects': '43646c14a658dce5169329ceb44e7b230109ad3a4d76cd779bc4b6d09535a381',
-    'region_effects': '1b77094e1bb53b6f4605e0086a19f0e6e947d8823462e193b58fc954a4587ac7',
+    'region_effects': '1d2307fd647715106eaccb104731965d32d85232e60876edde28543547eaa785',
+    'clause_call_effects': '0ade7128a1d02d3ff9c57d00bd50ed14aae96b2920fcc856426d92fb76bea90d',
+    # The code a footprint proof runs before its simulation (rule 24).
+    'footprint_clause_effects': 'a8fd24f8ada395219f92e11261bac9cc451aefaa0d9613d9fea3d7235f64d45b',
     'successors': '69e476a96ac720c4737caca88a81c075c3ee0605004b92b4796d598a610b3ced',
 }
 
@@ -893,7 +897,7 @@ def main(root):
             'constant.const_.eval_target_usize().is_ok_and(|id| id % CLAUSE_KINDS != 0) } _ => true, }, '
             '_ => false, } }) }'):
         errors.append('check_aliasing.rs: loop_contract_present misses a loop contract')
-    for name in ('loop_contract_effects', 'region_effects'):
+    for name in ('loop_contract_effects', 'region_effects', 'clause_call_effects'):
         body_code = one(ca_fns, name, errors, 'check_aliasing.rs')
         if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
             errors.append(f'check_aliasing.rs: {name} is not the reviewed text (its digest differs)')
@@ -1103,12 +1107,49 @@ def main(root):
                 errors.append(f'{path}: {name} is not the reviewed text (its digest differs): check '
                               'panic_not_failure against the ways it makes a panic no failure')
 
+    # 24. A footprint proof whose conditions or ranges may have an effect fails closed: for every
+    # body that holds the proof's start (`holds_proof_begin`), the pass computes
+    # `footprint_clause_effects` (the code from the proof's mark 0 to its mark 1, by digest) on the
+    # body that rustc built, without the instrumentation of the passes before it, or fails closed
+    # without one, and, where it holds, puts `Action::Unsupported` at the function's entry; the
+    # contract macros put the conditions, ranges and holders (the prepass) between those two marks,
+    # which only the proof's closure holds.
+    if 'instrumenter.fp_clause_effects = holds_proof_begin(&body) && instance .body() ' \
+            '.is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));' \
+            not in ca or \
+            'if self.fp_clause_effects { let msg = MSG_FP_CLAUSE_EFFECT.to_string(); self.insert(body, ' \
+            'Action::Unsupported { msg }, &mut source, InsertPosition::Before); }' not in ca:
+        errors.append('check_aliasing.rs: a footprint proof whose conditions or ranges have an effect '
+                      'does not fail closed at its entry')
+    hpb = one(ca_fns, 'holds_proof_begin', errors, 'check_aliasing.rs')
+    if hpb is not None and hpb != (
+            '{ body.blocks().iter().any(|block| match &block.terminator.kind { TerminatorKind::Call { '
+            'func, args, .. } => { direct_callee(body, func).is_some_and(|instance| { '
+            'KaniFunction::try_from(instance) == Ok(KaniFunction::Model(KaniModel::FootprintMark)) }) '
+            '&& args.first().and_then(const_uint) == Some(0) } _ => false, }) }'):
+        errors.append('check_aliasing.rs: holds_proof_begin misses the start of a footprint proof')
+    fce = one(ca_fns, 'footprint_clause_effects', errors, 'check_aliasing.rs')
+    if fce is not None and hashlib.sha256(fce.encode()).hexdigest() != DIGESTS['footprint_clause_effects']:
+        errors.append('check_aliasing.rs: footprint_clause_effects is not the reviewed text (its digest '
+                      'differs)')
+    ck = code(read('library/kani_macros/src/sysroot/contracts/check.rs'))
+    if not in_order(ck, ('let begin = mark(0);', 'let prepass = footprint.prepass();',
+                         'let sim_end = mark(1);',
+                         '#begin #statics #prepass #sources #sim #sim_end')):
+        errors.append('check.rs: the proof does not evaluate the footprint\'s conditions and ranges '
+                      'between its marks 0 and 1')
+    marks = sum(code(read(os.path.join('library/kani_macros/src/sysroot/contracts', name))).count(m)
+                for name in os.listdir(os.path.join(root, 'library/kani_macros/src/sysroot/contracts'))
+                if name.endswith('.rs') for m in ('mark(0)', 'mark(1)'))
+    if marks != 2:
+        errors.append(f'contracts: the marks 0 and 1 occur {marks} times, not once each in the proof')
+
     for e in errors:
         print(e)
     if not errors:
         print('the placement, extent, gate, separate-case, store, walk, clause, harness-start, '
               'loop-head, initial-data, record, havoc, input, loop-clause, range, value, argument, '
-              'result, exact-set and panic sites hold')
+              'result, exact-set, panic and proof-clause sites hold')
     return 1 if errors else 0
 
 

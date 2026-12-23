@@ -389,6 +389,48 @@ MUTANTS = [
     ('the check of a range reads its first element only', FP,
      '''            let index: usize = super::any_raw();''',
      '''            let index: usize = first;'''),
+    # Footprint proofs whose conditions or ranges have an effect.
+    ('a footprint proof whose conditions have an effect does not fail closed', CA,
+     '''        if self.fp_clause_effects {''',
+     '''        if false && self.fp_clause_effects {'''),
+    ('a footprint proof is walked only where its body is missing', CA,
+     '''                .is_none_or(|original| footprint_clause_effects(tcx, &MutableBody::from(original)));''',
+     '''                .is_none();'''),
+    ('the start of a footprint proof is the stub\'s', CA,
+     '''            }) && args.first().and_then(const_uint) == Some(0)''',
+     '''            }) && args.first().and_then(const_uint) == Some(3)'''),
+    ('the proof-clause walk does not walk the calls', CA,
+     '''                if !own(place) || clause_call_effects(tcx, body, &block.terminator) {''',
+     '''                if !own(place) {'''),
+    ('the proof-clause walk allows a write through a pointer', CA,
+     '''        place.local > body.arg_count()
+            && !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))''',
+     '''        place.local > body.arg_count()'''),
+    ('the proof-clause walk covers only the first block', CA,
+     '''        queue.extend(successors(&blocks[index].terminator.kind));
+    }
+    // A local of the code's own''',
+     '''    }
+    // A local of the code's own'''),
+    ('a call walk finds no effect', CA,
+     '''    stub_clause_effects(tcx, &alone)
+}''',
+     '''    let _ = alone;
+    false
+}'''),
+    ('the proof evaluates its conditions after its simulation', 'library/kani_macros/src/sysroot/contracts/check.rs',
+     '''                    #begin
+                    #statics
+                    #prepass
+                    #sources
+                    #sim
+                    #sim_end''',
+     '''                    #begin
+                    #statics
+                    #sources
+                    #sim
+                    #sim_end
+                    #prepass'''),
     # Loop contracts whose clauses have an effect.
     ('a function with a loop whose contract has an effect does not fail closed', CA,
      '''        if loop_effects {''',
