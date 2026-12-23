@@ -1260,7 +1260,10 @@ macro_rules! kani_aliasing_footprint {
             let f = wfp!();
             let s = wfp_m!();
             let thin = ptr as *const u8;
-            if super::mem::pointer_object(thin) != s.tracked_object_id {
+            // A null pointer is a pointer of no allocation: the body cannot access memory through
+            // it without a failure of Kani's pointer checks, so the placement does not depend on
+            // it, also where the tracked object is the null object.
+            if thin.is_null() || super::mem::pointer_object(thin) != s.tracked_object_id {
                 return;
             }
             let size = match super::mem::checked_size_of_raw(ptr) {
@@ -1495,7 +1498,8 @@ macro_rules! kani_aliasing_footprint {
         /// One pointer of the arguments of that call, as the placement check gets it
         /// (`watched_fp_arg`): if it points into the tracked object, the extent check counts it,
         /// with its pointee's bytes and alignment, whether the generated pointer harness makes it
-        /// (`generated`), and whether it is aligned as that harness's pointers are.
+        /// (`generated`), and whether it is aligned as that harness's pointers are. A null
+        /// pointer, which points into no allocation, it skips, as the placement check does.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedFpExtentArgModel"]
         fn watched_fp_extent_arg<T: MetaSized>(ptr: *const T, generated: bool, align: usize) {
@@ -1507,6 +1511,9 @@ macro_rules! kani_aliasing_footprint {
                 return;
             }
             let thin = ptr as *const u8;
+            if thin.is_null() {
+                return;
+            }
             let obj = super::mem::pointer_object(thin);
             let k = f.e_all as usize;
             if k < FP_MAX_SEP {
@@ -2119,6 +2126,11 @@ macro_rules! kani_aliasing_footprint {
         #[kanitool::fn_marker = "WatchedFpSepModel"]
         fn watched_fp_sep<T: MetaSized>(ptr: *const T) {
             let f = wfp!();
+            // A null pointer points into no allocation, so no other pointer shares one with it,
+            // and the placement check of the stubs does not count it (`watched_fp_arg`).
+            if (ptr as *const u8).is_null() {
+                return;
+            }
             if f.sep_n as usize >= FP_MAX_SEP {
                 f.sep_ok = false;
                 return;

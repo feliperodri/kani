@@ -15,8 +15,9 @@ cost edit) can make the gate pass where the theorem does not hold. This script p
      paths are incomplete (`flat_paths_complete`, and `prov_complete` without unions in the
      ungated mode) as an unknown pointer.
   2. `watched_fp_arg` counts every pointer into the tracked object: it returns early only in
-     specification mode, for a pointer into another object, and, after marking the placement
-     unknown, for a pointee of unknown size.
+     specification mode, for a pointer into another object or a null pointer, and, after marking
+     the placement unknown, for a pointee of unknown size; `watched_fp_extent_arg` skips the same
+     null pointers, before it records any pointer's object.
   3. `watched_fp_args_end` covers a placement only for a known one with at most one pointer, or
      generated within the window; `watched_fp_extent_end` asks its count to be the placement
      check's, and every other condition of its formula.
@@ -24,7 +25,8 @@ cost edit) can make the gate pass where the theorem does not hold. This script p
      first stub, no pointer made from an integer, no havocked loop head, no head of a loop with a
      contract), the covered placement, the extent check, and the depth.
   5. The proof's separate check (`watched_fp_sep`) fails for two pointers into one object, a
-     pointer into a global, a pointee of unknown size, and more pointers than it holds;
+     pointer into a global, a pointee of unknown size, and more pointers than it holds, and skips
+     only a null pointer;
      `fp_sep_tight` asks an allocation that starts at the pointer and ends where its pointee or
      the footprint's last range in it ends, and never holds for an empty one.
   6. The compiler covers, at the proof's return, an execution with the harness's own pointers
@@ -413,7 +415,7 @@ def main(root):
         returns = re.findall(r'\breturn\b', arg)
         if len(returns) != 3 or not in_order(arg, [
                 'if wfp_calls!(spec) != 0 { return; }',
-                'if super::mem::pointer_object(thin) != s.tracked_object_id { return; }',
+                'if thin.is_null() || super::mem::pointer_object(thin) != s.tracked_object_id { return; }',
                 'let size = match super::mem::checked_size_of_raw(ptr) { Some(size) => size, '
                 'None => { f.a_unknown = true; return; } };',
                 'f.a_count = core::intrinsics::saturating_add(f.a_count, 1); '
@@ -421,6 +423,16 @@ def main(root):
                 'f.a_known = f.a_known & (tag <= 0xE0);']):
             errors.append('aliasing_footprint.rs: watched_fp_arg does not count every pointer '
                           'into the tracked object')
+    # The extent check skips the same null pointers, and no other pointer before it records the
+    # pointer's object.
+    ext = one(fp_fns, 'watched_fp_extent_arg', errors, 'aliasing_footprint.rs')
+    if ext is not None and not in_order(ext, [
+            '{ if wfp_calls!(spec) != 0 { return; } let f = wfp!(); if !f.e_begun { return; } '
+            'let thin = ptr as *const u8; if thin.is_null() { return; } '
+            'let obj = super::mem::pointer_object(thin);',
+            'if obj != wfp_m!().tracked_object_id { return; }']):
+        errors.append('aliasing_footprint.rs: watched_fp_extent_arg skips other pointers than the '
+                      'placement check')
 
     # 3. The placement and extent checks' ends.
     end = one(fp_fns, 'watched_fp_args_end', errors, 'aliasing_footprint.rs')
@@ -461,15 +473,17 @@ def main(root):
 
     # 5. The proof's separate check.
     sep = one(fp_fns, 'watched_fp_sep', errors, 'aliasing_footprint.rs')
-    if sep is not None and not in_order(sep, [
+    if sep is not None and (len(re.findall(r'\breturn\b', sep)) != 2 or not in_order(sep, [
+            '{ let f = wfp!(); if (ptr as *const u8).is_null() { return; } '
             'if f.sep_n as usize >= FP_MAX_SEP { f.sep_ok = false; return; }',
             'if fp_sep_seen(&f.sep_objs, f.sep_n, obj) { f.sep_ok = false; }',
             'if super::mem::is_global_object(obj) { f.sep_ok = false; }',
             'match super::mem::checked_size_of_raw(ptr) { Some(size) => f.sep_size[k] = size, '
             'None => f.sep_ok = false, }',
-            'f.sep_n = f.sep_n + 1;']):
+            'f.sep_n = f.sep_n + 1;'])):
         errors.append('aliasing_footprint.rs: watched_fp_sep accepts two pointers into one object, '
-                      'a pointer into a global, or an unknown size')
+                      'a pointer into a global, or an unknown size, or skips a pointer other than '
+                      'the null one')
     tight = one(fp_fns, 'fp_sep_tight', errors, 'aliasing_footprint.rs')
     if tight is not None and tight != (
             '{ if k >= f.sep_n as usize { return true; } let obj = f.sep_objs[k]; let size = '

@@ -75,6 +75,26 @@ MUTANTS = [
                 Some(size) => size,
                 None => {
                     f.a_unknown = true;'''),
+    ('the placement check skips more pointers than the null one', FP,
+     '''            if thin.is_null() || super::mem::pointer_object(thin) != s.tracked_object_id {''',
+     '''            if (thin as usize) < 4096 || super::mem::pointer_object(thin) != s.tracked_object_id {'''),
+    ('the extent check counts the null pointers', FP,
+     '''            let thin = ptr as *const u8;
+            if thin.is_null() {
+                return;
+            }
+            let obj = super::mem::pointer_object(thin);''',
+     '''            let thin = ptr as *const u8;
+            let obj = super::mem::pointer_object(thin);'''),
+    ('the separate check skips the pointers of the first allocation', FP,
+     '''            if (ptr as *const u8).is_null() {
+                return;
+            }
+            if f.sep_n as usize >= FP_MAX_SEP {''',
+     '''            if (ptr as *const u8).is_null() || super::mem::pointer_object(ptr as *const u8) == 1 {
+                return;
+            }
+            if f.sep_n as usize >= FP_MAX_SEP {'''),
     ('an argument word counts nothing', FP,
      '''            if super::mem::pointer_object(ptr) == wfp_m!().tracked_object_id {
                 wfp!().a_unknown = true;
