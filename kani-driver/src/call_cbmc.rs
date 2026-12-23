@@ -682,7 +682,14 @@ impl VerificationResult {
         }
     }
 
-    pub fn render(&self, output_format: &OutputFormat, should_panic: bool) -> String {
+    /// The harness's result as Kani prints it; `ungated` is whether the run is in the ungated mode
+    /// of footprint contracts (`-Z aliasing-footprints-ungated`), which words a GATED result.
+    pub fn render(
+        &self,
+        output_format: &OutputFormat,
+        should_panic: bool,
+        ungated: bool,
+    ) -> String {
         match &self.results {
             Ok(results) => {
                 let status = self.status;
@@ -697,9 +704,17 @@ impl VerificationResult {
                         should_panic,
                         failed_properties,
                         show_checks,
+                        ungated,
                     )
                 } else {
-                    format_result(results, status, should_panic, failed_properties, show_checks)
+                    format_result(
+                        results,
+                        status,
+                        should_panic,
+                        failed_properties,
+                        show_checks,
+                        ungated,
+                    )
                 };
                 if self.ignored_quantifiers > 0 {
                     let error = ignored_quantifiers_error(self.ignored_quantifiers);
@@ -983,7 +998,8 @@ pub(crate) mod tests {
         assert_eq!(result.status, VerificationStatus::Failure);
         assert_eq!(result.runtime, Duration::from_secs(3));
         for format in [OutputFormat::Regular, OutputFormat::Terse] {
-            let rendered = console::strip_ansi_codes(&result.render(&format, false)).to_string();
+            let rendered =
+                console::strip_ansi_codes(&result.render(&format, false, false)).to_string();
             assert!(
                 rendered.contains("goto-instrument ran out of memory (exit status 6)"),
                 "{rendered}"
@@ -992,7 +1008,8 @@ pub(crate) mod tests {
             assert!(rendered.contains("The harness was not verified."), "{rendered}");
             assert!(rendered.contains("additional memory"), "{rendered}");
             // A should_panic harness whose model could not be prepared did not panic either.
-            let rendered = console::strip_ansi_codes(&result.render(&format, true)).to_string();
+            let rendered =
+                console::strip_ansi_codes(&result.render(&format, true, false)).to_string();
             assert!(rendered.contains("VERIFICATION:- FAILED"), "{rendered}");
         }
     }
@@ -1366,8 +1383,8 @@ pub(crate) mod tests {
                 compare_fixture(&bytes, 10).map(|output| fixture_verification(output, &format));
             assert_eq!(streamed.status, VerificationStatus::Failure);
             assert_eq!(streamed.results.as_ref().unwrap(), buffered.results.as_ref().unwrap());
-            let rendered = streamed.render(&format, false);
-            assert_eq!(rendered, buffered.render(&format, false));
+            let rendered = streamed.render(&format, false, false);
+            assert_eq!(rendered, buffered.render(&format, false, false));
             assert_eq!(rendered.contains("Check 1:"), matches!(format, OutputFormat::Regular));
             assert!(rendered.contains("1 of 2 cover properties satisfied"));
             assert!(rendered.contains("Failed Checks: failed check"));
@@ -1452,7 +1469,7 @@ pub(crate) mod tests {
         assert_eq!(result.status, VerificationStatus::Failure);
         assert!(matches!(result.results, Err(ExitStatus::IncompleteResults(0))));
         // The message must not call an exit status of 0 a failure.
-        let message = result.render(&OutputFormat::Regular, false);
+        let message = result.render(&OutputFormat::Regular, false, false);
         assert!(message.contains("CBMC did not finish reporting its results (exit status 0)"));
         assert!(!message.contains("CBMC failed with status"));
 

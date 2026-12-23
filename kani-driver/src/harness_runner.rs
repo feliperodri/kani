@@ -615,7 +615,11 @@ impl KaniSession {
                 self.write_output_to_file(result, harness);
             }
 
-            let output = result.render(&self.args.output_format(), harness.attributes.should_panic);
+            let output = result.render(
+                &self.args.output_format(),
+                harness.attributes.should_panic,
+                self.footprints_ungated(),
+            );
 
             if rayon::current_num_threads() > 1 {
                 self.emit_line(&prefix_thread_lines(&output, thread_index));
@@ -640,6 +644,15 @@ impl KaniSession {
         }
     }
 
+    /// Whether the run is in the ungated mode of footprint contracts
+    /// (`-Z aliasing-footprints-ungated`).
+    fn footprints_ungated(&self) -> bool {
+        self.args
+            .common_args
+            .unstable_features
+            .contains(kani_metadata::UnstableFeature::AliasingFootprintsUngated)
+    }
+
     fn should_print_output(&self) -> bool {
         !self.args.common_args.quiet && self.args.output_format() != OutputFormat::Old
     }
@@ -652,7 +665,11 @@ impl KaniSession {
 
         std::fs::create_dir_all(prefix).unwrap();
         let mut file = File::create(&file_name).unwrap();
-        let file_output = result.render(&OutputFormat::Regular, harness.attributes.should_panic);
+        let file_output = result.render(
+            &OutputFormat::Regular,
+            harness.attributes.should_panic,
+            self.footprints_ungated(),
+        );
 
         if let Err(e) = writeln!(file, "{file_output}") {
             eprintln!(

@@ -300,6 +300,7 @@ pub fn format_result(
     should_panic: bool,
     failed_properties: FailedProperties,
     show_checks: bool,
+    ungated: bool,
 ) -> String {
     let mut result_str = String::new();
     let mut number_checks_failed = 0;
@@ -468,7 +469,7 @@ pub fn format_result(
     };
     let overall_result = format!("\nVERIFICATION:- {verification_result}{should_panic_info}\n");
     result_str.push_str(&overall_result);
-    if let Some(message) = gated_message(properties) {
+    if let Some(message) = gated_message(properties, ungated) {
         result_str.push_str(&message);
     }
 
@@ -495,9 +496,11 @@ pub fn format_result(
 const FOOTPRINT_GATE_CLASS: &str = "aliasing_footprint_gate";
 
 /// If every failed check is a footprint gate check (`-Z aliasing-footprints`) and every other
-/// check was decided, the status GATED: the harness would verify once footprint stubs are proved
-/// sound. Still a failed verification.
-fn gated_message(properties: &[Property]) -> Option<String> {
+/// check was decided, the status GATED, still a failed verification. In the gated mode the harness
+/// would verify once footprint stubs are proved sound. In the ungated mode
+/// (`-Z aliasing-footprints-ungated`) they are, and a gate check fails where a call does not meet
+/// the conditions of that proof; the gate checks' messages say which calls, and why.
+fn gated_message(properties: &[Property], ungated: bool) -> Option<String> {
     let failed: Vec<&Property> =
         properties.iter().filter(|prop| prop.status == CheckStatus::Failure).collect();
     let undecided = properties.iter().any(|prop| {
@@ -508,9 +511,16 @@ fn gated_message(properties: &[Property]) -> Option<String> {
         && footprint_failures(properties).is_empty()
         && failed.iter().all(|prop| prop.property_class() == FOOTPRINT_GATE_CLASS))
     .then(|| {
-        "** GATED: the only failed checks are footprint gate checks: the harness relies on \
-         footprint stubs of the aliasing checks, which are not proved sound yet.\n"
-            .to_string()
+        if ungated {
+            "** GATED: the only failed checks are footprint gate checks: the conditions under \
+             which the footprint stubs are proved sound did not hold at some of the harness's \
+             calls (the gate checks' messages say at which calls, and why).\n"
+                .to_string()
+        } else {
+            "** GATED: the only failed checks are footprint gate checks: the harness relies on \
+             footprint stubs of the aliasing checks, which are not proved sound yet.\n"
+                .to_string()
+        }
     })
 }
 
@@ -605,12 +615,19 @@ pub fn format_coverage(
     should_panic: bool,
     failed_properties: FailedProperties,
     show_checks: bool,
+    ungated: bool,
 ) -> String {
     let (_coverage_checks, non_coverage_checks): (Vec<Property>, Vec<Property>) =
         properties.iter().cloned().partition(|x| x.property_class() == "code_coverage");
 
-    let verification_output =
-        format_result(&non_coverage_checks, status, should_panic, failed_properties, show_checks);
+    let verification_output = format_result(
+        &non_coverage_checks,
+        status,
+        should_panic,
+        failed_properties,
+        show_checks,
+        ungated,
+    );
     let cov_results_intro = "Source-based code coverage results:";
     let result = format!("{verification_output}\n{cov_results_intro}\n\n{cov_results}");
 
@@ -1161,6 +1178,25 @@ mod tests {
         cover_in(None, fn_name, description, status)
     }
 
+    /// A harness whose only failed check is a footprint gate check is GATED. The line says, in the
+    /// gated mode, that footprint stubs are not proved sound yet, and in the ungated mode, where
+    /// they are, that the conditions of the proof did not hold at some call.
+    #[test]
+    fn gated_line_names_the_mode() {
+        let mut gate = cover("caller", "Footprint stub used", CheckStatus::Failure);
+        gate.property_id.class = FOOTPRINT_GATE_CLASS.to_string();
+        let gated = gated_message(&[gate.clone()], false).unwrap();
+        assert!(gated.contains("which are not proved sound yet"), "{gated}");
+        let ungated = gated_message(&[gate.clone()], true).unwrap();
+        assert!(
+            ungated.contains("the conditions under which the footprint stubs are proved sound")
+        );
+        assert!(!ungated.contains("not proved sound yet"), "{ungated}");
+        let mut other = gate.clone();
+        other.property_id.class = "assertion".to_string();
+        assert!(gated_message(&[gate, other], true).is_none());
+    }
+
     /// Only the internal cover of an automatic harness, whose location has no file, is
     /// recognized as such. A user cover with its text is a user cover, and it does not hide the
     /// vacuity of a contract harness.
@@ -1221,6 +1257,7 @@ mod tests {
             VerificationStatus::Success,
             false,
             FailedProperties::None,
+            false,
             false,
         );
         assert!(result.contains("1 of 1 cover properties satisfied"), "{result}");
