@@ -195,7 +195,7 @@ DIGESTS = {
     'verification_outcome_from_properties': '34464e0a7f6d1ef756cebf5bfd7340ac0a581ab335d7faf83d1edc32d9555923',
     'valid_value_body': '3fbc7c6cf2add3ec8e490a1f8a09364392fb5f3425fd367090937916be0e75b8',
     'build_limits': 'd5698a0376f9d3022d0b81d16343731b849701a835e1af5bb5363c32abb9d170',
-    'validity_exact': 'a02924ee74054291ea3c84b9b4fd4b796d9c6d391025f755853dbda64465469d',
+    'validity_exact': '519e046ff28466275a739b3cd482475c8560ea31750e13873e4766191da956d7',
     'enum_validity_exact': 'b39f992c74e1a9a5beb58516d56b7a10125b2db21fc66980cbf39fa0366bf276',
     'ty_validity_per_offset': 'f3d12c8a2174b49a35ffe95cb7ecefa3de04ea981ee7ff7a63bf82717f892647',
     'try_from_ty': 'c9418587cfebd412c94456508d9c09b829f471360746fcf1ae58c992135c9281',
@@ -237,10 +237,13 @@ VE_PRELUDE = (
     "rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field_ty)) }; let thin = |pointee: "
     "rustc_middle::ty::Ty<'tcx>| { rustc_internal::stable(pointee).layout().is_ok_and(|layout| "
     "layout.shape().is_sized()) || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str)) }; "
+    "let inhabited = |pointee: rustc_middle::ty::Ty<'tcx>| { "
+    "tcx.layout_of(typing_env.as_query_input(pointee)) .is_ok_and(|layout| !layout.is_uninhabited()) }; "
     "match internal.kind() {")
 VE_ARMS = [
     ('scalars', 'K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,'),
-    ('thin raw pointers and references', 'K::RawPtr(pointee, _) | K::Ref(_, pointee, _) => thin(*pointee),'),
+    ('thin raw pointers', 'K::RawPtr(pointee, _) => thin(*pointee),'),
+    ('thin references, to an inhabited type only', 'K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),'),
     ('function pointers', 'K::FnPtr(..) => true,'),
     ('pattern types', 'K::Pat(base, _) => match base.kind() { K::Int(_) | K::Uint(_) => true, '
                       'K::RawPtr(pointee, _) => thin(*pointee), _ => false, },'),
@@ -251,9 +254,10 @@ VE_ARMS = [
     ('closures', 'K::Closure(_, args) => { args.as_closure().upvar_tys().iter().all(|field| { '
                  'validity_exact(tcx, stable(Unnormalized::new(field)), depth + 1, lengths) }) }'),
     ('unions', 'K::Adt(def, _) if def.is_union() => true,'),
-    ('structs, transparent wrappers included', 'K::Adt(def, args) if def.is_struct() => def .all_fields() '
-                                               '.all(|field| validity_exact(tcx, stable(field.ty(tcx, *args)), '
-                                               'depth + 1, lengths)),'),
+    ('structs, transparent wrappers included, and a Box to an inhabited type only',
+     'K::Adt(def, args) if def.is_struct() => { (!def.is_box() || inhabited(args.type_at(0))) && '
+     'def.all_fields().all(|field| { validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths) '
+     '}) }'),
     ('enums', 'K::Adt(def, args) if def.is_enum() => { enum_validity_exact(tcx, ty, *def, *args, depth, '
               'lengths) }'),
     ('every other kind (uninhabited, unsized, dyn, function items, coroutines)',

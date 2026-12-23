@@ -459,6 +459,13 @@ MUTANTS = [
     ('the passes\' fail-closed check is an assertion', BD,
      '        let fn_def = queries.kani_functions()[&KaniHook::UnsupportedCheck.into()];',
      '        let fn_def = queries.kani_functions()[&KaniHook::Assert.into()];'),
+    # References to uninhabited types are no values.
+    ('a reference to an uninhabited type counts as a value', CA,
+     '        K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),',
+     '        K::Ref(_, pointee, _) => thin(*pointee),'),
+    ('a Box of an uninhabited type counts as a value', CA,
+     '            (!def.is_box() || inhabited(args.type_at(0)))',
+     '            (!def.is_box() || true)'),
     # Footprint proofs whose conditions or ranges have an effect.
     ('a footprint proof whose conditions have an effect does not fail closed', CA,
      '''        if self.fp_clause_effects {''',
@@ -874,10 +881,10 @@ MUTANTS = [
         }''',
      '''        K::Closure(..) => true,'''),
     ('a transparent wrapper (a struct of one field) counts as exact whatever its field', CA,
-     '''        K::Adt(def, args) if def.is_struct() => def
-            .all_fields()''',
-     '''        K::Adt(def, args) if def.is_struct() => def.all_fields().count() == 1 || def
-            .all_fields()'''),
+     '''            (!def.is_box() || inhabited(args.type_at(0)))
+                && def.all_fields().all(|field| {''',
+     '''            (!def.is_box() || inhabited(args.type_at(0)))
+                && def.all_fields().count() == 1 || def.all_fields().all(|field| {'''),
     ('an enum counts as exact whatever its layout', CA,
      '''        K::Adt(def, args) if def.is_enum() => {
             enum_validity_exact(tcx, ty, *def, *args, depth, lengths)

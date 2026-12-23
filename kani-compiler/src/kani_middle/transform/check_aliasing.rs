@@ -18002,7 +18002,9 @@ fn value_check(tcx: TyCtxt, ty: Ty, lengths: bool) -> ValueCheck {
 /// wide pointers (the predicate checks neither a slice's length bound nor a vtable), `!`, function
 /// items, `dyn`, foreign types and coroutines. No uninhabited type is exact (the predicate holds
 /// for one although it has no value): `!` is not, nor is a type with an uninhabited field or
-/// element that this walk reaches, nor an enum without variants.
+/// element that this walk reaches, nor an enum without variants. Nor is a reference or a `Box` to
+/// an uninhabited type, and so no type that can hold one: the predicate checks only that it is
+/// non-null, but no such reference is a value (a raw pointer to one is).
 fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) -> bool {
     use rustc_middle::ty::TyKind as K;
     if depth > 16 {
@@ -18017,9 +18019,14 @@ fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) 
         rustc_internal::stable(pointee).layout().is_ok_and(|layout| layout.shape().is_sized())
             || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))
     };
+    let inhabited = |pointee: rustc_middle::ty::Ty<'tcx>| {
+        tcx.layout_of(typing_env.as_query_input(pointee))
+            .is_ok_and(|layout| !layout.is_uninhabited())
+    };
     match internal.kind() {
         K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,
-        K::RawPtr(pointee, _) | K::Ref(_, pointee, _) => thin(*pointee),
+        K::RawPtr(pointee, _) => thin(*pointee),
+        K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),
         K::FnPtr(..) => true,
         K::Pat(base, _) => match base.kind() {
             K::Int(_) | K::Uint(_) => true,
@@ -18038,9 +18045,12 @@ fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) 
             })
         }
         K::Adt(def, _) if def.is_union() => true,
-        K::Adt(def, args) if def.is_struct() => def
-            .all_fields()
-            .all(|field| validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths)),
+        K::Adt(def, args) if def.is_struct() => {
+            (!def.is_box() || inhabited(args.type_at(0)))
+                && def.all_fields().all(|field| {
+                    validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths)
+                })
+        }
         K::Adt(def, args) if def.is_enum() => {
             enum_validity_exact(tcx, ty, *def, *args, depth, lengths)
         }
