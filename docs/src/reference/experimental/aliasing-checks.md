@@ -213,10 +213,13 @@ borrow state of the caller at once. At the call, the borrow state becomes that o
 the footprint's accesses allow. The body then runs with every check, and where it returns, every
 reference that existed at the call must have at least the permissions that the footprint's
 accesses leave it, and every kept pointer the tag that its item declares. The proof fails if no
-execution of its harness runs this check. The proof evaluates the footprint's conditions and
-ranges before the body, which the program never does, so it fails as unsupported where their code
-(that of `where` clauses too, and a `Deref` through which a source reaches its field) may write
-memory, assume, allocate, or call a function outside Rust or without a body.
+execution of its harness runs this check. The proof evaluates the footprint's clauses, which the
+program never does: its conditions and ranges (those of `where` clauses too), the boxes of `frees`
+items and a `Deref` through which a source reaches its field before the body, and a `Deref` through
+which a kept pointer's field is reached after it. So it fails as unsupported where that code may
+write memory, assume, allocate, or call a function outside Rust or without a body, and, in a
+harness that expects a panic or with `--prove-safety-only`, where it may panic. In the check of a
+contract that permits a panic, a panic in that code is a failure, never the permitted panic.
 With `#[kani::pointer_harness(N)]`, Kani generates the
 proof's pointer arguments: each raw pointer and reference argument is either the harness's own or
 any place in a window of `N` bytes, at the start or at the end of one buffer with arbitrary
