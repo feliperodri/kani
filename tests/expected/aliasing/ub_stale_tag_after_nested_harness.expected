@@ -1,2 +1,4 @@
 Failed Checks: Kani's aliasing checks cannot check a call of a harness from a running harness: its start would start the checks over
 VERIFICATION:- FAILED
+Verification failed for - ub_stale_tag_after_nested_harness
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

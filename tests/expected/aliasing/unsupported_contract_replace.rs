@@ -28,6 +28,6 @@ fn check_peek() {
 
 #[kani::proof]
 #[kani::stub_verified(peek)]
-fn ok_contract_replace_unsupported() {
+fn unsupported_contract_replace() {
     caller();
 }
