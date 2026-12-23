@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint in a harness that expects a panic (`kani::should_panic`), or with `--prove-safety-only`
+VERIFICATION:- FAILED

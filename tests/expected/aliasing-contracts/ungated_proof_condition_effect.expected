@@ -1,4 +1,4 @@
-Failed Checks: Kani's aliasing checks cannot check this footprint: the evaluation of its conditions or ranges
+Failed Checks: Kani's aliasing checks cannot check this footprint: the evaluation of its clauses
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the conditions under which footprint stubs are proved sound do not hold at this call (the footprint gate)
 Verification failed for - check_f
 Verification failed for - caller

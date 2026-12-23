@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this footprint: the evaluation of its clauses
+VERIFICATION:- FAILED
