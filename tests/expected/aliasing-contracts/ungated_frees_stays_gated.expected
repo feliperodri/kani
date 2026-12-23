@@ -1,5 +1,5 @@
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the ungated mode does not lift the gate of a footprint with a `frees` item, whose stubs are not proved sound yet (the footprint gate)
 VERIFICATION:- FAILED
-** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
+** GATED: the only failed checks are footprint gate checks: the conditions under which the footprint stubs are proved sound did not hold at some of the harness's calls (the gate checks' messages say at which calls, and why).
 Complete - 1 successfully verified harnesses, 1 failures, 2 total.
 Verification failed for - caller

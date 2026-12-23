@@ -1,4 +1,4 @@
-Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and footprint stubs are not proved sound yet (the footprint gate)
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the conditions under which footprint stubs are proved sound do not hold at this call (the footprint gate)
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and a pointer into an allocation was stored in memory before the call
 ** GATED: the only failed checks are footprint gate checks
 Verification failed for - caller
