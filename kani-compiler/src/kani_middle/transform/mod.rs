@@ -379,11 +379,12 @@ impl BodyTransformation {
     /// The body of `instance` for the copy that loop invariants call (`declare_invariant_copies`
     /// in codegen): its body for quantifier predicates ([Self::quantifier_body]), without the
     /// instrumentation of the program's executions, and with that of the clause effect check if
-    /// `instance` is clause code, since an invariant is a clause.
+    /// the function's own body has it for the whole function (clause code, see
+    /// [clause_effects::ClauseState::instruments_copy]), since an invariant is a clause.
     pub fn invariant_copy_body(&mut self, tcx: TyCtxt, instance: Instance) -> Option<Body> {
         let body = self.quantifier_body(tcx, instance)?;
         match &self.clause_pass {
-            Some(pass) if self.clause_code.is_clause_function(instance) => {
+            Some(pass) if self.clause_state.instruments_copy(instance) => {
                 Some(pass.instrument_copy(tcx, body))
             }
             _ => Some(body),

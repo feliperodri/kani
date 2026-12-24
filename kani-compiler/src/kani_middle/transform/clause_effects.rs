@@ -85,12 +85,6 @@ impl ClauseCode {
         self.unbracketed.get(&instance).is_some_and(|blocks| blocks.contains(&bb))
     }
 
-    /// Whether `instance` is a function of the clause code: it may run while a clause is evaluated,
-    /// in every block.
-    pub fn is_clause_function(&self, instance: Instance) -> bool {
-        self.functions.contains(&instance)
-    }
-
     /// Whether a Rust function of the local crate defines `symbol` (`#[no_mangle]`,
     /// `#[export_name]`): a foreign declaration that links to it runs that body, which is clause
     /// code when a clause calls it through a function pointer.
@@ -334,6 +328,9 @@ impl GlobalPass for ClauseEffectPass {
                 })
                 .collect();
             let quantified = quantified.contains(&instance);
+            if whole && quantified {
+                transformer.clause_state.quantified_whole.insert(instance);
+            }
             let changed = self.instrument(tcx, &mut body, &blocks, &fresh, whole, quantified);
             // The instrumentation appends the blocks that it splits off.
             let state = if whole {
@@ -387,6 +384,22 @@ pub struct ClauseState {
     instrumented: HashMap<Instance, Instrumented>,
     /// The closures that only run in the evaluation of a trivial region.
     region_functions: HashSet<Instance>,
+    /// The bodies of the clause code that the pass instrumented as code of quantifier
+    /// predicates, where it inserts nothing.
+    quantified_whole: HashSet<Instance>,
+}
+
+impl ClauseState {
+    /// Whether the copy of `instance` that loop invariants call gets the instrumentation of the
+    /// whole function (see [`ClauseEffectPass::instrument_copy`]): exactly when the function's own
+    /// body has it. The pass leaves out Kani's functions that keep the state of contracts and of
+    /// this check, and the hooks, which codegen generates; it inserts nothing in the code of
+    /// quantifier predicates. The copy then calls only the functions of the instrumentation that
+    /// the function's own body calls, which codegen declares.
+    pub fn instruments_copy(&self, instance: Instance) -> bool {
+        matches!(self.instrumented.get(&instance), Some(Instrumented::Whole))
+            && !self.quantified_whole.contains(&instance)
+    }
 }
 
 /// The blocks of a body that [`ClauseEffectPass`] instrumented.
@@ -1188,12 +1201,12 @@ impl ClauseEffectPass {
         .then_some(closures)
     }
 
-    /// The body of a copy of the function of the clause code whose body is `body`, with the
+    /// The body of a copy of a function of the clause code whose body is `body`, with the
     /// instrumentation of the clause effect check for the whole function, as the function's own
-    /// body has it: the copies of the functions that loop invariants call, which codegen makes
-    /// from bodies that the global passes do not transform (`-Z aliasing-checks`,
-    /// `declare_invariant_copies`). Without it, the code of an invariant would change memory
-    /// unchecked.
+    /// body has it ([`ClauseState::instruments_copy`]): the copies of the functions that loop
+    /// invariants call, which codegen makes from bodies that the global passes do not transform
+    /// (`-Z aliasing-checks`, `declare_invariant_copies`). Without it, the code of an invariant
+    /// would change memory unchecked.
     pub fn instrument_copy(&self, tcx: TyCtxt, body: Body) -> Body {
         let mut body = MutableBody::from(body);
         let blocks: Vec<BasicBlockIdx> = (0..body.blocks().len()).collect();
