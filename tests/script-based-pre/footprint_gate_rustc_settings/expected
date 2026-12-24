@@ -8,12 +8,24 @@ error: an optimization level above 0 (`-O`, `-C opt-level`) without `-C debug-as
 misaligned read with RUSTFLAGS=-O: exit status 1
 error: `-Z mir-enable-passes=-CheckAlignment` changes the MIR passes that run, which Kani's aliasing checks do not support
 misaligned read with RUSTFLAGS=-Zmir-enable-passes=-CheckAlignment: exit status 1
+error: `-Z mir-opt-bisect-limit=0` skips rustc's optional MIR passes, its UB checks among them, which Kani's aliasing checks and the proofs of footprint contracts rely on: remove it from the rustc flags of this crate
+misaligned read with RUSTFLAGS=-Zmir-opt-bisect-limit=0: exit status 1
+error: `-Z mir-opt-bisect-limit=0` skips rustc's optional MIR passes, its UB checks among them, which Kani's aliasing checks and the proofs of footprint contracts rely on: remove it from the rustc flags of this crate
+misaligned read with RUSTFLAGS=-Z mir-opt-bisect-limit=0: exit status 1
+Failed Checks: invalid enum construction: value is not a valid discriminant for this enum
+invalid enum tag: exit status 1
+error: `-Z mir-opt-bisect-limit=0` skips rustc's optional MIR passes, its UB checks among them, which Kani's aliasing checks and the proofs of footprint contracts rely on: remove it from the rustc flags of this crate
+invalid enum tag with the bisect limit: exit status 1
+error: `#![feature(custom_mir)]` writes MIR on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove the MIR written with it from this crate
+misaligned read in custom MIR: exit status 1
 error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
 reborrow with a MIR pass: exit status 1
 error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
 reborrow with a MIR pass, aliasing checks only: exit status 1
 error: `-Z inline-mir=yes` inlines MIR, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
 reborrow with MIR inlining, aliasing checks only: exit status 1
+error: `-Z mir-opt-bisect-limit=0` skips rustc's optional MIR passes, its UB checks among them, which Kani's aliasing checks and the proofs of footprint contracts rely on: remove it from the rustc flags of this crate
+reborrow with the bisect limit, aliasing checks only: exit status 1
 ** GATED: the only failed checks are footprint gate checks
 control with --prove-safety-only: exit status 1
 ** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
@@ -31,3 +43,6 @@ dependency profile with debug-assertions = false: exit status 1
 error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
 error: could not compile `footprint_settings_passes` (lib) due to 1 previous error
 profile rustflags with a MIR pass: exit status 1
+error: `-Z mir-opt-bisect-limit=0` skips rustc's optional MIR passes, its UB checks among them, which Kani's aliasing checks and the proofs of footprint contracts rely on: remove it from the rustc flags of this crate
+error: could not compile `dep` (lib) due to 1 previous error
+dependency profile rustflags with the bisect limit: exit status 1

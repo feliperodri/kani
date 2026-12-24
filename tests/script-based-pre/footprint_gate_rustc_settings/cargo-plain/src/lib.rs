@@ -33,4 +33,3 @@ fn caller() {
     let a: u8 = 1;
     let _ = unsafe { read(&a) };
 }
-

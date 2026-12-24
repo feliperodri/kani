@@ -1,0 +1,15 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+cargo-features = ["profile-rustflags"]
+
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dep = { path = "../dep" }
+
+# Skips rustc's optional MIR passes, its UB checks among them, for the dependency only.
+[profile.dev.package.dep]
+rustflags = ["-Zmir-opt-bisect-limit=0"]
