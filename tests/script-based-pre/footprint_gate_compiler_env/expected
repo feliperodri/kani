@@ -5,6 +5,11 @@ KANI_ALIASING_MONITOR: exit status 1
 KANI_ALIASING_EXPOSE_SLOTS: exit status 1
 ** GATED: the harness relies on footprint stubs, and the compiler that built the harness's crate read the environment variable `KANI_ALIASING_LOOP_USABLE`, which can change the code it builds (a build that cargo reuses keeps the settings of the run that made it: `--force-build` builds it again): the ungated mode counts no footprint proof from such a run
 KANI_ALIASING_LOOP_USABLE: exit status 1
-GLIBC_TUNABLES as Kani sets it: exit status 0
+KANI_LOG: exit status 0
+GLIBC_TUNABLES: exit status 0
+** GATED: the harness relies on footprint stubs, and the compiler that built the harness's crate read the environment variable `KANI_ALIASING_EXPOSE_SLOTS`, which can change the code it builds (a build that cargo reuses keeps the settings of the run that made it: `--force-build` builds it again): the ungated mode counts no footprint proof from such a run
+cargo kani with KANI_ALIASING_EXPOSE_SLOTS: exit status 1
+** GATED: the harness relies on footprint stubs, and the compiler that built the harness's crate read the environment variable `KANI_ALIASING_EXPOSE_SLOTS`, which can change the code it builds (a build that cargo reuses keeps the settings of the run that made it: `--force-build` builds it again): the ungated mode counts no footprint proof from such a run
+cargo kani without it, reusing the build: exit status 1
 Complete - 3 successfully verified harnesses, 0 failures, 3 total.
-GLIBC_TUNABLES with another value: exit status 0
+cargo kani without it, --force-build: exit status 0

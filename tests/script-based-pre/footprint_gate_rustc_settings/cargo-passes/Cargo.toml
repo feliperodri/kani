@@ -1,0 +1,17 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+cargo-features = ["profile-rustflags"]
+
+[package]
+name = "footprint_settings_passes"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+# Runs a MIR optimization at every MIR level.
+[profile.dev]
+rustflags = ["-Zmir-enable-passes=+ReferencePropagation"]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }

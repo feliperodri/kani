@@ -1,0 +1,33 @@
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
+control: exit status 0
+error: `-C debug-assertions=off` (also a cargo profile's `debug-assertions = false`) turns off rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the rustc flags or the cargo profile of this crate
+misaligned read with RUSTFLAGS=-Cdebug-assertions=off: exit status 1
+error: `-Z ub-checks=no` turns off rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode
+misaligned read with RUSTFLAGS=-Zub-checks=no: exit status 1
+error: an optimization level above 0 (`-O`, `-C opt-level`) without `-C debug-assertions=on` turns off rustc's UB checks
+misaligned read with RUSTFLAGS=-O: exit status 1
+error: `-Z mir-enable-passes=-CheckAlignment` changes the MIR passes that run, which Kani's aliasing checks do not support
+misaligned read with RUSTFLAGS=-Zmir-enable-passes=-CheckAlignment: exit status 1
+error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
+reborrow with a MIR pass: exit status 1
+error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
+reborrow with a MIR pass, aliasing checks only: exit status 1
+error: `-Z inline-mir=yes` inlines MIR, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
+reborrow with MIR inlining, aliasing checks only: exit status 1
+** GATED: the only failed checks are footprint gate checks
+control with --prove-safety-only: exit status 1
+** GATED: the only failed checks are footprint gate checks: the harness relies on footprint stubs of the aliasing checks, which are not proved sound yet.
+VERIFICATION:- SUCCESSFUL
+misaligned read with RUSTFLAGS=-Cdebug-assertions=off, gated mode: exit status 1
+error: `-C debug-assertions=off` (also a cargo profile's `debug-assertions = false`) turns off rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the rustc flags or the cargo profile of this crate
+cargo profile with debug-assertions = false: exit status 1
+error: `-C debug-assertions=off` (also a cargo profile's `debug-assertions = false`) turns off rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the rustc flags or the cargo profile of this crate
+CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false: exit status 1
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment
+cargo, no setting: exit status 1
+error: `-C debug-assertions=off` (also a cargo profile's `debug-assertions = false`) turns off rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the rustc flags or the cargo profile of this crate
+error: could not compile `dep` (lib) due to 1 previous error
+dependency profile with debug-assertions = false: exit status 1
+error: `-Z mir-enable-passes=+ReferencePropagation` changes the MIR passes that run, which Kani's aliasing checks do not support: remove it from the rustc flags of this crate
+error: could not compile `footprint_settings_passes` (lib) due to 1 previous error
+profile rustflags with a MIR pass: exit status 1

@@ -5,7 +5,7 @@
 //! placement the proof covers (one pointer, in an allocation of its own). Another harness has a
 //! loop with a contract, so that the compiler reads every variable that changes how it instruments
 //! such loops. In the ungated mode the caller verifies unless the compiler read an environment
-//! variable other than as Kani set it (`check.sh`).
+//! variable that can change the code it builds (`check.sh`).
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

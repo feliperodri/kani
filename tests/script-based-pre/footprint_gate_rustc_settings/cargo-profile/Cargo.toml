@@ -1,0 +1,16 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "footprint_settings_profile"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+# Turns rustc's UB checks off for the crate.
+[profile.dev]
+debug-assertions = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }
