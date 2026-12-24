@@ -3,7 +3,8 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z aliasing-footprints-ungated -Z unstable-options --cbmc-args --object-bits 12
 
 //! As `ungated_clause_c_memset_stays_gated`, with the C library's `memmove` (GATED). Miri: the
-//! write through `r1` after `r2` is undefined behavior.
+//! write through `r1` after `r2` is undefined behavior. The clause effect check reports the call of
+//! the foreign function in both harnesses too.
 
 use std::ffi::c_void;
 

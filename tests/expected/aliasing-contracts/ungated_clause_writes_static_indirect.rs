@@ -4,7 +4,8 @@
 
 //! As `ungated_clause_writes_static`, with the static written through a local pointer that a write
 //! through the local's address redirected: a local whose address is taken does not count as
-//! pointing into the clause's frames. GATED.
+//! pointing into the clause's frames. GATED. The clause effect check reports the write in both
+//! harnesses too.
 
 static mut SEEN: bool = false;
 

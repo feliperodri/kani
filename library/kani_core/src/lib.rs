@@ -917,6 +917,15 @@ macro_rules! kani_intrinsics {
                 core::mem::forget(closure)
             }
 
+            /// Keep a value that `old` saves without ever dropping it: the program does not have
+            /// the value, so its destructor is not part of the program's behavior. The contract
+            /// macros read it through `Deref`.
+            #[doc(hidden)]
+            #[inline(always)]
+            pub fn keep_saved_value<T>(value: T) -> core::mem::ManuallyDrop<T> {
+                core::mem::ManuallyDrop::new(value)
+            }
+
             /// This should only be used within contracts. The intent is to
             /// perform type inference on a closure's argument
             #[doc(hidden)]
@@ -926,12 +935,14 @@ macro_rules! kani_intrinsics {
 
             /// The assumption of a contract's postconditions in its replacement (a verified stub).
             /// The aliasing checks' ungated mode recognizes it as the only assumption that the
-            /// clauses of a footprint stub may reach.
+            /// clauses of a footprint stub may reach. It is an assumption of the contract itself
+            /// (`contract_assume`), so that a clause can call a function that its contract
+            /// replaces.
             #[doc(hidden)]
             #[kanitool::fn_marker = "AssumePostconditionModel"]
             #[inline(never)]
             pub fn assume_postcondition(cond: bool) {
-                super::assume(cond)
+                contract_assume(cond)
             }
 
             /// Recieves a reference to a pointer-like object and assigns kani::any_modifies to that object.
@@ -1198,9 +1209,14 @@ macro_rules! kani_intrinsics {
                 // The invariant is a specification, not part of the program's execution: the
                 // aliasing checks neither check it nor let it change their state.
                 super::aliasing::aliasing_spec(true);
-                let holds = func();
+                // The evaluation of a loop invariant is a clause evaluation. The closure ends
+                // with the check, which reports a failure at the invariant. The check here also
+                // runs after a `return` from the closure, e.g. one that a macro hides.
+                enter_contract_clause();
+                let result = clause_effects_check(func());
+                exit_contract_clause();
                 super::aliasing::aliasing_spec(false);
-                holds
+                result
             }
 
             /// This is used by contracts to select which version of the contract to use during codegen.
@@ -1506,7 +1522,7 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "EnterContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_enter_contract_clause")]
-            pub(crate) fn enter_contract_clause() {
+            pub fn enter_contract_clause() {
                 // Saturating arithmetic is used defensively so that even if
                 // the underlying static were to be havocked (which the
                 // `__CPROVER_` symbol prefix on `CONTRACT_CLAUSE_DEPTH`
@@ -1520,6 +1536,9 @@ macro_rules! kani_intrinsics {
                         CONTRACT_CLAUSE_DEPTH = depth + 1;
                     }
                 }
+                // Every evaluation, also a nested one, may be the one that the effect check
+                // tracks: the hook reads the depth of the evaluation that starts.
+                clause_effects_enter();
             }
 
             /// Marks the end of the evaluation of a contract clause.
@@ -1529,7 +1548,9 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "ExitContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_exit_contract_clause")]
-            pub(crate) fn exit_contract_clause() {
+            pub fn exit_contract_clause() {
+                // The hook reads the depth of the evaluation that ends.
+                clause_effects_exit();
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
                     if depth > 0 {
@@ -1538,20 +1559,131 @@ macro_rules! kani_intrinsics {
                 }
             }
 
+            // The clause effect check: a clause evaluation must leave every object that existed
+            // when it started as it found it, also an evaluation nested in another one. The check
+            // tracks one evaluation at a time, chosen nondeterministically when it starts, at any
+            // depth. The tracked evaluation chooses one object nondeterministically. The first
+            // write to that object, if the evaluation did not create it, saves one of its bytes,
+            // also chosen nondeterministically, and the end of the evaluation checks that the byte
+            // has its saved value. Over all choices, this checks every byte of every object for
+            // every evaluation. The `ClauseEffectPass` of the compiler inserts the calls to these
+            // functions, and codegen implements the hooks. See
+            // `docs/src/contract-clause-effects.md`.
+            //
+            // The state is verifier-internal (`__CPROVER_kani_clause_*` symbols, created by
+            // codegen), like `CONTRACT_CLAUSE_DEPTH`. Only the `__VERIFIER` functions below and
+            // `enter_contract_clause` / `exit_contract_clause` write it, so that DFCC does not
+            // check those writes against the frame of the function under contract.
+
+            /// Start a clause evaluation: if the check tracks none, choose whether to track this
+            /// one, and its object.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsEnterHook"]
+            fn clause_effects_enter() {}
+
+            /// End a clause evaluation: stop the effect tracking if the check tracks this one.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsExitHook"]
+            fn clause_effects_exit() {}
+
+            /// Check, at the end of a clause, that its evaluation left the byte that it tracks
+            /// unchanged, and return `value`, the value of the clause. The contract macros call
+            /// it after the value of the clause is computed and its temporaries are dropped,
+            /// before the clause guard is dropped. The value goes through the call, so that the
+            /// code that uses it writes it after the evaluation. It only reads the state, so
+            /// codegen inlines it, and a failure points at the clause.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsCheckHook"]
+            pub fn clause_effects_check<T>(value: T) -> T {
+                value
+            }
+
+            /// Record that the object of `ptr` was created during the clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_mark_owned")]
+            pub fn clause_mark_owned(ptr: *const ()) {
+                clause_mark_owned_hook(ptr)
+            }
+
+            /// Record a write to the object of `ptr` during a clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_write")]
+            pub fn clause_write(ptr: *const ()) {
+                clause_write_hook(ptr)
+            }
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedHook"]
+            fn clause_mark_owned_hook(_ptr: *const ()) {}
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteHook"]
+            fn clause_write_hook(_ptr: *const ()) {}
+
+            /// Check that a deallocation of the object of `ptr` during a clause evaluation is of
+            /// an object that the evaluation created. It only reads the state, so codegen inlines
+            /// it at the deallocation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseDeallocHook"]
+            pub fn clause_dealloc(_ptr: *const ()) {}
+
+            /// Fail verification with `msg` if a clause is being evaluated: an operation that a
+            /// clause must not perform, such as a call to a foreign function.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseForbidHook"]
+            pub fn clause_forbid(_msg: &'static str) {}
+
+            /// Assume `cond`, for the assumptions of the contract itself: the precondition in a
+            /// contract check, and the postcondition in a contract replacement. Unlike
+            /// `kani::assume`, it is not checked when a clause is being evaluated, so that a
+            /// clause can call a function that is replaced by its contract.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ContractAssumeHook"]
+            pub fn contract_assume(_cond: bool) {}
+
             /// RAII guard returned by [enter_contract_clause_guard]. Its
             /// `Drop` impl calls [exit_contract_clause] so the counter is
             /// balanced even when the bracketed expression exits its
             /// enclosing function early (via `?` / `return`) or panics-
             /// unwinds. This prevents the depth from leaking to a nonzero
             /// value outside a clause and mis-dispatching later calls.
-            /// Its field is private, so that only `enter_contract_clause_guard` makes one: the
-            /// aliasing checks follow specification mode through these brackets.
+            ///
+            /// The contract macros set `done` once the clause has produced its value. A guard
+            /// dropped without it means that the clause left the code that evaluates it before
+            /// it produced its value, e.g. by a `return` that a macro call hides from the
+            /// compile-time check of the contract macros, so it fails verification.
+            ///
+            /// The aliasing checks follow specification mode through these brackets: only
+            /// `enter_contract_clause_guard`, which they let only the contract macros call, turns
+            /// it on. A guard made without it only ends specification mode early when it is
+            /// dropped, so that the checks check more.
             #[doc(hidden)]
-            pub struct ContractClauseGuard(());
+            pub struct ContractClauseGuard {
+                #[doc(hidden)]
+                pub done: bool,
+            }
 
             impl Drop for ContractClauseGuard {
                 #[inline(never)]
                 fn drop(&mut self) {
+                    if !self.done {
+                        clause_forbid(
+                            "contract clause exits early with `return`, `?`, `break` or \
+                             `continue`",
+                        );
+                    }
                     exit_contract_clause();
                 }
             }
@@ -1568,7 +1700,7 @@ macro_rules! kani_intrinsics {
             #[kanitool::fn_marker = "EnterContractClauseGuardModel"]
             pub fn enter_contract_clause_guard() -> ContractClauseGuard {
                 enter_contract_clause();
-                ContractClauseGuard(())
+                ContractClauseGuard { done: false }
             }
 
             /// Whether execution is currently evaluating a contract clause.

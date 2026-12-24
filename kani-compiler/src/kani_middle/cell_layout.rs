@@ -103,10 +103,10 @@ fn ends_in_dyn_at_zero<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         ty::Adt(def, args) if def.is_struct() && !def.is_unsafe_cell() => {
             let fields = &def.non_enum_variant().fields;
             let Some((last, rest)) = fields.raw.split_last() else { return false };
-            let tail = tcx.normalize_erasing_regions(typing_env, last.ty(tcx, *args));
+            let tail = tcx.normalize_erasing_regions(typing_env, last.ty(tcx, args));
             !tail.is_sized(tcx, typing_env)
                 && rest.iter().all(|field| {
-                    let field_ty = tcx.normalize_erasing_regions(typing_env, field.ty(tcx, *args));
+                    let field_ty = tcx.normalize_erasing_regions(typing_env, field.ty(tcx, args));
                     tcx.layout_of(typing_env.as_query_input(field_ty))
                         .is_ok_and(|layout| layout.is_zst())
                 })

@@ -4,7 +4,7 @@
 
 //! A precondition that sets a static, which the caller tests after the call: the stub runs the
 //! clause, the program does not. The clause walk now rejects writes outside the frames it visits:
-//! GATED.
+//! GATED. The clause effect check reports the write in both harnesses too.
 
 static mut SEEN: bool = false;
 

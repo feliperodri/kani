@@ -122,7 +122,7 @@ TY_KINDS = ['Bool', 'Char', 'Int', 'Uint', 'Float', 'Adt', 'Foreign', 'Str', 'Ar
             'Alias', 'Param', 'Bound', 'Placeholder', 'Infer', 'Error']
 POINTER_FREE = ['Bool', 'Char', 'Int', 'Uint', 'Float', 'Str', 'Never', 'FnDef', 'FnPtr']
 # The variants of `rustc_public::mir::StatementKind` and `TerminatorKind`.
-STATEMENT_KINDS = ['Assign', 'FakeRead', 'SetDiscriminant', 'StorageLive', 'StorageDead',
+STATEMENT_KINDS = ['Assign', 'FakeRead', 'SetDiscriminant', 'StorageLive', 'StorageDead', 'StorageAlloc',
                    'PlaceMention', 'AscribeUserType', 'Coverage', 'Intrinsic', 'ConstEvalCounter',
                    'Nop']
 TERMINATOR_KINDS = ['Goto', 'SwitchInt', 'Resume', 'Abort', 'Return', 'Unreachable', 'Drop', 'Call',
@@ -190,42 +190,42 @@ DIGESTS = {
     # The places where a panic ends an execution without a failure (rule 23): Kani's codegen of a
     # panic (`--prove-safety-only`, the permitted panics of a contract check) and the driver's
     # verdict of a harness that expects a panic.
-    'codegen_assert_assume': '62796876433be84504d04621c0b39ed53b381551cdadcc39f5fed52042afd6d4',
-    'panic_permitted_flag': 'f5ba72ce4d6b9c2f57543128d0eed65e8239371637fb6c888f4cfae4b47f649a',
+    'codegen_assert_assume': '751816095d94f3f22a71724fbf703f913203c11c1723d1264a6ed4fa010934b0',
+    'panic_permitted_flag': '136d4917f50d5d1d19be91eb671ee86a79e870a299f6a2cc894851c79e518a1b',
     'verification_outcome_from_properties': '34464e0a7f6d1ef756cebf5bfd7340ac0a581ab335d7faf83d1edc32d9555923',
     'valid_value_body': '3fbc7c6cf2add3ec8e490a1f8a09364392fb5f3425fd367090937916be0e75b8',
     'build_limits': 'd5698a0376f9d3022d0b81d16343731b849701a835e1af5bb5363c32abb9d170',
-    'validity_exact': '519e046ff28466275a739b3cd482475c8560ea31750e13873e4766191da956d7',
+    'validity_exact': 'ba95ec17f5ae78388277a189769ef7c6a2712ec3f8cec5c1a65f696aa4e341ac',
     'enum_validity_exact': 'b39f992c74e1a9a5beb58516d56b7a10125b2db21fc66980cbf39fa0366bf276',
     'ty_validity_per_offset': 'f3d12c8a2174b49a35ffe95cb7ecefa3de04ea981ee7ff7a63bf82717f892647',
-    'try_from_ty': 'c9418587cfebd412c94456508d9c09b829f471360746fcf1ae58c992135c9281',
+    'try_from_ty': '2fdeda75c74332635c986a037e2dcb03b6656b6a6bedfd5a0d5a7e0d2386e7c6',
     'niche_payload_is_single_range': '1760ca17dd7b5e28b555d349321d32679a5d336d820b753cf9b604f75ec7207f',
     'loop_contract_effects': '43646c14a658dce5169329ceb44e7b230109ad3a4d76cd779bc4b6d09535a381',
-    'region_effects': '1d2307fd647715106eaccb104731965d32d85232e60876edde28543547eaa785',
+    'region_effects': '521cce18bf9cb39bb2f98b470109bbf1fe6cfe85369dcd9f828ff8a786ead93e',
     'clause_call_effects': '0ade7128a1d02d3ff9c57d00bd50ed14aae96b2920fcc856426d92fb76bea90d',
     # The code a footprint proof runs before its simulation (rule 24).
-    'footprint_clause_effects': 'f1fdaaa85df640a4a111d3155ba5f95a882586f6bd13498c2d7dc37c96c97ab9',
+    'footprint_clause_effects': '72d633d6d32ee5ad942c989bbfad8ea94941cb580d25fd8dd992af7baf8131be',
     'footprint_clause_regions': 'ecfb01509c7c030c0564147af2bd25b001a85b8361c021d0e927fa45b0cd67e5',
     'footprint_clause_may_panic': 'e6e41f6b56fadb67da3f9a61df09cdce362b6e7a28407fe43ec674c7d6b90a38',
     'clause_may_panic': '2c0e10a107652d6556f96a7b91dc2dbaa73b1f4ade5f25e63cb822a74f8063e5',
     'check_footprint_arm': '3b4f005007eb4448bb4d0604d01a9a0954fc6bb1d492f14bd172852153084853',
     'add_frees_targets': '1fe246151dd88aa26f0d6f6016ec4f4c900198ff8c8e40f7e7ee077700a377bf',
-    'stub_clause_effects': '0e6a8bb5f7e2cc9fd9cb3efdced4a576aef971e21e4377260151011cd77a847a',
+    'stub_clause_effects': '6732f33bc2e33c1b058f0235b604ec3e1c9c7436fb3c409b67190c45d574e9b3',
     'assert_message_classes': 'e0c5f6dce20330c23f20d3cd8043feebd2f84bfe67725a0b5a753d377240e357',
-    'hook_assert': '6a9314c226f6b1a238cf1ab27ec52621931e6c79ad0e0f19382b1708edcaad49',
+    'hook_assert': '2254161a9595fe651b23034e7d78a85e32200bd7c82f89980dd7c00736d6bc62',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
     'codegen_fatal_error': '7c928cb6b0a04eb0a9813e0128565b8dd1ed8d5e9a47446d196e7e7602bf81a3',
     'codegen_assert_assume_false': 'f246e3a1230acc307a34e170244e7a46f529e8d2264c4b2edd0eb6d2d349187c',
-    'bracket_clause_expr': '0d286fd1a5089faaff1c8718c58969da5849ab1a1b9151741d23972dc7e872a0',
-    'enter_contract_clause_guard': 'b3e502f82f2293ce1a10124e6992d73adfe4d2a07a711e6cc2c3f0250b0dda97',
-    'enter_contract_clause': '5816f7d2bca19f014714fa816db2a386a67dc0fcd41b583e22b7d43dca61bb87',
+    'bracket_clause_expr': '9151b918b1ff778fc1f3a84a11e8b3565ed4bc14f323772ac6c52f308ad73f84',
+    'enter_contract_clause_guard': 'b914be86d37bf7a5f3af571b59864178c949ba4cfda23b6eefe31c6db6365ed8',
+    'enter_contract_clause': '5cc5475769f3b81041fa714b60785eb31a399256d74ee6348ce5ccade596eeeb',
     'prepass': '28963f2c2887d9c70fc93989b82662278bc93e088f6d11193ea4afce24c4d44a',
     'holder_value': '784077431a3c5440fa0afc5666c0bbfd64ad4481223ba6234c7cd6f352a2b992',
     'holder_assign': '2fb6cf6541b0a7370a14f9fe2517048fc9047c1b782c0fb844b2fd9f2d051531',
     'kept': '6014493ed15a08fa0f9bfa550c112b73dabae4b2d93d8cac6c875041ca771b94',
     'kept_address': '195324ca8469e7d06cbe333bdc5c01f09c426b1587416462e5b877fe0fbe140a',
-    'exit_contract_clause': '48a367d6390d6cb735d8571c04509da5b6030245965eccdf45f2509086c3c246',
-    'guard_drop': '55e78c6891639968fe8d20dbef2177f6e4f7eaff7acd7c1d79e87d92a6f84e53',
+    'exit_contract_clause': 'f0eb06ee1ba044517390e0ba6b584615c5a9e2a3effbf77e8c9784d3287c5bcc',
+    'guard_drop': 'ca817021dc77d41ca47556ef0c28b1833e28da5a8b5da4904b35cd0c6f4fb510',
     'codegen_assert_hook': '2b39192a7b16a0b2e3b9d8f8da7d477e04e7c9b5ab4d3837dbfd0b8db2a35ffd',
     'codegen_never_return_intrinsic': '96fd4b03189606db072330c03354891b236801d90192bd0b7d17aa129b91bb95',
     'has_explicit_tail_call': '53b1a43a4b97282e6af14a99ccbe0f7ab3a3af0ee2e62094b90107e017c08736',
@@ -239,7 +239,7 @@ DIGESTS = {
     'checks_contract_permitting_panics': '68fb6046a1a2c32c15e3d16b277f4d521a97c592fbc724be910a4d61094a6e69',
     'determine_failed_properties': '2780b6d43107ae9367f7418af8ee94bc815833a170c57437df9fc83209d49df5',
     'codegen_panic': 'd48108ef45e2b4d604a8078f2e6ea2918b36a10a106c81163fc04c303ca772ae',
-    'PropertyClass': '35a3abd69028da3bb7edeefe36ee2a325c88b30052eb148df5f51dfe125f8a6f',
+    'PropertyClass': 'cb767d4825a843c80f4f613f6ea6ecb4427065c0a49ac0e8cf4e8c89f990ae75',
     # Rule 27: the clauses that mention a value the rules read, and whole texts they rely on.
     'mentions panic_not_failure': 'fc165a84985cbd42e1915525aed8f2990a88df155856b30b34e957f292f2834f',
     'mentions panic_cut': 'b4f048fd826c3111745ebdf83235f13b81a19313c2a7b55569f70a0b24735bc5',
@@ -247,7 +247,7 @@ DIGESTS = {
     'mentions loop_effects': '5b00c755c681dbac1768881108ee342b9195ae2f9421da16d9906f47db6b6e28',
     'mentions fp_clause_effect': 'ca319ea0fbe2c5e080849906ec91fe8c3864fb20afa507c4137d58a0e10791ce',
     'mentions should_panic': '244cfa69d90ae4f0ece096e2a5ee6cb6baa7e5ef2fa2471969f14b43708589d0',
-    'mentions Panic': '310d20a57587fd5bbab9f680c847075cbc3ac81502ba5e749819e3a4dc989be8',
+    'mentions Panic': 'f3cc8936f6a23cf483a8f0cbc8c5239bcada86df64f82c81be33c357806a9b26',
     'group_by_stubs': 'b55a1afc1572e00d705eee16a231dc86e93cba902b11594c200935dfdd7182a1',
     'scan': '6987d957aacbadb82f93912d60a741b63a7e5a5b5d5422e0f16cabef65b04456',
     'rvalue_is_local': 'e66f870064e27055139b5a7e4de5f489a65dc408f9740cdfecc48a552c07a89c',
@@ -257,12 +257,12 @@ DIGESTS = {
 
 
 # The places in Kani's codegen that give a failure the class `Panic` (rule 23).
-PANIC_CLASS_USES = 7
+PANIC_CLASS_USES = 9
 
 # The places in Kani's compiler that give a property a class that the driver does not count as a
 # failure (rule 27): a panic (with `should_panic` and `--prove-safety-only`), a cover, a coverage
 # check and a reachability check.
-NON_FAILURE_CLASS_USES = {'Panic': 7, 'Cover': 3, 'CodeCoverage': 3, 'ReachabilityCheck': 4,
+NON_FAILURE_CLASS_USES = {'Panic': 9, 'Cover': 3, 'CodeCoverage': 3, 'ReachabilityCheck': 4,
                           'AliasingFootprintCover': 1}
 
 # The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
@@ -273,7 +273,7 @@ R_LOOP_CONTRACT_MESSAGE = '{ match self { PanicNotFailure::ShouldPanic => MSG_LO
 R_PANIC_SHORTCUT = '{ queries.args().ub_check.contains(&ExtraChecks::Aliasing) && panic_not_failure.is_none() && unit.stubs.is_empty() && unit.harnesses.iter().all(|harness| { harness .def .tool_attrs(&["kanitool".to_string(), "stub_verified".to_string()]) .is_empty() }) }'
 
 # Where the predicate checks an enum's tag (rule 22): the layout's first scalar, at offset 0.
-R_TAG_RANGE = '{ let first = match &shape.value_repr { ValueRepr::Scalar(first) | ValueRepr::ScalarPair { a: first, .. } => Some(first), _ => None, }; let at_zero = matches!(&shape.fields, FieldsShape::Arbitrary { offsets } if offsets.get(tag_field).is_some_and(|offset| offset.bytes() == 0)); match first { Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => { let bits = value.size(&MachineInfo::target()).bits() as u64; (bits != 0 && bits <= 128).then_some((bits, *valid_range)) } _ => None, } }'
+R_TAG_RANGE = '{ let first = match &shape.value_repr { ValueRepr::Scalar(first) | ValueRepr::ScalarPair { a: first, .. } => Some(first), _ => None, }; let at_zero = matches!(&shape.fields, FieldsShape::Arbitrary { offsets } if offsets.get(tag_field).is_some_and(|offset| offset.bytes() == 0)); match first { Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => { let bits = primitive_size(*value, &MachineInfo::target()).bits() as u64; (bits != 0 && bits <= 128).then_some((bits, *valid_range)) } _ => None, } }'
 
 # The exact set (rule 22), arm by arm: the code of `validity_exact` and `enum_validity_exact` before
 # their `match`, and each arm of it, in order. Each arm says which types of its kind the valid-value
@@ -290,12 +290,12 @@ VE_PRELUDE = (
     "match internal.kind() {")
 VE_ARMS = [
     ('scalars', 'K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,'),
-    ('thin raw pointers', 'K::RawPtr(pointee, _) => thin(*pointee),'),
-    ('thin references, to an inhabited type only', 'K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),'),
+    ('thin raw pointers', 'K::RawPtr(pointee, _) => thin(pointee),'),
+    ('thin references, to an inhabited type only', 'K::Ref(_, pointee, _) => thin(pointee) && inhabited(pointee),'),
     ('function pointers', 'K::FnPtr(..) => true,'),
     ('pattern types', 'K::Pat(base, _) => match base.kind() { K::Int(_) | K::Uint(_) => true, '
-                      'K::RawPtr(pointee, _) => thin(*pointee), _ => false, },'),
-    ('arrays', 'K::Array(elem, _) => { validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, '
+                      'K::RawPtr(pointee, _) => thin(pointee), _ => false, },'),
+    ('arrays', 'K::Array(elem, _) => { validity_exact(tcx, stable(Unnormalized::new(elem)), depth + 1, '
                'lengths) }'),
     ('tuples', 'K::Tuple(fields) => fields .iter() .all(|field| validity_exact(tcx, '
                'stable(Unnormalized::new(field)), depth + 1, lengths)),'),
@@ -304,9 +304,9 @@ VE_ARMS = [
     ('unions', 'K::Adt(def, _) if def.is_union() => true,'),
     ('structs, transparent wrappers included, and a Box to an inhabited type only',
      'K::Adt(def, args) if def.is_struct() => { (!def.is_box() || inhabited(args.type_at(0))) && '
-     'def.all_fields().all(|field| { validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths) '
+     'def.all_fields().all(|field| { validity_exact(tcx, stable(field.ty(tcx, args)), depth + 1, lengths) '
      '}) }'),
-    ('enums', 'K::Adt(def, args) if def.is_enum() => { enum_validity_exact(tcx, ty, *def, *args, depth, '
+    ('enums', 'K::Adt(def, args) if def.is_enum() => { enum_validity_exact(tcx, ty, def, args, depth, '
               'lengths) }'),
     ('every other kind (uninhabited, unsized, dyn, function items, coroutines)',
      'K::Adt(..) | K::Never | K::FnDef(..) | K::Str | K::Slice(_) | K::Dynamic(..) | K::Foreign(_) | '
@@ -739,7 +739,8 @@ def main(root):
                       'dereference as local')
     kf = read(os.path.join('kani-compiler', 'src', 'kani_middle', 'kani_functions.rs'))
     for fn_name, enum, effects in [
-            ('clause_hook_pure', 'KaniHook', ['Assume', 'SliceValidityAssume', 'InitContracts',
+            ('clause_hook_pure', 'KaniHook', ['Assume', 'ClauseWrite', 'ContractAssume',
+                                              'SliceValidityAssume', 'InitContracts',
                                               'AliasingShadowDecl', 'AliasingShadowSet']),
             ('clause_intrinsic_pure', 'KaniIntrinsic', ['AnyModifies', 'WriteAny',
                                                         'AutomaticHarness'])]:

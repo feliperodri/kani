@@ -33,7 +33,7 @@ use rustc_public::rustc_internal;
 use rustc_public::ty::{Allocation, ClosureKind, ConstantKind, RigidTy, Ty, TyKind};
 use rustc_public::{CrateDef, ItemKind};
 #[cfg(debug_assertions)]
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 #[cfg(debug_assertions)]
@@ -257,7 +257,8 @@ impl MonoItemsFnCollector<'_, '_> {
             let trait_ref = self.tcx.instantiate_bound_regions_with_erased(trait_ref);
 
             // Walk all methods of the trait, including those of its supertraits
-            let entries = self.tcx.vtable_entries(trait_ref);
+            let entries =
+                self.tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal());
             let methods = entries.iter().filter_map(|entry| match entry {
                 VtblEntry::MetadataAlign
                 | VtblEntry::MetadataDropInPlace
@@ -642,6 +643,32 @@ impl CallGraph {
             (*distance, Node(item.clone()).to_string(), mangled)
         });
         reached.into_iter().map(|(item, _)| item).collect()
+    }
+
+    /// The items that `item` reaches by an edge of the graph: a call, a function pointer or a
+    /// trait object that it creates, a static that it reads, or the drop of a static.
+    pub fn successors(&self, item: &MonoItem) -> impl Iterator<Item = &MonoItem> {
+        self.edges
+            .get(&Node(item.clone()))
+            .into_iter()
+            .flatten()
+            .map(|CollectedNode(collected)| &collected.item)
+    }
+
+    /// The functions that some code can call without naming them: the functions that are
+    /// converted to function pointers, the methods and destructors of the vtables that are
+    /// created, and the functions that constants and statics refer to.
+    pub fn indirect_targets(&self) -> impl Iterator<Item = &MonoItem> {
+        self.edges.values().flatten().filter_map(|CollectedNode(collected)| {
+            (matches!(collected.item, MonoItem::Fn(_))
+                && matches!(
+                    collected.reason,
+                    CollectionReason::IndirectCall
+                        | CollectionReason::VTableMethod
+                        | CollectionReason::Static
+                ))
+            .then_some(&collected.item)
+        })
     }
 
     /// Add a new node into a graph.

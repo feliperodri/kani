@@ -120,6 +120,10 @@ pub struct GotocCtx<'tcx, 'r> {
     /// name of the program's function: their bodies lack the instrumentation of the program's
     /// executions, and they only call each other (see `declare_invariant_copies`).
     pub invariant_copies: HashMap<InternedString, InternedString>,
+    /// The foreign functions that the harness takes as function pointers, by symbol, with their
+    /// name, their address and the location where the harness first takes it (see
+    /// `codegen_foreign_fn_pointer`).
+    pub clause_foreign_fn_ptrs: Vec<(InternedString, String, Expr, Location)>,
     /// The instance of the function under contract verification whose `modifies` clause the
     /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
     pub enforced_contract_instance: Option<Instance>,
@@ -187,6 +191,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             checked_quantifiers: HashSet::new(),
             quantifier_copies: HashMap::new(),
             invariant_copies: HashMap::new(),
+            clause_foreign_fn_ptrs: vec![],
             enforced_contract_instance: None,
             uses_global_object: false,
             uses_idata_points_into: false,

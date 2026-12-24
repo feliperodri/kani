@@ -22,6 +22,8 @@ use crate::kani_middle::transform::body::CheckType;
 use crate::kani_middle::transform::check_aliasing::AliasingPass;
 use crate::kani_middle::transform::check_uninit::{DelayedUbPass, UninitPass};
 use crate::kani_middle::transform::check_values::ValidValuePass;
+pub use crate::kani_middle::transform::clause_effects::ClauseCode;
+use crate::kani_middle::transform::clause_effects::ClauseEffectPass;
 use crate::kani_middle::transform::clone::{ClonableGlobalPass, ClonableTransformPass};
 use crate::kani_middle::transform::contracts::{AnyModifiesPass, FunctionWithContractPass};
 use crate::kani_middle::transform::kani_intrinsics::IntrinsicGeneratorPass;
@@ -87,6 +89,7 @@ pub(crate) mod body;
 pub(crate) mod check_aliasing;
 mod check_uninit;
 mod check_values;
+mod clause_effects;
 mod contracts;
 mod dump_mir_pass;
 mod internal_mir;
@@ -130,9 +133,18 @@ pub struct BodyTransformation {
     /// live (`StorageLive`), by the instance of the body, as recorded by the passes (see
     /// [TransformPass::take_loop_scoped_locals]).
     loop_scoped_locals: HashMap<Instance, HashSet<Local>>,
+    /// The locals of a transformed body that hold only the state of Kani's checks, by the
+    /// instance of the body, as recorded by the passes (see
+    /// [TransformPass::take_checks_state_locals]).
+    checks_state_locals: HashMap<Instance, HashSet<Local>>,
     /// The bodies that quantifier predicates use (see [Self::quantifier_body]), or `None` for an
     /// instance that has no such body.
     quantifier_cache: HashMap<Instance, Option<Body>>,
+    /// The code that runs while a contract clause is evaluated (see [ClauseEffectPass]).
+    clause_code: ClauseCode,
+    /// What [ClauseEffectPass] keeps for the harnesses of the codegen unit, which share this
+    /// body cache.
+    clause_state: clause_effects::ClauseState,
 }
 
 impl BodyTransformation {
@@ -145,9 +157,12 @@ impl BodyTransformation {
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
             loop_scoped_locals: Default::default(),
+            checks_state_locals: Default::default(),
             quantifier_cache: Default::default(),
             alarm_stub_labels: vec![],
             alarm_loop_head: false,
+            clause_code: Default::default(),
+            clause_state: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -211,6 +226,7 @@ impl BodyTransformation {
                 alarm_loop_head: Default::default(),
                 loop_ghost_locals: vec![],
                 loop_scoped_locals: vec![],
+                checks_state_locals: vec![],
                 skip_panic_only: check_aliasing::panic_shortcut_enabled(
                     queries,
                     unit,
@@ -275,6 +291,10 @@ impl BodyTransformation {
                     if !scoped.is_empty() {
                         self.loop_scoped_locals.entry(instance).or_default().extend(scoped);
                     }
+                    let state = pass.take_checks_state_locals();
+                    if !state.is_empty() {
+                        self.checks_state_locals.entry(instance).or_default().extend(state);
+                    }
                     let taken = pass.take_loop_modifies_bindings();
                     bindings.extend(taken.iter().copied());
                     self.loop_modifies_bindings.extend(
@@ -300,6 +320,12 @@ impl BodyTransformation {
     /// `StorageLive` of it (see [TransformPass::take_loop_scoped_locals]).
     pub fn is_loop_scoped_local(&self, instance: Instance, local: Local) -> bool {
         self.loop_scoped_locals.get(&instance).is_some_and(|locals| locals.contains(&local))
+    }
+
+    /// The locals of the transformed body of `instance` that hold only the state of Kani's checks
+    /// (see [TransformPass::take_checks_state_locals]).
+    pub fn checks_state_locals(&self, instance: Instance) -> Option<&HashSet<Local>> {
+        self.checks_state_locals.get(&instance)
     }
 
     /// The instance of the register function of the loop whose loop modifies clause is the
@@ -339,6 +365,11 @@ impl BodyTransformation {
         });
         self.quantifier_cache.insert(instance, body.clone());
         body
+    }
+
+    /// The code that runs while a contract clause is evaluated, once the global passes ran.
+    pub fn clause_code(&self) -> &ClauseCode {
+        &self.clause_code
     }
 
     /// Retrieve the body of an instance. This does not apply global passes, but will retrieve the
@@ -427,6 +458,14 @@ pub(crate) trait TransformPass: Debug {
         Vec::new()
     }
 
+    /// Take the locals that this pass added to the body that it last transformed and that hold
+    /// only the state of its checks, never a value of the program: the clause effect check
+    /// (`ClauseEffectPass`) takes a write to one of them in a clause for no effect of the clause
+    /// on the program (e.g. the aliasing checks' tags of a reference that a clause creates).
+    fn take_checks_state_locals(&mut self) -> Vec<Local> {
+        Vec::new()
+    }
+
     /// Whether this pass only instruments the executions of the program, so that it must not
     /// transform code that the program does not run, such as the bodies that encode a quantifier's
     /// predicate (see [BodyTransformation::quantifier_body]).
@@ -487,6 +526,8 @@ impl GlobalPasses {
             queries,
             check_aliasing::WatchedUnitPass { kani_functions: queries.kani_functions().clone() },
         );
+        // After the passes that add instrumentation, so that it checks their code too.
+        global_passes.add_global_pass(queries, ClauseEffectPass::new(queries));
         global_passes.add_global_pass(queries, DumpMirPass::new(tcx));
         global_passes
     }

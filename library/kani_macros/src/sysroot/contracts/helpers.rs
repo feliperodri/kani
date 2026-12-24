@@ -201,6 +201,12 @@ macro_rules! assert_spanned_err {
 /// kani_core clause-depth counter is incremented around it and its value is
 /// returned.
 ///
+/// The bracket ends with `kani::internal::clause_effects_check(value)`, which checks that the
+/// evaluation left the memory of the program unchanged (see `clause_effects_enter` in
+/// `kani_core`) and returns the value. It comes after the clause's temporaries are dropped, so
+/// that a write that their destructor undoes (e.g. the borrow flag of a `RefCell`) is not an
+/// effect.
+///
 /// While a clause is being evaluated, calls to the function whose contract is
 /// currently under verification are dispatched to its *original body* instead
 /// of its contract *check* (see `FunctionWithContractPass::set_mode` in the
@@ -222,21 +228,24 @@ macro_rules! assert_spanned_err {
 /// use [`bracket_clause_stmt`], which keeps the clause expression as a direct
 /// argument to `assume`/`assert`.
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-    // The guard is dropped explicitly: otherwise it lives until the end of the statement that
-    // contains this block, so that the clause would also cover what that statement does with the
-    // value (e.g. a reborrow of it), which is not part of the clause. Both bindings are
-    // hygienic (`clause_ident`): the clause cannot name them, so it cannot forget the guard.
+    // The guard is a local of this block, dropped where the block ends, before the statement
+    // that contains the block goes on with the value (e.g. reborrows it), which is not part of
+    // the clause. It is not moved, so the compiler keeps no drop flag for it, which the clause
+    // would write (`ClauseEffectPass` takes a write to a local that exists before the clause
+    // for an effect). Both bindings are hygienic (`clause_ident`): the clause cannot name them,
+    // so it cannot forget the guard.
     //
     // The value passes through a call (`identity`), so that the clause's temporaries end with the
-    // `let`, before the guard's drop. As the initializer of a `let`, an extending expression (a
-    // borrow, a cast, a tuple: `&D as *const D as usize`) would make its temporary live to the end
-    // of the block, after the drop, where its own drop would run outside specification mode.
+    // `let`, before the effect check and the guard's drop: as the initializer of a `let`, an
+    // extending expression (a borrow, a cast, a tuple: `&D as *const D as usize`) would make its
+    // temporary live to the end of the block.
     let guard = clause_ident("__kani_clause_guard");
     let value = clause_ident("__kani_clause_value");
     quote::quote!({
-        let #guard = kani::internal::enter_contract_clause_guard();
+        let mut #guard = kani::internal::enter_contract_clause_guard();
         let #value = ::core::convert::identity(#expr);
-        ::core::mem::drop(#guard);
+        let #value = kani::internal::clause_effects_check(#value);
+        #guard.done = true;
         #value
     })
 }
@@ -278,6 +287,14 @@ pub fn clause_ident(name: &str) -> proc_macro2::Ident {
     proc_macro2::Ident::new(name, proc_macro2::Span::mixed_site())
 }
 
+/// The identifier of a local that the brackets of the contract macros declare around the tokens
+/// of a clause, such as the clause guard. It has mixed-site hygiene, so that the tokens of the
+/// clause, and the macros that they call, cannot name the local: a clause that marks the guard
+/// as done and then returns early would skip its evaluation without a failure.
+pub fn clause_local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
+}
+
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
 /// `kani::assert(#cond, ..);`) in a scope that increments the clause-depth
 /// counter for its duration, via the same RAII guard as [`bracket_clause_expr`].
@@ -290,9 +307,11 @@ pub fn clause_ident(name: &str) -> proc_macro2::Ident {
 /// https://github.com/model-checking/kani/issues/3009). The guard is still
 /// dropped on all exits from the scope, including unwinding.
 pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-    let guard = clause_ident("__kani_clause_guard");
+    let guard = clause_local("__kani_clause_guard");
     quote::quote!({
-        let #guard = kani::internal::enter_contract_clause_guard();
+        let mut #guard = kani::internal::enter_contract_clause_guard();
         #stmt
+        kani::internal::clause_effects_check(());
+        #guard.done = true;
     })
 }

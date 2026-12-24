@@ -1,4 +1,4 @@
-func::{closure#2}::{closure#1}::{closure#1}.panic.1\
+func::{closure#2}::{closure#1}.panic.1\
 	 - Status: SUCCESS\
 	 - Description: "attempt to add with overflow"
 

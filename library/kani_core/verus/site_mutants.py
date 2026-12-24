@@ -332,11 +332,13 @@ MUTANTS = [
                         }'''),
     ('slice_validity_assume is pure', CA,
      '''        KaniHook::Assume
-        | KaniHook::SliceValidityAssume
-        | KaniHook::InitContracts''',
+        | KaniHook::ClauseWrite
+        | KaniHook::ContractAssume
+        | KaniHook::SliceValidityAssume''',
      '''        KaniHook::SliceValidityAssume => true,
         KaniHook::Assume
-        | KaniHook::InitContracts'''),
+        | KaniHook::ClauseWrite
+        | KaniHook::ContractAssume'''),
     ('the shadow memory writes are pure', CA,
      '''        | KaniHook::AliasingShadowSet => false,''',
      '''        => false,
@@ -466,8 +468,8 @@ MUTANTS = [
      '        let fn_def = queries.kani_functions()[&KaniHook::Assert.into()];'),
     # References to uninhabited types are no values.
     ('a reference to an uninhabited type counts as a value', CA,
-     '        K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),',
-     '        K::Ref(_, pointee, _) => thin(*pointee),'),
+     '        K::Ref(_, pointee, _) => thin(pointee) && inhabited(pointee),',
+     '        K::Ref(_, pointee, _) => thin(pointee),'),
     ('a Box of an uninhabited type counts as a value', CA,
      '            (!def.is_box() || inhabited(args.type_at(0)))',
      '            (!def.is_box() || true)'),
@@ -679,12 +681,12 @@ MUTANTS = [
                     }
                 };'''),
     ('kani::assume counts as free of effects in the clause walk', CA,
-     '''        | KaniHook::UntrackedDeref => true,
+     '''        | KaniHook::ClauseMarkOwned => true,
         KaniHook::Assume
-        | KaniHook::SliceValidityAssume''',
-     '''        | KaniHook::UntrackedDeref
+        | KaniHook::ClauseWrite''',
+     '''        | KaniHook::ClauseMarkOwned
         | KaniHook::Assume => true,
-        KaniHook::SliceValidityAssume'''),
+        KaniHook::ClauseWrite'''),
     ('value havocs count as free of effects in the clause walk', CA,
      '''        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny | KaniIntrinsic::AutomaticHarness => {
             false
@@ -705,12 +707,12 @@ MUTANTS = [
     ('panic_fmt is no panic function', KM,
      '        || Some(def_id) == tcx.lang_items().panic_fmt()\n', ''),
     ('the clause guard leaves the clause depth as it is', LIB,
-     '''                fn drop(&mut self) {
-                    exit_contract_clause();
-                }''',
-     '''                fn drop(&mut self) {
-                    let _ = exit_contract_clause;
-                }'''),
+     '''                    exit_contract_clause();
+                }
+            }''',
+     '''                    let _ = exit_contract_clause;
+                }
+            }'''),
     # Intrinsics whose fallback body Kani runs.
     ('the clause walk takes every intrinsic as backend code', CA,
      '''                        if fallback.is_none() {
@@ -889,6 +891,7 @@ MUTANTS = [
                     | StatementKind::FakeRead(..)
                     | StatementKind::StorageLive(_)
                     | StatementKind::StorageDead(_)
+                    | StatementKind::StorageAlloc(_)
                     | StatementKind::PlaceMention(_)
                     | StatementKind::AscribeUserType { .. }
                     | StatementKind::Coverage(_)
@@ -1088,15 +1091,15 @@ MUTANTS = [
      '''            || (lengths && matches!(pointee.kind(), K::Slice(_) | K::Str))
             || matches!(pointee.kind(), K::Dynamic(..))'''),
     ('a pattern type over char counts as exact', CA,
-     '''            K::RawPtr(pointee, _) => thin(*pointee),
+     '''            K::RawPtr(pointee, _) => thin(pointee),
             _ => false,
         },''',
-     '''            K::RawPtr(pointee, _) => thin(*pointee),
+     '''            K::RawPtr(pointee, _) => thin(pointee),
             _ => true,
         },'''),
     ('an array counts as exact whatever its element', CA,
      '''        K::Array(elem, _) => {
-            validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, lengths)
+            validity_exact(tcx, stable(Unnormalized::new(elem)), depth + 1, lengths)
         }''',
      '''        K::Array(_, _) => true,'''),
     ('a tuple counts as exact when one of its fields is', CA,
@@ -1120,7 +1123,7 @@ MUTANTS = [
                 && def.all_fields().count() == 1 || def.all_fields().all(|field| {'''),
     ('an enum counts as exact whatever its layout', CA,
      '''        K::Adt(def, args) if def.is_enum() => {
-            enum_validity_exact(tcx, ty, *def, *args, depth, lengths)
+            enum_validity_exact(tcx, ty, def, args, depth, lengths)
         }''',
      '''        K::Adt(def, args) if def.is_enum() => true,'''),
     ('the never type counts as exact', CA,
@@ -1227,8 +1230,8 @@ MUTANTS = [
                     None,
                 ),'''),
     ('a fourth way: codegen also assumes panics under another flag', AS,
-     '''        if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {''',
-     '''        if property_class == PropertyClass::Panic
+     '''        } else if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {''',
+     '''        } else if property_class == PropertyClass::Panic
             && (self.queries.args().prove_safety_only || self.queries.args().no_assert_contracts)
         {'''),
     ('a fourth way: the driver counts any failure as the expected panic', CC,

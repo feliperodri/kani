@@ -656,6 +656,14 @@ fn contract_main(
         }
         Err(e) => return e.into_compile_error().into(),
     };
+    // A clause that can leave the code that evaluates it (#5364).
+    if let Some(early_exit) = handler.condition_type.early_exit_error(contract_typ) {
+        early_exit.emit();
+        return item_copy;
+    }
+    // What the check above does not look at: `yield` and `.await`, the arguments of macros that
+    // do not parse as expressions (which it leaves to the checks after macro expansion), and the
+    // clauses of a footprint.
     if let Err(e) = handler.condition_type.reject_early_exits(contract_typ) {
         // Keep the function, so that the error is the only one.
         let error = e.into_compile_error();

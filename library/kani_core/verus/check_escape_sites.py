@@ -84,7 +84,7 @@ import hashlib, os, re, sys
 
 # The digests of the escape walk's internals (rules 17 and 18), of `code(body).strip()`.
 ESCAPE_DIGESTS = {
-    'int_word_walk': '6e2714d5506c1c7a3fff58a0925899af9f13790d0db05879dcda062cb3938bda',
+    'int_word_walk': 'de271c5e41db1258c16f03d78aed468910c8bb846e79f1c79bc25a2fc015bab8',
     'may_hold_int_word': 'b6942ea88817c55b4e604c43bcba1a3dead09f302bb1130f5ea132d4ea24d1cd',
     'escape_rmw': '197565592cee21c0333d3ef18879edb52157e1fd82e91660044c0e3a4c04b65b',
 }

@@ -565,6 +565,7 @@ mod sysroot {
 
     mod clause_exits;
     mod contracts;
+    mod early_exit;
     mod loop_contracts;
 
     pub use contracts::{

@@ -11,6 +11,6 @@ mod hooks;
 pub use hooks::{GotocHooks, fn_hooks};
 
 pub(crate) use hooks::{
-    find_closure_instance, has_quantifier_safety_check, is_loop_contract_register,
-    is_quantifier_hook, quantifier_safety_check_error,
+    CLAUSE_DEPTH_SYMBOL, find_closure_instance, has_quantifier_safety_check,
+    is_loop_contract_register, is_quantifier_hook, quantifier_safety_check_error,
 };

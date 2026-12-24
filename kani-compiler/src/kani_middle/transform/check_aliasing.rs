@@ -79,6 +79,7 @@
 //! first 8 words, between words that do not line up, or byte by byte.
 
 use crate::args::{ExtraChecks, ReachabilityType};
+use crate::kani_middle::abi::primitive_size;
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::cell_layout::{CellLayout, CellRun, cell_layout};
 use crate::kani_middle::codegen_units::CodegenUnit;
@@ -733,6 +734,10 @@ pub struct AliasingPass {
     /// that codegen declares again at the head of each such loop (see
     /// `scope_loop_ghost_locals`).
     pub loop_scoped_locals: Vec<Local>,
+    /// The locals that the instrumentation added to the last instrumented body: they hold the
+    /// checks' state (tags, flags, the addresses and values that the models read), never a value
+    /// of the program (see `TransformPass::take_checks_state_locals`).
+    pub checks_state_locals: Vec<Local>,
     /// Whether the functions that can only end in a panic run without the checks (see
     /// `is_panic_only` and `PanicOnlyCheck`). Set by `panic_shortcut_enabled`, which says when
     /// the shortcut is off.
@@ -1431,6 +1436,7 @@ impl TransformPass for AliasingPass {
                 InsertPosition::Before,
             );
         }
+        self.checks_state_locals = (first_ghost..body.locals().len()).collect();
         (true, body.into())
     }
 
@@ -1440,6 +1446,10 @@ impl TransformPass for AliasingPass {
 
     fn take_loop_scoped_locals(&mut self) -> Vec<Local> {
         std::mem::take(&mut self.loop_scoped_locals)
+    }
+
+    fn take_checks_state_locals(&mut self) -> Vec<Local> {
+        std::mem::take(&mut self.checks_state_locals)
     }
 
     fn take_alarm_loop_head(&mut self) -> bool {
@@ -2200,10 +2210,10 @@ fn protected_reference<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>) 
         InternalTyKind::Ref(_, pointee, mutability) if mutability.is_mut() => {
             pointee.is_unpin(tcx, typing_env)
                 && pointee.is_unsafe_unpin(tcx, typing_env)
-                && no_pointers(*pointee)
+                && no_pointers(pointee)
         }
         InternalTyKind::Ref(_, pointee, _) => {
-            pointee.is_freeze(tcx, typing_env) && no_pointers(*pointee)
+            pointee.is_freeze(tcx, typing_env) && no_pointers(pointee)
         }
         _ => false,
     }
@@ -2256,9 +2266,9 @@ fn proved_window(
             return false;
         }
         let mir = tcx.optimized_mir(*harness);
-        mir.basic_blocks.iter().any(|block| match &block.terminator().kind {
+        mir.basic_blocks.iter().any(|block| match &block.terminator.kind {
             InternalTerminator::Call { func, .. } => match func.ty(&mir.local_decls, tcx).kind() {
-                InternalTyKind::FnDef(def, args) if *def == owner => {
+                InternalTyKind::FnDef(def, args) if def == owner => {
                     let args: Vec<_> = args
                         .skip_binder()
                         .iter()
@@ -3028,7 +3038,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         pass: &'a AliasingPass,
     ) -> Self {
         let mut address_taken = HashSet::new();
-        for block in body.blocks() {
+        let dead = constant_dead_blocks(body.blocks());
+        for (bb, block) in body.blocks().iter().enumerate() {
+            if dead.contains(&bb) {
+                continue;
+            }
             for stmt in &block.statements {
                 if let StatementKind::Assign(
                     _,
@@ -5094,7 +5108,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             elems.push(PathElem::Downcast(variant_index.as_usize()));
                         }
                         elems.push(PathElem::Field(field_index.as_usize()));
-                        push(elems, normalize(field.ty(self.tcx, *args)));
+                        push(elems, normalize(field.ty(self.tcx, args)));
                     }
                 }
             }
@@ -5105,10 +5119,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             }
             // A pattern type such as `NonNull`'s `*const T is !null`: its field 0 is the value.
             rustc_middle::ty::TyKind::Pat(inner, _) => {
-                push(vec![PathElem::Field(0)], normalize(Unnormalized::new(*inner)));
+                push(vec![PathElem::Field(0)], normalize(Unnormalized::new(inner)));
             }
             rustc_middle::ty::TyKind::Array(elem, len) => {
-                let elem = normalize(Unnormalized::new(*elem));
+                let elem = normalize(Unnormalized::new(elem));
                 let known_len = len.try_to_target_usize(self.tcx);
                 let len = known_len.unwrap_or(0);
                 for index in 0..len.min(max_paths as u64) {
@@ -5164,7 +5178,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
             }
             rustc_middle::ty::TyKind::Adt(def, args) if !def.is_union() => {
-                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, args))).collect()
             }
             rustc_middle::ty::TyKind::Closure(_, args) => args
                 .as_closure()
@@ -5174,7 +5188,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .collect(),
             rustc_middle::ty::TyKind::Pat(inner, _)
             | rustc_middle::ty::TyKind::Array(inner, _)
-            | rustc_middle::ty::TyKind::Slice(inner) => vec![normalize(Unnormalized::new(*inner))],
+            | rustc_middle::ty::TyKind::Slice(inner) => vec![normalize(Unnormalized::new(inner))],
             _ => vec![],
         };
         if fields.is_empty() {
@@ -5213,7 +5227,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
             }
             K::Adt(def, args) => {
-                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, args))).collect()
             }
             K::Closure(_, args) => args
                 .as_closure()
@@ -5222,7 +5236,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .map(|field_ty| normalize(Unnormalized::new(field_ty)))
                 .collect(),
             K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
-                vec![normalize(Unnormalized::new(*inner))]
+                vec![normalize(Unnormalized::new(inner))]
             }
             _ => return true,
         };
@@ -5256,7 +5270,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
             }
             K::Adt(def, args) => {
-                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, args))).collect()
             }
             K::Closure(_, args) => args
                 .as_closure()
@@ -5265,7 +5279,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .map(|field_ty| normalize(Unnormalized::new(field_ty)))
                 .collect(),
             K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
-                vec![normalize(Unnormalized::new(*inner))]
+                vec![normalize(Unnormalized::new(inner))]
             }
             _ => return true,
         };
@@ -5326,7 +5340,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             elems.push(PathElem::Downcast(variant_index.as_usize()));
                         }
                         elems.push(PathElem::Field(field_index.as_usize()));
-                        push(elems, normalize(field.ty(self.tcx, *args)));
+                        push(elems, normalize(field.ty(self.tcx, args)));
                     }
                 }
             }
@@ -5335,11 +5349,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     push(vec![PathElem::Field(index)], normalize(Unnormalized::new(field_ty)));
                 }
             }
-            K::Pat(inner, _) => {
-                push(vec![PathElem::Field(0)], normalize(Unnormalized::new(*inner)))
-            }
+            K::Pat(inner, _) => push(vec![PathElem::Field(0)], normalize(Unnormalized::new(inner))),
             K::Array(elem, len) => {
-                let elem = normalize(Unnormalized::new(*elem));
+                let elem = normalize(Unnormalized::new(elem));
                 let len = len.try_to_target_usize(self.tcx).unwrap_or(0);
                 for index in 0..len.min(max_paths as u64) {
                     push(vec![PathElem::Index(index as usize)], elem);
@@ -5423,7 +5435,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 def.variants()
                     .iter()
                     .flat_map(|variant| variant.fields.iter())
-                    .map(|field| normalize(field.ty(self.tcx, *args)))
+                    .map(|field| normalize(field.ty(self.tcx, args)))
                     .collect(),
                 count,
             ),
@@ -5435,9 +5447,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .collect(),
                 count,
             ),
-            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(*inner))], count),
+            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(inner))], count),
             K::Array(elem, len) => {
-                let elem = normalize(Unnormalized::new(*elem));
+                let elem = normalize(Unnormalized::new(elem));
                 let known_len = len.try_to_target_usize(self.tcx);
                 let len = known_len.unwrap_or(0);
                 let listed = all(vec![elem; len.min(max_paths as u64) as usize], count);
@@ -5491,7 +5503,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 tys.iter().map(|field_ty| normalize(Unnormalized::new(field_ty))).collect()
             }
             K::Adt(def, args) => {
-                def.all_fields().map(|field| normalize(field.ty(self.tcx, *args))).collect()
+                def.all_fields().map(|field| normalize(field.ty(self.tcx, args))).collect()
             }
             K::Closure(_, args) => args
                 .as_closure()
@@ -5500,7 +5512,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .map(|field_ty| normalize(Unnormalized::new(field_ty)))
                 .collect(),
             K::Pat(inner, _) | K::Array(inner, _) | K::Slice(inner) => {
-                vec![normalize(Unnormalized::new(*inner))]
+                vec![normalize(Unnormalized::new(inner))]
             }
             K::Foreign(_)
             | K::Dynamic(..)
@@ -5575,7 +5587,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 def.variants()
                     .iter()
                     .flat_map(|variant| variant.fields.iter())
-                    .map(|field| normalize(field.ty(self.tcx, *args)))
+                    .map(|field| normalize(field.ty(self.tcx, args)))
                     .collect(),
                 count,
             ),
@@ -5587,9 +5599,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     .collect(),
                 count,
             ),
-            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(*inner))], count),
+            K::Pat(inner, _) => all(vec![normalize(Unnormalized::new(inner))], count),
             K::Array(elem, len) => {
-                let elem = normalize(Unnormalized::new(*elem));
+                let elem = normalize(Unnormalized::new(elem));
                 let known_len = len.try_to_target_usize(self.tcx);
                 let len = known_len.unwrap_or(0);
                 let listed = all(vec![elem; len.min(max_paths as u64) as usize], count);
@@ -6437,7 +6449,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let variant =
                     def.variants().get(rustc_abi::VariantIdx::from_usize(variant.unwrap_or(0)))?;
                 let field = variant.fields.get(rustc_abi::FieldIdx::from_usize(field))?;
-                Some(normalize(field.ty(self.tcx, *args)))
+                Some(normalize(field.ty(self.tcx, args)))
             }
             (rustc_middle::ty::TyKind::Closure(_, args), None) => args
                 .as_closure()
@@ -6445,7 +6457,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 .get(field)
                 .map(|field_ty| normalize(Unnormalized::new(*field_ty))),
             (rustc_middle::ty::TyKind::Pat(inner, _), None) if field == 0 => {
-                Some(normalize(Unnormalized::new(*inner)))
+                Some(normalize(Unnormalized::new(inner)))
             }
             _ => None,
         }
@@ -6685,7 +6697,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
         let mut sized = None;
         for (index, field) in def.non_enum_variant().fields.iter().enumerate() {
             let field_ty = rustc_internal::stable(
-                self.tcx.normalize_erasing_regions(typing_env, field.ty(self.tcx, *args)),
+                self.tcx.normalize_erasing_regions(typing_env, field.ty(self.tcx, args)),
             );
             let Ok(layout) = field_ty.layout() else { return None };
             if layout.shape().size.bytes() == 0 {
@@ -6714,7 +6726,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 def.non_enum_variant()
                     .fields
                     .iter()
-                    .map(|field| normalize(field.ty(self.tcx, *args)))
+                    .map(|field| normalize(field.ty(self.tcx, args)))
                     .collect(),
             ),
             rustc_middle::ty::TyKind::Closure(_, args) => Some(
@@ -8315,7 +8327,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             elems.push(PathElem::Downcast(variant_index.as_usize()));
                         }
                         elems.push(PathElem::Field(field_index.as_usize()));
-                        fields.push((elems, normalize(field.ty(self.tcx, *args))));
+                        fields.push((elems, normalize(field.ty(self.tcx, args))));
                     }
                 }
             }
@@ -8328,10 +8340,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 }
             }
             K::Pat(inner, _) => {
-                fields.push((vec![PathElem::Field(0)], normalize(Unnormalized::new(*inner))))
+                fields.push((vec![PathElem::Field(0)], normalize(Unnormalized::new(inner))))
             }
             K::Array(elem, len) => {
-                let elem = normalize(Unnormalized::new(*elem));
+                let elem = normalize(Unnormalized::new(elem));
                 let Some(len) = len.try_to_target_usize(self.tcx) else { return false };
                 if len > MAX_PATHS_PER_LOCAL as u64 {
                     return !self.may_hold_int_word(elem);
@@ -8956,6 +8968,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             StatementKind::FakeRead(..)
             | StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_)
+            | StatementKind::StorageAlloc(_)
             | StatementKind::AscribeUserType { .. }
             | StatementKind::Coverage(_)
             | StatementKind::ConstEvalCounter
@@ -9139,11 +9152,20 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 // change their state (see `aliasing_spec`).
                 if let Some(instance) = direct_callee(body, func) {
                     match KaniFunction::try_from(instance) {
-                        Ok(KaniFunction::Model(KaniModel::EnterContractClause)) => {
-                            after.push(Action::Spec { enter: true })
-                        }
+                        // A direct call of `enter_contract_clause` turns no specification mode
+                        // on: the loop contract macros bracket the evaluation of a loop
+                        // contract's clauses in the function with it (and `exit_contract_clause`)
+                        // for the clause effect check, and the checks check that code as the
+                        // program's, as before those brackets; only the invariant is a
+                        // specification (`run_loop_contract_fn`). Kani's own calls are in
+                        // functions that are not instrumented.
+                        Ok(KaniFunction::Model(KaniModel::EnterContractClause)) => {}
+                        // The end of a clause guard's bracket (`ContractClauseGuard::drop`); the
+                        // end of a loop contract macro's bracket turns nothing off.
                         Ok(KaniFunction::Model(KaniModel::ExitContractClause)) => {
-                            before.push(Action::Spec { enter: false })
+                            if !from_kani_macros(self.tcx, span) {
+                                before.push(Action::Spec { enter: false })
+                            }
                         }
                         // The bracket of a clause that the contract macros write (Kani's
                         // functions are not instrumented, so the call of
@@ -12832,7 +12854,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
     /// targets of a modifies clause too, when it havocs the loop's write set at the head: they
     /// count as written by every loop with a contract (`binding_targets`).
     fn release_spec_addresses(&mut self, body: &MutableBody) {
-        let statements = || body.blocks().iter().flat_map(|block| &block.statements);
+        let dead = constant_dead_blocks(body.blocks());
+        let statements = || {
+            body.blocks()
+                .iter()
+                .enumerate()
+                .filter(|(bb, _)| !dead.contains(bb))
+                .flat_map(|(_, block)| &block.statements)
+        };
         let mut program: HashSet<Local> = HashSet::new();
         let mut spec: HashSet<Local> = HashSet::new();
         let mut targets: HashSet<Local> = HashSet::new();
@@ -13642,7 +13671,8 @@ fn enum_tag_bytes(ty: Ty) -> Option<(u64, u64, Option<rustc_public::ty::VariantI
     let primitive = match tag {
         Scalar::Initialized { value, .. } | Scalar::Union { value } => *value,
     };
-    let size = primitive.size(&MachineInfo::target()).bytes() as u64;
+    // A `bool` tag (a niche in a `bool`) is one byte: `Primitive::size` gives it one bit.
+    let size = primitive_size(primitive, &MachineInfo::target()).bytes() as u64;
     let untagged = match tag_encoding {
         TagEncoding::Direct => None,
         TagEncoding::Niche { untagged_variant, .. } => Some(*untagged_variant),
@@ -16255,7 +16285,7 @@ fn may_hold_pointer(tcx: TyCtxt, ty: Ty) -> bool {
             K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) | K::Str | K::Never => false,
             K::FnDef(..) | K::FnPtr(..) => false,
             K::Array(elem, _) | K::Slice(elem) | K::Pat(elem, _) => {
-                walk(tcx, normalize(Unnormalized::new(*elem)), seen, depth + 1)
+                walk(tcx, normalize(Unnormalized::new(elem)), seen, depth + 1)
             }
             K::Tuple(elems) => elems
                 .iter()
@@ -16264,7 +16294,7 @@ fn may_hold_pointer(tcx: TyCtxt, ty: Ty) -> bool {
                 def.is_box()
                     || def
                         .all_fields()
-                        .any(|field| walk(tcx, normalize(field.ty(tcx, *args)), seen, depth + 1))
+                        .any(|field| walk(tcx, normalize(field.ty(tcx, args)), seen, depth + 1))
             }
             K::Closure(_, args) => args
                 .as_closure()
@@ -16599,7 +16629,7 @@ fn contract_closure_named(
     }
     let mir = tcx.optimized_mir(binder);
     let is_this_closure = |ty: rustc_middle::ty::Ty| match ty.kind() {
-        InternalTyKind::Closure(def, _) => *def == closure,
+        InternalTyKind::Closure(def, _) => def == closure,
         _ => false,
     };
     let names = if wrapper_only {
@@ -17122,6 +17152,7 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                     | StatementKind::FakeRead(..)
                     | StatementKind::StorageLive(_)
                     | StatementKind::StorageDead(_)
+                    | StatementKind::StorageAlloc(_)
                     | StatementKind::PlaceMention(_)
                     | StatementKind::AscribeUserType { .. }
                     | StatementKind::Coverage(_)
@@ -17571,6 +17602,7 @@ fn footprint_clause_effects(tcx: TyCtxt, body: &MutableBody) -> bool {
                     StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
                     | StatementKind::StorageLive(_)
                     | StatementKind::StorageDead(_)
+                    | StatementKind::StorageAlloc(_)
                     | StatementKind::FakeRead(..)
                     | StatementKind::PlaceMention(_)
                     | StatementKind::AscribeUserType { .. }
@@ -17826,6 +17858,7 @@ fn region_effects(tcx: TyCtxt, body: &MutableBody, stmts: &[bool], terms: &[bool
                 StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_))
                 | StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
+                | StatementKind::StorageAlloc(_)
                 | StatementKind::FakeRead(..)
                 | StatementKind::PlaceMention(_)
                 | StatementKind::AscribeUserType { .. }
@@ -17895,8 +17928,18 @@ fn clause_hook_pure(hook: KaniHook) -> bool {
         | KaniHook::SafetyCheckNoAssume
         | KaniHook::AliasingUbCheck
         | KaniHook::UnsupportedCheck
-        | KaniHook::UntrackedDeref => true,
+        | KaniHook::UntrackedDeref
+        // The clause effect check's bookkeeping, in verifier-internal state, and its assertions;
+        // `ClauseWrite` also assumes (on a fresh offset), and only its instrumentation calls it.
+        | KaniHook::ClauseDealloc
+        | KaniHook::ClauseEffectsCheck
+        | KaniHook::ClauseEffectsEnter
+        | KaniHook::ClauseEffectsExit
+        | KaniHook::ClauseForbid
+        | KaniHook::ClauseMarkOwned => true,
         KaniHook::Assume
+        | KaniHook::ClauseWrite
+        | KaniHook::ContractAssume
         | KaniHook::SliceValidityAssume
         | KaniHook::InitContracts
         | KaniHook::AliasingShadowDecl
@@ -18255,16 +18298,16 @@ fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) 
     };
     match internal.kind() {
         K::Bool | K::Char | K::Int(_) | K::Uint(_) | K::Float(_) => true,
-        K::RawPtr(pointee, _) => thin(*pointee),
-        K::Ref(_, pointee, _) => thin(*pointee) && inhabited(*pointee),
+        K::RawPtr(pointee, _) => thin(pointee),
+        K::Ref(_, pointee, _) => thin(pointee) && inhabited(pointee),
         K::FnPtr(..) => true,
         K::Pat(base, _) => match base.kind() {
             K::Int(_) | K::Uint(_) => true,
-            K::RawPtr(pointee, _) => thin(*pointee),
+            K::RawPtr(pointee, _) => thin(pointee),
             _ => false,
         },
         K::Array(elem, _) => {
-            validity_exact(tcx, stable(Unnormalized::new(*elem)), depth + 1, lengths)
+            validity_exact(tcx, stable(Unnormalized::new(elem)), depth + 1, lengths)
         }
         K::Tuple(fields) => fields
             .iter()
@@ -18278,11 +18321,11 @@ fn validity_exact<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize, lengths: bool) 
         K::Adt(def, args) if def.is_struct() => {
             (!def.is_box() || inhabited(args.type_at(0)))
                 && def.all_fields().all(|field| {
-                    validity_exact(tcx, stable(field.ty(tcx, *args)), depth + 1, lengths)
+                    validity_exact(tcx, stable(field.ty(tcx, args)), depth + 1, lengths)
                 })
         }
         K::Adt(def, args) if def.is_enum() => {
-            enum_validity_exact(tcx, ty, *def, *args, depth, lengths)
+            enum_validity_exact(tcx, ty, def, args, depth, lengths)
         }
         K::Adt(..)
         | K::Never
@@ -18456,7 +18499,8 @@ fn tag_range(shape: &LayoutShape, tag: &Scalar, tag_field: usize) -> Option<(u64
         if offsets.get(tag_field).is_some_and(|offset| offset.bytes() == 0));
     match first {
         Some(Scalar::Initialized { value, valid_range }) if at_zero && first == Some(tag) => {
-            let bits = value.size(&MachineInfo::target()).bits() as u64;
+            // A `bool` tag is 8 bits wide: `Primitive::size` gives it one bit.
+            let bits = primitive_size(*value, &MachineInfo::target()).bits() as u64;
             (bits != 0 && bits <= 128).then_some((bits, *valid_range))
         }
         _ => None,
@@ -18699,11 +18743,11 @@ fn drop_may_run_user_code<'tcx>(
                     return true;
                 }
             }
-            def.all_fields().any(|field| part(field.ty(tcx, *args)))
+            def.all_fields().any(|field| part(field.ty(tcx, args)))
         }
         TyKind::Tuple(tys) => tys.iter().any(|part_ty| part(Unnormalized::new(part_ty))),
         TyKind::Array(elem, _) | TyKind::Slice(elem) | TyKind::Pat(elem, _) => {
-            part(Unnormalized::new(*elem))
+            part(Unnormalized::new(elem))
         }
         TyKind::Closure(_, args) => {
             args.as_closure().upvar_tys().iter().any(|part_ty| part(Unnormalized::new(part_ty)))
@@ -19047,7 +19091,7 @@ fn may_drop_dyn(tcx: TyCtxt, ty: Ty) -> bool {
                 InternalTyKind::Dynamic(..) => return true,
                 InternalTyKind::Adt(def, args) => {
                     todo.extend(
-                        def.all_fields().map(|field| field.ty(tcx, *args).skip_normalization()),
+                        def.all_fields().map(|field| field.ty(tcx, args).skip_normalization()),
                     );
                 }
                 _ => {}
@@ -19126,7 +19170,7 @@ fn abi_shape<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>, hasher: &m
         tcx.normalize_erasing_regions(typing_env, ty)
     };
     let pointee = match ty.kind() {
-        K::Ref(_, pointee, _) | K::RawPtr(pointee, _) => Some(*pointee),
+        K::Ref(_, pointee, _) | K::RawPtr(pointee, _) => Some(pointee),
         _ if ty.is_box_global(tcx) => Some(ty.expect_boxed_ty()),
         _ => None,
     };
@@ -19141,7 +19185,7 @@ fn abi_shape<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>, hasher: &m
                 .non_enum_variant()
                 .fields
                 .iter()
-                .map(|field| normalize(field.ty(tcx, *args)))
+                .map(|field| normalize(field.ty(tcx, args)))
                 .filter(|field_ty| {
                     !tcx.layout_of(typing_env.as_query_input(*field_ty))
                         .is_ok_and(|layout| layout.is_1zst())
@@ -19151,7 +19195,7 @@ fn abi_shape<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'tcx>, hasher: &m
                 return abi_shape(tcx, *inner, hasher);
             }
         }
-        K::Pat(base, _) => return abi_shape(tcx, *base, hasher),
+        K::Pat(base, _) => return abi_shape(tcx, base, hasher),
         _ => {}
     }
     1u8.hash(hasher);
@@ -19173,6 +19217,46 @@ fn const_uint(operand: &Operand) -> Option<u128> {
         ConstantKind::Allocated(alloc) => alloc.read_uint().ok(),
         _ => None,
     }
+}
+
+/// The blocks that no execution reaches: those that only the arm not taken of a switch on a
+/// `bool` constant leads to, such as the branch `if false { .. }` in which the loop contract
+/// macros type-check a clause as the body of a closure (`reject_moves`), which borrows the
+/// variables it captures. The addresses taken there are never taken.
+fn constant_dead_blocks(blocks: &[rustc_public::mir::BasicBlock]) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![0];
+    while let Some(bb) = stack.pop() {
+        if bb >= blocks.len() || !seen.insert(bb) {
+            continue;
+        }
+        let block = &blocks[bb];
+        if let TerminatorKind::SwitchInt { discr, targets } = &block.terminator.kind {
+            // The discriminant is a constant, or a local that the block's last statement sets
+            // to one (`_8 = false; switchInt(move _8)`).
+            let value = const_bool(discr).or_else(|| match (discr, block.statements.last()) {
+                (
+                    Operand::Copy(place) | Operand::Move(place),
+                    Some(Statement {
+                        kind: StatementKind::Assign(lhs, Rvalue::Use(constant, _)),
+                        ..
+                    }),
+                ) if place.projection.is_empty() && lhs == place => const_bool(constant),
+                _ => None,
+            });
+            if let Some(value) = value {
+                let value = value as u128;
+                let target = targets
+                    .branches()
+                    .find(|(branch, _)| *branch == value)
+                    .map_or(targets.otherwise(), |(_, target)| target);
+                stack.push(target);
+                continue;
+            }
+        }
+        stack.extend(block.terminator.successors());
+    }
+    (0..blocks.len()).filter(|bb| !seen.contains(bb)).collect()
 }
 
 /// The value of a constant `bool` operand.
