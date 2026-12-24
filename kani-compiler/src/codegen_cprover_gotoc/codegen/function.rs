@@ -278,7 +278,8 @@ impl GotocCtx<'_, '_> {
     /// quantifier predicates use (`codegen_quantifier_copy`), these bodies leave out the
     /// instrumentation of the program's executions (the aliasing checks, see
     /// `BodyTransformation::quantifier_body`), while the program's own calls keep the instrumented
-    /// functions. The copies call each other's copies (`codegen_direct_call_target`), and no
+    /// functions. They keep the clause effect check's, since an invariant is a clause
+    /// (`BodyTransformation::invariant_copy_body`). The copies call each other's copies (`codegen_direct_call_target`), and no
     /// function that the program runs calls them. That also keeps CBMC's loop contract
     /// instrumentation out of them: it gives every function that the program runs a parameter for
     /// the write set it checks, which a call from an invariant, code it does not instrument, left
@@ -402,7 +403,7 @@ impl GotocCtx<'_, '_> {
         let Some(name) = self.invariant_copies.get(&original).copied() else { return };
         let body = self
             .transformer
-            .quantifier_body(self.tcx, instance)
+            .invariant_copy_body(self.tcx, instance)
             .unwrap_or_else(|| panic!("expected the invariant body of `{}`", instance.name()));
         let readable = format!("{} (in a loop invariant)", readable_name(instance));
         self.set_current_fn(instance, &body);

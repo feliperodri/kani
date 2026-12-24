@@ -142,6 +142,9 @@ pub struct BodyTransformation {
     quantifier_cache: HashMap<Instance, Option<Body>>,
     /// The code that runs while a contract clause is evaluated (see [ClauseEffectPass]).
     clause_code: ClauseCode,
+    /// The clause effect check that computed `clause_code`, for the copies of bodies that codegen
+    /// makes outside of the passes (see [Self::invariant_copy_body]).
+    clause_pass: Option<ClauseEffectPass>,
     /// What [ClauseEffectPass] keeps for the harnesses of the codegen unit, which share this
     /// body cache.
     clause_state: clause_effects::ClauseState,
@@ -162,6 +165,7 @@ impl BodyTransformation {
             alarm_stub_labels: vec![],
             alarm_loop_head: false,
             clause_code: Default::default(),
+            clause_pass: None,
             clause_state: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
@@ -370,6 +374,20 @@ impl BodyTransformation {
     /// The code that runs while a contract clause is evaluated, once the global passes ran.
     pub fn clause_code(&self) -> &ClauseCode {
         &self.clause_code
+    }
+
+    /// The body of `instance` for the copy that loop invariants call (`declare_invariant_copies`
+    /// in codegen): its body for quantifier predicates ([Self::quantifier_body]), without the
+    /// instrumentation of the program's executions, and with that of the clause effect check if
+    /// `instance` is clause code, since an invariant is a clause.
+    pub fn invariant_copy_body(&mut self, tcx: TyCtxt, instance: Instance) -> Option<Body> {
+        let body = self.quantifier_body(tcx, instance)?;
+        match &self.clause_pass {
+            Some(pass) if self.clause_code.is_clause_function(instance) => {
+                Some(pass.instrument_copy(tcx, body))
+            }
+            _ => Some(body),
+        }
     }
 
     /// Retrieve the body of an instance. This does not apply global passes, but will retrieve the

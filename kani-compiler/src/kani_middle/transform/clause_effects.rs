@@ -85,6 +85,12 @@ impl ClauseCode {
         self.unbracketed.get(&instance).is_some_and(|blocks| blocks.contains(&bb))
     }
 
+    /// Whether `instance` is a function of the clause code: it may run while a clause is evaluated,
+    /// in every block.
+    pub fn is_clause_function(&self, instance: Instance) -> bool {
+        self.functions.contains(&instance)
+    }
+
     /// Whether a Rust function of the local crate defines `symbol` (`#[no_mangle]`,
     /// `#[export_name]`): a foreign declaration that links to it runs that body, which is clause
     /// code when a clause calls it through a function pointer.
@@ -178,6 +184,7 @@ impl GlobalPass for ClauseEffectPass {
     ) -> bool {
         if !self.may_evaluate_clauses(&instances, transformer) {
             transformer.clause_code = ClauseCode::default();
+            transformer.clause_pass = None;
             return false;
         }
         // The harnesses of a codegen unit share the body cache, and this pass runs for each of
@@ -364,6 +371,7 @@ impl GlobalPass for ClauseEffectPass {
         let defined_symbols =
             self.extern_fns(tcx).iter().map(|(_, symbol)| symbol.clone()).collect();
         transformer.clause_code = ClauseCode { functions, regions, unbracketed, defined_symbols };
+        transformer.clause_pass = Some(self.clone());
         modified
     }
 }
@@ -1178,6 +1186,19 @@ impl ClauseEffectPass {
             0,
         )
         .then_some(closures)
+    }
+
+    /// The body of a copy of the function of the clause code whose body is `body`, with the
+    /// instrumentation of the clause effect check for the whole function, as the function's own
+    /// body has it: the copies of the functions that loop invariants call, which codegen makes
+    /// from bodies that the global passes do not transform (`-Z aliasing-checks`,
+    /// `declare_invariant_copies`). Without it, the code of an invariant would change memory
+    /// unchecked.
+    pub fn instrument_copy(&self, tcx: TyCtxt, body: Body) -> Body {
+        let mut body = MutableBody::from(body);
+        let blocks: Vec<BasicBlockIdx> = (0..body.blocks().len()).collect();
+        self.instrument(tcx, &mut body, &blocks, &HashMap::new(), true, false);
+        body.into()
     }
 
     /// Insert the instrumentation of the clause effect check in `blocks`, with the stricter rule
