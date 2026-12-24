@@ -37,6 +37,11 @@ pub enum ReachabilityType {
 /// with. Usually stored in and accessible via [`crate::kani_queries::QueryDb`].
 #[derive(Debug, Default, Clone, clap::Parser)]
 pub struct Arguments {
+    /// Every option that reached the compiler through `-C llvm-args`, as rustc split them, in
+    /// order (`KaniMetadata::kani_compiler_args`). Not a command line option: the compiler fills
+    /// it in from the options it parses.
+    #[arg(skip)]
+    pub kani_compiler_args: Vec<String>,
     /// Option used to disable asserting function contracts.
     #[clap(long)]
     pub no_assert_contracts: bool,

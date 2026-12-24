@@ -190,6 +190,13 @@ pub struct KaniMetadata {
     /// come from `RUSTFLAGS`).
     #[serde(default)]
     pub footprints_ungated: bool,
+    /// The Kani compiler options that the compiler ran with: every option that reached it through
+    /// `-C llvm-args`, whatever passed it (kani-driver, `RUSTFLAGS`, cargo's configuration), as
+    /// the compiler split them. In the ungated mode of footprint contracts the driver compares
+    /// them with the options it passed itself: a difference keeps the footprint stubs gated, so
+    /// that no compiler option the driver did not choose can weaken the proofs it counts.
+    #[serde(default)]
+    pub kani_compiler_args: Vec<String>,
 }
 
 /// For the autoharness subcommand, all of the user-defined functions we found,

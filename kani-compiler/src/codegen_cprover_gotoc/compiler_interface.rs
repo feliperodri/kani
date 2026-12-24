@@ -613,6 +613,7 @@ impl CodegenBackend for GotocCodegenBackend {
                             crate::kani_middle::transform::check_aliasing::footprints_ungated(
                                 &queries,
                             ),
+                            queries.args().kani_compiler_args.clone(),
                         ),
                         queries.args().output_pretty_json,
                     );
@@ -950,8 +951,13 @@ impl GotoCodegenResults {
     }
     /// Method that generates `KaniMetadata` from the given compilation results. `footprints_ungated`
     /// is whether the compiler ran the ungated mode of footprint contracts
-    /// (`KaniMetadata::footprints_ungated`).
-    pub fn generate_metadata(&self, footprints_ungated: bool) -> KaniMetadata {
+    /// (`KaniMetadata::footprints_ungated`), and `kani_compiler_args` the Kani compiler options it
+    /// ran with (`KaniMetadata::kani_compiler_args`).
+    pub fn generate_metadata(
+        &self,
+        footprints_ungated: bool,
+        kani_compiler_args: Vec<String>,
+    ) -> KaniMetadata {
         // Maps the goto-context "unsupported features" data into the KaniMetadata "unsupported features" format.
         // TODO: Do we really need different formats??
         let unsupported_features = self
@@ -989,6 +995,7 @@ impl GotoCodegenResults {
             contracted_functions: vec![],
             autoharness_md: None,
             footprints_ungated,
+            kani_compiler_args,
         }
     }
 

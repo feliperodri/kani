@@ -61,8 +61,7 @@ impl KaniSession {
         crate_name: &String,
         outdir: &Path,
     ) -> Result<()> {
-        let mut kani_args = self.kani_compiler_local_flags();
-        kani_args.push(format!("--reachability={}", self.reachability_mode()).into());
+        let kani_args = self.single_file_kani_args();
 
         let lib_path = lib_folder().unwrap();
         let mut rustc_args = self.kani_rustc_flags(LibConfig::new(lib_path));
@@ -103,6 +102,13 @@ impl KaniSession {
             self.run_terminal(cmd)?;
         }
         Ok(())
+    }
+
+    /// The Kani compiler options that `compile_single_rust_file` passes.
+    pub fn single_file_kani_args(&self) -> Vec<KaniArg> {
+        let mut kani_args = self.kani_compiler_local_flags();
+        kani_args.push(format!("--reachability={}", self.reachability_mode()).into());
+        kani_args
     }
 
     /// Create a compiler option that represents the reachability mode.

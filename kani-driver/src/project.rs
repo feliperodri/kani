@@ -7,6 +7,7 @@
 use crate::args::NumThreads;
 use crate::metadata::from_json;
 use crate::session::{KaniSession, lib_no_core_folder};
+use crate::util::args::kani_arg_tokens;
 use crate::util::{crate_name, info_operation};
 use anyhow::{Context, Result};
 use kani_metadata::{
@@ -47,6 +48,9 @@ pub struct Project {
     artifacts: Vec<Artifact>,
     /// Records the cargo metadata from the build, if there was any
     pub cargo_metadata: Option<cargo_metadata::Metadata>,
+    /// The Kani compiler options that the driver passed to the crates it verifies, as the
+    /// compiler splits them (`KaniMetadata::kani_compiler_args`).
+    pub passed_kani_compiler_args: Vec<String>,
 }
 
 /// One model link whose input has been canonicalized before any work starts.
@@ -128,6 +132,7 @@ impl Project {
         input: Option<PathBuf>,
         metadata: Vec<KaniMetadata>,
         cargo_metadata: Option<cargo_metadata::Metadata>,
+        passed_kani_compiler_args: Vec<String>,
     ) -> Result<Self> {
         // For each harness (test or proof) from each metadata, read the path for the goto
         // SymTabGoto file. Use that path to find all the other artifacts. The LLBC backend writes
@@ -175,7 +180,14 @@ impl Project {
             .flatten()
             .collect();
 
-        Ok(Project { outdir, input, metadata, artifacts, cargo_metadata })
+        Ok(Project {
+            outdir,
+            input,
+            metadata,
+            artifacts,
+            cargo_metadata,
+            passed_kani_compiler_args,
+        })
     }
 }
 
@@ -257,7 +269,8 @@ pub fn cargo_project(session: &mut KaniSession, keep_going: bool) -> Result<Proj
     // For the MIR Linker we know there is only one metadata per crate. Use that in our favor.
     let metadata =
         outputs.metadata.iter().map(|md_file| from_json(md_file)).collect::<Result<Vec<_>>>()?;
-    Project::try_new(session, outdir, None, metadata, Some(outputs.cargo_metadata))
+    let passed = kani_arg_tokens(&session.cargo_local_kani_args());
+    Project::try_new(session, outdir, None, metadata, Some(outputs.cargo_metadata), passed)
 }
 
 /// Generate a project directly using `kani-compiler` on a single crate.
@@ -319,8 +332,15 @@ impl<'a> StandaloneProjectBuilder<'a> {
         let metadata = from_json(&self.metadata)?;
 
         // Create the project with the artifacts built by the compiler.
-        let result =
-            Project::try_new(self.session, self.outdir, Some(self.input), vec![metadata], None);
+        let passed = kani_arg_tokens(&self.session.single_file_kani_args());
+        let result = Project::try_new(
+            self.session,
+            self.outdir,
+            Some(self.input),
+            vec![metadata],
+            None,
+            passed,
+        );
         if let Ok(project) = &result {
             self.session.record_temporary_files(&project.artifacts);
         }
@@ -393,7 +413,8 @@ pub(crate) fn std_project(std_path: &Path, session: &KaniSession) -> Result<Proj
 
     // Get the metadata and return a Kani project.
     let metadata = outputs.iter().map(|md_file| from_json(md_file)).collect::<Result<Vec<_>>>()?;
-    Project::try_new(session, outdir, None, metadata, None)
+    let passed = kani_arg_tokens(&session.std_kani_args());
+    Project::try_new(session, outdir, None, metadata, None, passed)
 }
 
 /// SHA-256 of what a `verify-std` build depends on: the path and contents of

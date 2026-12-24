@@ -89,13 +89,7 @@ crate-type = ["lib"]
         // but the `cargo build` command we use for building `std` doesn't allow you to pass `rustc`
         // arguments, so we have to pass them through the environment variable instead.
         rustc_args.extend(self.kani_rustc_local_flags());
-        rustc_args.push(encode_as_rustc_arg(&self.kani_compiler_local_flags()));
-
-        // Ignore global assembly, since `compiler_builtins` has some.
-        rustc_args.push(encode_as_rustc_arg(&[
-            KaniArg::from("--ignore-global-asm"),
-            self.reachability_arg(),
-        ]));
+        rustc_args.push(encode_as_rustc_arg(&self.std_kani_args()));
 
         let mut cargo_args: Vec<CargoArg> = vec!["build".into()];
         cargo_args.append(&mut cargo_config_args());
@@ -137,6 +131,25 @@ crate-type = ["lib"]
                 }
             })
             .collect())
+    }
+
+    /// The Kani compiler options that `cargo_build_std` passes to every crate: the local ones,
+    /// and global assembly ignored, since `compiler_builtins` has some.
+    pub fn std_kani_args(&self) -> Vec<KaniArg> {
+        let mut kani_args = self.kani_compiler_local_flags();
+        kani_args.push(KaniArg::from("--ignore-global-asm"));
+        kani_args.push(self.reachability_arg());
+        kani_args
+    }
+
+    /// The Kani compiler options that `cargo_build` passes to the crates it verifies: those of
+    /// every crate (`kani_compiler_dependency_flags`), then the reachability mode and the local
+    /// ones.
+    pub fn cargo_local_kani_args(&self) -> Vec<KaniArg> {
+        let mut kani_args = self.kani_compiler_dependency_flags();
+        kani_args.push(self.reachability_arg());
+        kani_args.extend(self.kani_compiler_local_flags());
+        kani_args
     }
 
     /// Calls `cargo_build` to generate `*.symtab.json` files in `target_dir`

@@ -311,6 +311,34 @@ fn cbmc_arg_outside_allowlist(args: &[std::ffi::OsString]) -> Option<String> {
     None
 }
 
+/// How the Kani compiler options that a compiler ran with (`KaniMetadata::kani_compiler_args`)
+/// differ from those that Kani passed it (`Project::passed_kani_compiler_args`), if they do, for
+/// the ungated mode (`footprint_run_weakened`): compared as multisets, since the build decides
+/// their order. Names the first option the compiler ran with that Kani did not pass, or else the
+/// first that Kani passed and the compiler did not run with.
+fn kani_compiler_args_difference(ran: &[String], passed: &[String]) -> Option<String> {
+    let mut unmatched: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for arg in passed {
+        *unmatched.entry(arg.as_str()).or_default() += 1;
+    }
+    for arg in ran {
+        match unmatched.get_mut(arg.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                return Some(format!(
+                    "gave the compiler the Kani compiler option `{arg}`, which Kani did not pass \
+                     itself"
+                ));
+            }
+        }
+    }
+    passed.iter().find(|arg| unmatched.get(arg.as_str()).is_some_and(|count| *count > 0)).map(
+        |arg| {
+            format!("did not give the compiler the Kani compiler option `{arg}`, which Kani passed")
+        },
+    )
+}
+
 /// The instantiations named after `prefix` (their symbol names in backquotes, then their paths)
 /// by the footprint covers of `result` (`kani_metadata::FOOTPRINT_COVER_CLASS`, which
 /// `kani::cover!` cannot produce) that are satisfied, or, if `satisfied_only` is false, that
@@ -762,7 +790,7 @@ impl KaniSession {
             && result.status == VerificationStatus::Success
             && !harness.footprint_proofs.is_empty()
         {
-            weakened = self.footprint_run_weakened();
+            weakened = self.footprint_run_weakened(project);
             // The walk of the stubs' clauses (`stub_clause_effects`) reads the bodies rustc
             // built, not those that `#[kani::stub]` puts in their place.
             user_stubbed = !harness.attributes.stubs.is_empty();
@@ -894,8 +922,9 @@ impl KaniSession {
     /// properties, or that the ungated mode does not know to keep all of them. The options are an
     /// allowlist by construction: every field of the arguments is named below, so a new option
     /// cannot be added without deciding here whether it keeps every check and every execution;
-    /// unstable features and CBMC arguments are allowlists too.
-    fn footprint_run_weakened(&self) -> Option<String> {
+    /// unstable features and CBMC arguments are allowlists too. The Kani compiler options that
+    /// the compiler of `project` ran with must be exactly those that Kani passed it.
+    fn footprint_run_weakened(&self, project: &Project) -> Option<String> {
         let crate::args::VerificationArgs {
             c_lib,
             cbmc_args,
@@ -1012,7 +1041,15 @@ impl KaniSession {
                  execution"
             ));
         }
-        None
+        // Whatever passed them (`RUSTFLAGS`, cargo's configuration), the compiler records every
+        // Kani compiler option it ran with: any difference from those Kani passed keeps the
+        // stubs gated, so that no compiler option needs a decision here.
+        project.metadata.iter().find_map(|md| {
+            kani_compiler_args_difference(
+                &md.kani_compiler_args,
+                &project.passed_kani_compiler_args,
+            )
+        })
     }
 
     /// Instrument the model `binary` of `harness` for CBMC, in place.

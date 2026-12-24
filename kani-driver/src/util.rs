@@ -178,6 +178,16 @@ pub(crate) mod args {
         .into()
     }
 
+    /// The Kani compiler options `kani_args` as the compiler receives them once
+    /// `encode_as_rustc_arg` joined them into one `-C llvm-args`: rustc splits its value on
+    /// whitespace (`KaniMetadata::kani_compiler_args`).
+    pub fn kani_arg_tokens<'a>(kani_args: impl IntoIterator<Item = &'a KaniArg>) -> Vec<String> {
+        kani_args
+            .into_iter()
+            .flat_map(|arg| arg.as_inner().split_whitespace().map(String::from).collect::<Vec<_>>())
+            .collect()
+    }
+
     pub enum PassTo {
         /// Only pass arguments for use in the local crate.
         /// This will just pass them directly as arguments to the command.

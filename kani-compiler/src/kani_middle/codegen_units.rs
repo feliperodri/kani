@@ -233,6 +233,7 @@ impl CodegenUnits {
             footprints_ungated: crate::kani_middle::transform::check_aliasing::footprints_ungated(
                 queries,
             ),
+            kani_compiler_args: queries.args().kani_compiler_args.clone(),
         }
     }
 }

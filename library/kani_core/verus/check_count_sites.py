@@ -874,7 +874,7 @@ def main(root):
 
     # 14. The driver's record.
     if not in_order(runner, [
-            'weakened = self.footprint_run_weakened();',
+            'weakened = self.footprint_run_weakened(project);',
             'user_stubbed = !harness.attributes.stubs.is_empty(); for proof in '
             '&harness.footprint_proofs { match known.get(&proof.mangled_name) { Some(record) if '
             'record.should_panic => panicking.push(proof), Some(record) if record.status == '
@@ -888,7 +888,8 @@ def main(root):
             'VerificationStatus::Failure;']):
         errors.append('harness_runner.rs: the record of footprint proofs lets a harness rely on an '
                       'unverified or `should_panic` proof, on `#[kani::stub]` or on a weakened run')
-    weak = re.search(r'fn footprint_run_weakened\(&self\) -> Option<String> \{', read(RUNNER))
+    weak = re.search(r'fn footprint_run_weakened\(&self, project: &Project\) -> Option<String> \{',
+                     read(RUNNER))
     w = block_after(read(RUNNER), weak.end() - 1) if weak else None
     if w is None or not in_order(w, [
             'if *no_default_checks || *no_memory_safety_checks || *no_overflow_checks || '

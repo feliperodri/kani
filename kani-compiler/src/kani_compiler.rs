@@ -204,7 +204,8 @@ impl Callbacks for KaniCompiler {
         let mut args = vec!["kani-compiler".to_string()];
         // `kani-driver` passes the `kani-compiler` specific arguments through llvm-args, so extract them here.
         args.extend(config.opts.cg.llvm_args.iter().cloned());
-        let args = Arguments::parse_from(args);
+        let mut args = Arguments::parse_from(args);
+        args.kani_compiler_args = config.opts.cg.llvm_args.clone();
         init_session(&args, matches!(config.opts.error_format, ErrorOutputType::Json { .. }));
 
         // Remember whether we are building the standard library so that
