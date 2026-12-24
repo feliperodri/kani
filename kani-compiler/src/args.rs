@@ -70,13 +70,14 @@ pub struct Arguments {
     /// Option used for suppressing global ASM error.
     #[clap(long)]
     pub ignore_global_asm: bool,
-    /// Fail the compilation when rustc's settings change the MIR passes that run
+    /// Fail the compilation on the rustc settings that change the MIR passes that run
     /// (`check_rustc_settings`): kani-driver passes it to every crate of a run with
     /// `-Z aliasing-checks`, dependencies included, whose MIR the harnesses run.
     #[clap(long)]
     pub keep_mir_passes: bool,
-    /// Fail the compilation when rustc's UB checks resolve off (`check_rustc_settings`):
-    /// kani-driver passes it to every crate in the ungated mode of footprint contracts, unless
+    /// Fail the compilation on the rustc settings that drop rustc's UB checks, and on MIR written
+    /// with `#![feature(custom_mir)]` (`check_rustc_settings`, `after_expansion`): kani-driver
+    /// passes it to every crate in the ungated mode of footprint contracts, unless
     /// `--prove-safety-only` turns debug assertions off on purpose.
     #[clap(long)]
     pub keep_ub_checks: bool,

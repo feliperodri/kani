@@ -126,14 +126,25 @@ const KANI_REQUIRED_RUSTC_ARGS: &[&str] = &[
 const KANI_MIR_PASSES: [(&str, bool); 2] =
     [("RemoveStorageMarkers", false), ("SingleUseConsts", false)];
 
-/// The first rustc setting of this compilation that drops a check the run relies on, if there is
-/// one, as an error message that names it. With `--keep-mir-passes` (a run with
-/// `-Z aliasing-checks`): a `-Z mir-enable-passes` entry that Kani does not add (`+` runs a pass at
-/// any MIR level, `-` removes one, such as a UB check), or `-Z inline-mir=yes`, which change the
-/// MIR that the checks check. With `--keep-ub-checks` (the ungated mode of footprint contracts):
-/// rustc's UB checks resolved off, which drops the checks that rustc inserts, such as the
-/// alignment of a raw pointer's dereference, from the MIR that the footprint proofs check.
+/// The first of the rustc settings that Kani rejects in this compilation, if there is one, as an
+/// error message that names it. With `--keep-mir-passes` (a run with `-Z aliasing-checks`) or
+/// `--keep-ub-checks`: `-Z mir-opt-bisect-limit`, which skips rustc's optional MIR passes, its UB
+/// checks among them, once that many have run. With `--keep-mir-passes`: a `-Z mir-enable-passes`
+/// entry that Kani does not add (`+` runs a pass at any MIR level, `-` removes one, such as a UB
+/// check), or `-Z inline-mir=yes`, which change the MIR that the checks check. With
+/// `--keep-ub-checks` (the ungated mode of footprint contracts): rustc's UB checks resolved off,
+/// which drops the checks that rustc inserts, such as the alignment of a raw pointer's
+/// dereference, from the MIR that the footprint proofs check.
 fn check_rustc_settings(args: &Arguments, opts: &Options) -> Option<String> {
+    if (args.keep_mir_passes || args.keep_ub_checks)
+        && let Some(limit) = opts.unstable_opts.mir_opt_bisect_limit
+    {
+        return Some(format!(
+            "`-Z mir-opt-bisect-limit={limit}` skips rustc's optional MIR passes, its UB checks \
+             among them, which Kani's aliasing checks and the proofs of footprint contracts rely \
+             on: remove it from the rustc flags of this crate"
+        ));
+    }
     if args.keep_mir_passes {
         if let Some((pass, enabled)) = opts
             .unstable_opts
@@ -233,12 +244,15 @@ struct KaniCompiler {
     /// Whether the user requested to skip injecting Kani's macro overrides
     /// (`--no-assert-overrides`).
     no_assert_overrides: bool,
+    /// Whether this compilation must keep rustc's UB checks (`--keep-ub-checks`), so that a crate
+    /// that writes its own MIR fails (`after_expansion`).
+    keep_ub_checks: bool,
 }
 
 impl KaniCompiler {
     /// Create a new [KaniCompiler] instance.
     pub fn new() -> KaniCompiler {
-        KaniCompiler { build_std: false, no_assert_overrides: false }
+        KaniCompiler { build_std: false, no_assert_overrides: false, keep_ub_checks: false }
     }
 
     /// Compile the current crate with the given arguments.
@@ -261,11 +275,12 @@ impl Callbacks for KaniCompiler {
         let mut args = Arguments::parse_from(args);
         args.kani_compiler_args = config.opts.cg.llvm_args.clone();
         init_session(&args, matches!(config.opts.error_format, ErrorOutputType::Json { .. }));
-        // Every crate that Kani compiles, dependencies included, fails closed on a rustc setting
-        // that drops a check the run relies on.
+        // Every crate that Kani compiles, dependencies included, fails on the rustc settings that
+        // Kani rejects (`check_rustc_settings`).
         if let Some(msg) = check_rustc_settings(&args, &config.opts) {
             EarlyDiagCtxt::new(config.opts.error_format).early_fatal(msg);
         }
+        self.keep_ub_checks = args.keep_ub_checks;
 
         // Remember whether we are building the standard library so that
         // `after_crate_root_parsing` can decide whether to inject Kani's macro overrides.
@@ -343,6 +358,24 @@ impl Callbacks for KaniCompiler {
             && compiler.sess.opts.lint_cap.is_none()
         {
             inject_kani_macro_overrides(compiler, krate);
+        }
+        Compilation::Continue
+    }
+
+    /// With `--keep-ub-checks` (the ungated mode of footprint contracts), a crate that writes its own
+    /// MIR (`#![feature(custom_mir)]`) fails: rustc runs none of its passes on such a body, so it
+    /// gets none of rustc's UB checks.
+    fn after_expansion<'tcx>(
+        &mut self,
+        _compiler: &rustc_interface::interface::Compiler,
+        tcx: TyCtxt<'tcx>,
+    ) -> Compilation {
+        if self.keep_ub_checks && tcx.features().custom_mir() {
+            tcx.dcx().fatal(
+                "`#![feature(custom_mir)]` writes MIR on which rustc runs none of its passes, so it \
+                 gets none of rustc's UB checks, which the proofs of footprint contracts rely on in \
+                 the ungated mode: remove the MIR written with it from this crate",
+            );
         }
         Compilation::Continue
     }

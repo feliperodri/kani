@@ -113,9 +113,10 @@ impl KaniSession {
     }
 
     /// The `kani-compiler` options that make the compiler of every crate, dependencies included,
-    /// whose MIR the harnesses run, fail when its rustc settings drop a check that the run relies
-    /// on: the MIR passes in a run with aliasing checks, and rustc's UB checks in the ungated mode
-    /// of footprint contracts, unless `--prove-safety-only` turns debug assertions off on purpose.
+    /// whose MIR the harnesses run, fail on the rustc settings that Kani rejects
+    /// (`check_rustc_settings`): those of the MIR passes in a run with aliasing checks, and those
+    /// of rustc's UB checks in the ungated mode of footprint contracts, unless
+    /// `--prove-safety-only` turns debug assertions off on purpose.
     pub fn kani_compiler_setting_checks(&self) -> Vec<KaniArg> {
         let features = &self.args.common_args.unstable_features;
         let mut flags: Vec<KaniArg> = vec![];

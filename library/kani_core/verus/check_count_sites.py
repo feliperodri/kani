@@ -216,7 +216,7 @@ DIGESTS = {
     # The CBMC arguments that the ungated mode keeps (rule 30).
     'cbmc_arg_outside_allowlist': 'e1fbe0f3480949cf85d21b5f2e5915630d65d4bfe0c5372fc26bb36f1efc3101',
     # The rustc settings on which every crate's compiler fails (rule 30).
-    'check_rustc_settings': '0390cfcf6c97d6edd4f8ff6d0d5eed1f2378b740c6e4981ecb66afeb837af6f2',
+    'check_rustc_settings': '04298031d449dd1160edb3128fc36d4dfe31e2cdb309b8fb084c917d69b02f11',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
     'codegen_fatal_error': '7c928cb6b0a04eb0a9813e0128565b8dd1ed8d5e9a47446d196e7e7602bf81a3',
     'codegen_assert_assume_false': 'f246e3a1230acc307a34e170244e7a46f529e8d2264c4b2edd0eb6d2d349187c',
