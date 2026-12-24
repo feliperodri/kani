@@ -829,7 +829,7 @@ fn loop_modifies_binding(targets: &[Expr], values: &[Expr]) -> Vec<Stmt> {
             kani::internal::enter_contract_clause();
             let #loop_assign_ident;
             #loop_assign_ident = (#(#values,)*);
-            let _ = &#loop_assign_ident;
+            let _ = #loop_assign_ident;
             kani::internal::clause_effects_check(());
             kani::internal::exit_contract_clause();
         }

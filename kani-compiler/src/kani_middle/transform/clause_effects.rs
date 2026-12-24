@@ -814,6 +814,10 @@ fn clause_code(
             break;
         }
     }
+    // The functions of the aliasing checks' monitor keep the checks' state: their assumptions
+    // constrain only the monitor's own choices, so codegen does not take them for the clause's
+    // (they are not instrumented either, `skip_body`).
+    functions.retain(|instance| !(kani.defines(*instance) && is_aliasing_model(*instance)));
     functions
 }
 
