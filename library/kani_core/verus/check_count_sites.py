@@ -892,14 +892,16 @@ def main(root):
     w = block_after(read(RUNNER), weak.end() - 1) if weak else None
     if w is None or not in_order(w, [
             'if *no_default_checks || *no_memory_safety_checks || *no_overflow_checks || '
-            '*no_undefined_function_checks { return Some(',
+            '*no_undefined_function_checks { let flag = [',
+            'return Some(format!("turned off checks (`{flag}`)")); }',
             'if *no_unwinding_checks { return Some(',
             'if *prove_safety_only { return Some(',
-            'if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts { return '
-            'Some(',
+            'if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts { let '
+            'flag = [',
+            'return Some(format!("uses an option that drops code or checks (`{flag}`)")); }',
             'if *synthesize_loop_contracts { return Some(',
             'unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))',
-            'if !cbmc_args_keep_checks(cbmc_args) { return Some(']):
+            'if let Some(arg) = cbmc_arg_outside_allowlist(cbmc_args) { return Some(']):
         errors.append('harness_runner.rs: footprint_run_weakened lets a weakened run rely on '
                       'footprint stubs')
 

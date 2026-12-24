@@ -239,10 +239,11 @@ fn footprint_feature_keeps_checks(feature: kani_metadata::UnstableFeature) -> bo
     }
 }
 
-/// Whether the CBMC arguments are among those that keep every check and every execution: an
-/// allowlist, with their values. An argument is read as CBMC reads it, with one leading dash or
-/// two, and a value after `=` or as the next argument.
-fn cbmc_args_keep_checks(args: &[std::ffi::OsString]) -> bool {
+/// The first of the CBMC arguments that is not among those that keep every check and every
+/// execution, if one is not: an allowlist, with their values. An argument is read as CBMC reads
+/// it, with one leading dash or two, and a value after `=` or as the next argument; an option
+/// whose value is missing is named itself.
+fn cbmc_arg_outside_allowlist(args: &[std::ffi::OsString]) -> Option<String> {
     // Options that take a value.
     const WITH_VALUE: [&str; 7] = [
         "object-bits",
@@ -289,11 +290,11 @@ fn cbmc_args_keep_checks(args: &[std::ffi::OsString]) -> bool {
     ];
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let Some(arg) = arg.to_str() else { return false };
+        let Some(arg) = arg.to_str() else { return Some(arg.to_string_lossy().into_owned()) };
         let option = arg.trim_start_matches('-');
         if option.len() == arg.len() {
             // A file or a value with no option before it.
-            return false;
+            return Some(arg.to_string());
         }
         let (name, inline) = match option.split_once('=') {
             Some((name, value)) => (name, Some(value)),
@@ -301,13 +302,13 @@ fn cbmc_args_keep_checks(args: &[std::ffi::OsString]) -> bool {
         };
         if WITH_VALUE.contains(&name) {
             if inline.is_none() && args.next().is_none() {
-                return false;
+                return Some(arg.to_string());
             }
         } else if !(FLAGS.contains(&name) && inline.is_none()) {
-            return false;
+            return Some(arg.to_string());
         }
     }
-    true
+    None
 }
 
 /// The instantiations named after `prefix` (their symbol names in backquotes, then their paths)
@@ -952,21 +953,41 @@ impl KaniSession {
             || *no_overflow_checks
             || *no_undefined_function_checks
         {
-            return Some("turned off checks".to_string());
+            let flag = [
+                (*no_default_checks, "--no-default-checks"),
+                (*no_memory_safety_checks, "--no-memory-safety-checks"),
+                (*no_overflow_checks, "--no-overflow-checks"),
+                (*no_undefined_function_checks, "--no-undefined-function-checks"),
+            ]
+            .into_iter()
+            .find_map(|(set, flag)| set.then_some(flag))
+            .unwrap_or_default();
+            return Some(format!("turned off checks (`{flag}`)"));
         }
         if *no_unwinding_checks {
             return Some(
-                "turned off unwinding checks, which bounds the proofs silently".to_string(),
+                "turned off unwinding checks (`--no-unwinding-checks`), which bounds the proofs \
+                 silently"
+                    .to_string(),
             );
         }
         if *prove_safety_only {
             return Some("assumes that panics do not happen (`--prove-safety-only`)".to_string());
         }
         if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts {
-            return Some("uses an option that drops code or checks".to_string());
+            let flag = [
+                (!c_lib.is_empty(), "--c-lib"),
+                (*coverage, "--coverage"),
+                (*ignore_global_asm, "--ignore-global-asm"),
+                (*no_assert_contracts, "--no-assert-contracts"),
+            ]
+            .into_iter()
+            .find_map(|(set, flag)| set.then_some(flag))
+            .unwrap_or_default();
+            return Some(format!("uses an option that drops code or checks (`{flag}`)"));
         }
         if *synthesize_loop_contracts {
-            return Some("synthesizes loop contracts".to_string());
+            return Some("synthesizes loop contracts (`--synthesize-loop-contracts`)".to_string());
         }
         let crate::args::common::CommonArgs {
             debug: _,
@@ -985,11 +1006,11 @@ impl KaniSession {
                 feature.as_ref()
             ));
         }
-        if !cbmc_args_keep_checks(cbmc_args) {
-            return Some(
-                "passes CBMC arguments outside those that keep every check and every execution"
-                    .to_string(),
-            );
+        if let Some(arg) = cbmc_arg_outside_allowlist(cbmc_args) {
+            return Some(format!(
+                "passes the CBMC argument `{arg}`, outside those that keep every check and every \
+                 execution"
+            ));
         }
         None
     }
