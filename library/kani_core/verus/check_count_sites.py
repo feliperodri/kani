@@ -896,12 +896,12 @@ def main(root):
     if w is None or not in_order(w, [
             'if *no_default_checks || *no_memory_safety_checks || *no_overflow_checks || '
             '*no_undefined_function_checks { let flag = [',
-            'return Some(format!("turned off checks (`{flag}`)")); }',
+            'return Some(format!("this run turned off checks (`{flag}`)")); }',
             'if *no_unwinding_checks { return Some(',
             'if *prove_safety_only { return Some(',
             'if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts { let '
             'flag = [',
-            'return Some(format!("uses an option that drops code or checks (`{flag}`)")); }',
+            'return Some(format!("this run uses an option that drops code or checks (`{flag}`)")); }',
             'if *synthesize_loop_contracts { return Some(',
             'unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))',
             'if let Some(arg) = cbmc_arg_outside_allowlist(cbmc_args) { return Some(']):
@@ -1779,13 +1779,19 @@ def main(root):
                 'pub passed_kani_compiler_args: Vec<String>,', 'passed_kani_compiler_args: Vec<String>,',
                 'passed_kani_compiler_args,']:
         errors.append('project.rs: the options the driver compares are not those of its build')
-    if mentions(code(read(os.path.join('kani-driver', 'src', 'session.rs'))), 'CHILD_ENV') != [
-            'pub const CHILD_ENV: [(&str,'] or \
-            'pub const CHILD_ENV: [(&str, &str); 1] = [("GLIBC_TUNABLES", '\
-            '"glibc.malloc.hugetlb=1")];' not in code(read(os.path.join('kani-driver', 'src',
-                                                                       'session.rs'))):
-        errors.append('session.rs: the driver accepts environment variables of the compiler other '
-                      'than GLIBC_TUNABLES as it sets it')
+    # The variables the driver accepts: those that only change what the compiler logs or prints,
+    # each with the reason on the line above it.
+    runner_text = read(RUNNER)
+    if mentions(code(runner_text), 'COMPILER_ENV_WITHOUT_CODEGEN') != [
+            'const COMPILER_ENV_WITHOUT_CODEGEN: [&str;',
+            'env.keys().find(|name| !COMPILER_ENV_WITHOUT_CODEGEN.contains(&name.as_str())).map(|name| {'] or \
+            'const COMPILER_ENV_WITHOUT_CODEGEN: [&str; 4] = [ "KANI_LOG", "CACHE_STATS", '\
+            '"KANI_REACH_DEBUG", "GLIBC_TUNABLES", ];' not in code(runner_text) or \
+            len(re.findall(r'\n    // [^\n]+\n    "(?:KANI_LOG|CACHE_STATS|KANI_REACH_DEBUG|GLIBC_TUNABLES)",',
+                           runner_text)) != 4:
+        errors.append('harness_runner.rs: the driver accepts environment variables of the compiler '
+                      'other than KANI_LOG, CACHE_STATS, KANI_REACH_DEBUG and GLIBC_TUNABLES, or one '
+                      'without its reason')
     if w is None or not w.endswith(
             'project.metadata.iter().find_map(|md| { kani_compiler_args_difference( '
             '&md.kani_compiler_args, &project.passed_kani_compiler_args, ) .or_else(|| '
@@ -1804,19 +1810,19 @@ def main(root):
             'std::collections::HashMap::new(); for arg in passed { '
             '*unmatched.entry(arg.as_str()).or_default() += 1; } for arg in ran { match '
             'unmatched.get_mut(arg.as_str()) { Some(count) if *count > 0 => *count -= 1, _ => { '
-            'return Some(format!( "gave the compiler the Kani compiler option `{arg}`, which Kani '
-            'did not pass \\ itself" )); } } } passed.iter().find(|arg| '
-            'unmatched.get(arg.as_str()).is_some_and(|count| *count > 0)).map( |arg| { '
-            'format!("did not give the compiler the Kani compiler option `{arg}`, which Kani '
-            'passed") }, ) }') or \
+            'return Some(format!( "the compiler that built the harness\'s crate ran with the Kani '
+            'compiler \\ option `{arg}`, which Kani did not pass itself {CACHED_BUILD_NOTE}" )); } } '
+            '} passed.iter().find(|arg| unmatched.get(arg.as_str()).is_some_and(|count| *count > '
+            '0)).map( |arg| { format!( "the compiler that built the harness\'s crate ran without the '
+            'Kani compiler \\ option `{arg}`, which Kani passes {CACHED_BUILD_NOTE}" ) }, ) }') or \
             one(run_fns, 'kani_compiler_env_difference', errors, 'harness_runner.rs') != (
-                '{ env.iter() .find(|(name, value)| '
-                '!crate::session::CHILD_ENV.contains(&(name.as_str(), value.as_str()))) .map(|(name, '
-                '_)| { format!( "gave the compiler the environment variable `{name}` with a value '
-                'that Kani did \\ not set itself" ) }) }'):
+                '{ env.keys().find(|name| !COMPILER_ENV_WITHOUT_CODEGEN.contains(&name.as_str()))'
+                '.map(|name| { format!( "the compiler that built the harness\'s crate read the '
+                'environment variable `{name}`, \\ which can change the code it builds '
+                '{CACHED_BUILD_NOTE}" ) }) }'):
         errors.append('harness_runner.rs: the comparison of the compiler\'s options or environment '
-                      'is not the reviewed one: options as multisets, variables only as the driver '
-                      'sets them')
+                      'is not the reviewed one: options as multisets, variables only those that '
+                      'cannot change the code')
 
     for e in errors:
         print(e)

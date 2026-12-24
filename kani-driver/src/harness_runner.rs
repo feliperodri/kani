@@ -326,33 +326,56 @@ fn kani_compiler_args_difference(ran: &[String], passed: &[String]) -> Option<St
             Some(count) if *count > 0 => *count -= 1,
             _ => {
                 return Some(format!(
-                    "gave the compiler the Kani compiler option `{arg}`, which Kani did not pass \
-                     itself"
+                    "the compiler that built the harness's crate ran with the Kani compiler \
+                     option `{arg}`, which Kani did not pass itself {CACHED_BUILD_NOTE}"
                 ));
             }
         }
     }
     passed.iter().find(|arg| unmatched.get(arg.as_str()).is_some_and(|count| *count > 0)).map(
         |arg| {
-            format!("did not give the compiler the Kani compiler option `{arg}`, which Kani passed")
+            format!(
+                "the compiler that built the harness's crate ran without the Kani compiler \
+                 option `{arg}`, which Kani passes {CACHED_BUILD_NOTE}"
+            )
         },
     )
 }
 
+/// Where the compiler's record of a crate's build differs from this run's: the build may be an
+/// earlier run's, which cargo reuses.
+const CACHED_BUILD_NOTE: &str = concat!(
+    "(a build that cargo reuses keeps the settings of the run that made it: ",
+    "`--force-build` builds it again)"
+);
+
+/// The environment variables that the compiler may read in the ungated mode of footprint
+/// contracts, with any value: each one changes only what the compiler logs or prints, never the
+/// code it builds.
+const COMPILER_ENV_WITHOUT_CODEGEN: [&str; 4] = [
+    // The directives of the compiler's log.
+    "KANI_LOG",
+    // Prints the statistics of the codegen cache.
+    "CACHE_STATS",
+    // Writes the reachability graph to a file (debug builds of the compiler only).
+    "KANI_REACH_DEBUG",
+    // Tunes glibc's allocator (kani-driver sets it for the processes it starts).
+    "GLIBC_TUNABLES",
+];
+
 /// The first environment variable that a compiler read and that was set
-/// (`KaniMetadata::kani_compiler_env`) other than as kani-driver sets it for the processes it
-/// starts (`session::CHILD_ENV`), if there is one, for the ungated mode (`footprint_run_weakened`).
+/// (`KaniMetadata::kani_compiler_env`) other than those that cannot change the code it builds
+/// (`COMPILER_ENV_WITHOUT_CODEGEN`), if there is one, for the ungated mode
+/// (`footprint_run_weakened`).
 fn kani_compiler_env_difference(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
-    env.iter()
-        .find(|(name, value)| !crate::session::CHILD_ENV.contains(&(name.as_str(), value.as_str())))
-        .map(|(name, _)| {
-            format!(
-                "gave the compiler the environment variable `{name}` with a value that Kani did \
-                 not set itself"
-            )
-        })
+    env.keys().find(|name| !COMPILER_ENV_WITHOUT_CODEGEN.contains(&name.as_str())).map(|name| {
+        format!(
+            "the compiler that built the harness's crate read the environment variable `{name}`, \
+             which can change the code it builds {CACHED_BUILD_NOTE}"
+        )
+    })
 }
 
 /// The instantiations named after `prefix` (their symbol names in backquotes, then their paths)
@@ -896,8 +919,8 @@ impl KaniSession {
             && !self.args.common_args.quiet
         {
             println!(
-                "** GATED: the harness relies on footprint stubs, and this run {reason}: the \
-                 ungated mode counts no footprint proof from such a run\n"
+                "** GATED: the harness relies on footprint stubs, and {reason}: the ungated \
+                 mode counts no footprint proof from such a run\n"
             );
         }
         if user_stubbed && !self.args.common_args.quiet {
@@ -1007,17 +1030,19 @@ impl KaniSession {
             .into_iter()
             .find_map(|(set, flag)| set.then_some(flag))
             .unwrap_or_default();
-            return Some(format!("turned off checks (`{flag}`)"));
+            return Some(format!("this run turned off checks (`{flag}`)"));
         }
         if *no_unwinding_checks {
             return Some(
-                "turned off unwinding checks (`--no-unwinding-checks`), which bounds the proofs \
-                 silently"
+                "this run turned off unwinding checks (`--no-unwinding-checks`), which bounds the \
+                 proofs silently"
                     .to_string(),
             );
         }
         if *prove_safety_only {
-            return Some("assumes that panics do not happen (`--prove-safety-only`)".to_string());
+            return Some(
+                "this run assumes that panics do not happen (`--prove-safety-only`)".to_string(),
+            );
         }
         if !c_lib.is_empty() || *coverage || *ignore_global_asm || *no_assert_contracts {
             let flag = [
@@ -1029,10 +1054,12 @@ impl KaniSession {
             .into_iter()
             .find_map(|(set, flag)| set.then_some(flag))
             .unwrap_or_default();
-            return Some(format!("uses an option that drops code or checks (`{flag}`)"));
+            return Some(format!("this run uses an option that drops code or checks (`{flag}`)"));
         }
         if *synthesize_loop_contracts {
-            return Some("synthesizes loop contracts (`--synthesize-loop-contracts`)".to_string());
+            return Some(
+                "this run synthesizes loop contracts (`--synthesize-loop-contracts`)".to_string(),
+            );
         }
         let crate::args::common::CommonArgs {
             debug: _,
@@ -1046,21 +1073,21 @@ impl KaniSession {
             unstable_features.iter().find(|feature| !footprint_feature_keeps_checks(**feature))
         {
             return Some(format!(
-                "enables an unstable feature the ungated mode does not know to keep every check \
-                 (`-Z {}`)",
+                "this run enables an unstable feature the ungated mode does not know to keep every \
+                 check (`-Z {}`)",
                 feature.as_ref()
             ));
         }
         if let Some(arg) = cbmc_arg_outside_allowlist(cbmc_args) {
             return Some(format!(
-                "passes the CBMC argument `{arg}`, outside those that keep every check and every \
-                 execution"
+                "this run passes the CBMC argument `{arg}`, outside those that keep every check and \
+                 every execution"
             ));
         }
         // Whatever passed them (`RUSTFLAGS`, cargo's configuration), the compiler records every
         // Kani compiler option it ran with: any difference from those Kani passed keeps the
         // stubs gated, so that no compiler option needs a decision here. So does any variable of
-        // its environment that it read, other than as Kani set it.
+        // its environment that it read and that can change the code it builds.
         project.metadata.iter().find_map(|md| {
             kani_compiler_args_difference(
                 &md.kani_compiler_args,
@@ -1489,34 +1516,37 @@ mod tests {
         let missing = strings(&["--check-version=1", "--log-level=warn"]);
         let reason = kani_compiler_args_difference(&missing, &passed).unwrap();
         assert!(
-            reason.contains(
-                "did not give the compiler the Kani compiler option `--reachability=harnesses`"
-            ),
+            reason.contains("ran without the Kani compiler option `--reachability=harnesses`"),
             "{reason}"
         );
         let reason = kani_compiler_args_difference(&[], &passed).unwrap();
-        assert!(reason.contains("`--check-version=1`, which Kani passed"), "{reason}");
+        assert!(reason.contains("`--check-version=1`, which Kani passes"), "{reason}");
     }
 
-    /// The ungated mode accepts only the environment variables that kani-driver sets for the
-    /// processes it starts, with the values it gives them.
+    /// The ungated mode accepts the environment variables that cannot change the code that the
+    /// compiler builds, with any value, and no other.
     #[test]
-    fn kani_compiler_env_accepts_only_what_the_driver_sets() {
+    fn kani_compiler_env_accepts_only_variables_without_codegen() {
         let env = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
             pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
         };
         assert_eq!(kani_compiler_env_difference(&env(&[])), None);
-        assert_eq!(kani_compiler_env_difference(&env(&crate::session::CHILD_ENV)), None);
-        let reason =
-            kani_compiler_env_difference(&env(&[("GLIBC_TUNABLES", "glibc.malloc.hugetlb=0")]))
-                .unwrap();
-        assert!(reason.contains("`GLIBC_TUNABLES`"), "{reason}");
+        assert_eq!(
+            kani_compiler_env_difference(&env(&[
+                ("KANI_LOG", "kani_driver=debug"),
+                ("CACHE_STATS", "1"),
+                ("KANI_REACH_DEBUG", ""),
+                ("GLIBC_TUNABLES", "glibc.malloc.hugetlb=0"),
+            ])),
+            None
+        );
         let reason = kani_compiler_env_difference(&env(&[
             ("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"),
             ("KANI_ALIASING_EXPOSE_SLOTS", "2"),
         ]))
         .unwrap();
         assert!(reason.contains("`KANI_ALIASING_EXPOSE_SLOTS`"), "{reason}");
+        assert!(reason.contains("`--force-build`"), "{reason}");
     }
 
     /// The first CBMC argument outside the allowlist is named, as CBMC reads it: with one dash or

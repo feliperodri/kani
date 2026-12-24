@@ -200,7 +200,7 @@ pub struct KaniMetadata {
     /// The environment variables that the compiler read and that were set, with their values
     /// (lossily, if they are not valid Unicode): the compiler reads its environment through one
     /// reader, which records them. In the ungated mode of footprint contracts the driver accepts
-    /// only those it set itself, with the values it gave them.
+    /// only those that cannot change the code that the compiler builds.
     #[serde(default)]
     pub kani_compiler_env: BTreeMap<String, String>,
 }

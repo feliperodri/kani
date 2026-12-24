@@ -4,8 +4,8 @@
 //! The compiler's only reader of its environment at run time (`var`). It records every variable
 //! that it reads and that is set, with its value, for the metadata
 //! (`KaniMetadata::kani_compiler_env`). In the ungated mode of footprint contracts, `kani-driver`
-//! keeps the footprint stubs gated when the compiler read a variable other than as the driver set
-//! it, so that no variable can change how the compiler builds the proofs without the driver
+//! keeps the footprint stubs gated when the compiler read a variable that can change the code it
+//! builds, so that no variable can change how the compiler builds the proofs without the driver
 //! seeing it. Reads at compile time (`env!`, `option_env!`) are not reads of this environment.
 
 use std::collections::BTreeMap;
