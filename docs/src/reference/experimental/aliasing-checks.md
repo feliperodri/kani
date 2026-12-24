@@ -294,13 +294,21 @@ message that names the reason:
   voids it for pointers that share an allocation. The run must keep every check: an option that
   turns checks off, assumes panics away (`--prove-safety-only`) or drops executions (such as
   `--no-unwinding-checks`, which checks the proofs only up to the unwinding bound), an unstable
-  feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in
-  the harness keep it GATED, with a message that names the option. So does a compiler that ran
-  with Kani compiler options other than those Kani passed it, from `RUSTFLAGS` or cargo's
-  configuration (the compiler records every one it parsed), or that read an environment variable
-  other than as Kani set it (the compiler records every one it read that was set, such as
-  `KANI_ALIASING_MONITOR`). Plain rustc options, such as `--cfg`, do not count. So does a harness that expects a panic or checks a contract that
-  permits one, where a panic in a stub's clauses would stand for one of the program's.
+  feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in the
+  harness keep it GATED, with a message that names the option. So does a harness that expects a
+  panic or checks a contract that permits one, where a panic in a stub's clauses would stand for one
+  of the program's, and a crate whose compiler ran with Kani compiler options other than those Kani
+  passed it, from `RUSTFLAGS` or cargo's configuration (the compiler records every one it parsed),
+  or read an environment variable that can change the code it builds (the compiler records every one
+  it read that was set, such as `KANI_ALIASING_MONITOR`; `KANI_LOG`, `CACHE_STATS`,
+  `KANI_REACH_DEBUG` and `GLIBC_TUNABLES` only change what it logs or prints). A build that cargo
+  reuses keeps the settings of the run that made it, until `--force-build`. The rustc settings that
+  drop a check make the compilation of every crate fail, dependencies included, with an error that
+  names the setting: rustc's UB checks turned off (`-C debug-assertions=off`, `-Z ub-checks=no`, an
+  optimization level above 0, or a cargo profile's `debug-assertions = false`), unless
+  `--prove-safety-only`, which keeps every stub GATED; and, in any run with aliasing checks, `-Z
+  mir-enable-passes` entries that Kani does not add and `-Z inline-mir=yes`. Other rustc options,
+  such as `--cfg`, do not count.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
   null pointer, which points into no allocation, does not count), and a type that can hide a
   pointer, such as a union, keeps the gate closed. The pointers into the tracked allocation have
