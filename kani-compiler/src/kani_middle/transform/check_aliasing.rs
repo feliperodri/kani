@@ -26,7 +26,7 @@
 //! - Every read or write of a place that goes through a single dereference of a tagged local (or
 //!   of a `Box`), and every access to a local whose address is taken, calls the library to check
 //!   the access and update the state, and asserts that the access breaks no rule.
-//! - Calls pass the tags of up to 8 pointers in their arguments, and of up to 4 in the returned
+//! - Calls pass the tags of up to 8 pointers in their arguments, and of up to 8 in the returned
 //!   value, through a small buffer in the library, keyed by an identifier of the callee (for a
 //!   direct call), of the trait method (for a call through `dyn`), or by the address of the
 //!   function and a key of the function pointer type's signature (for a call through a function
