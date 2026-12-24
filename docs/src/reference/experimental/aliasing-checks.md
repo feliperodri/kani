@@ -292,9 +292,14 @@ message that names the reason:
   every placement of its pointers in the window. A memory predicate of the proof that asks about
   memory outside an allocation voids the proof, and one that asks about memory past the window
   voids it for pointers that share an allocation. The run must keep every check: an option that
-  turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an unstable
+  turns checks off, assumes panics away (`--prove-safety-only`) or drops executions (such as
+  `--no-unwinding-checks`, which checks the proofs only up to the unwinding bound), an unstable
   feature or a CBMC argument that Kani does not know to keep every check, and `#[kani::stub]` in
-  the harness keep it GATED. So does a harness that expects a panic or checks a contract that
+  the harness keep it GATED, with a message that names the option. So does a compiler that ran
+  with Kani compiler options other than those Kani passed it, from `RUSTFLAGS` or cargo's
+  configuration (the compiler records every one it parsed), or that read an environment variable
+  other than as Kani set it (the compiler records every one it read that was set, such as
+  `KANI_ALIASING_MONITOR`). Plain rustc options, such as `--cfg`, do not count. So does a harness that expects a panic or checks a contract that
   permits one, where a panic in a stub's clauses would stand for one of the program's.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
   null pointer, which points into no allocation, does not count), and a type that can hide a

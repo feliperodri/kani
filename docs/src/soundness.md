@@ -94,7 +94,13 @@ pins a specific CBMC version and runs CBMC's regression suite as part of its CI.
 Kani performs bounded model checking. Loops are unwound up to a configurable
 bound (`--default-unwind`). If the bound is insufficient, Kani emits an
 unwinding assertion failure. Verification results are sound only if all
-unwinding assertions pass.
+unwinding assertions pass. With `--no-unwinding-checks`, Kani does not check
+them: the executions that the bound cuts are dropped without a failure, so
+contracts, loop contracts and the proofs of footprint contracts are then checked
+only up to the bound (CBMC warns `Use --unwinding-assertions to obtain sound
+verification results`). In the ungated mode of footprint contracts
+(`-Z aliasing-footprints-ungated`), such a run keeps every harness that relies
+on footprint stubs GATED.
 
 ### Floating-point arithmetic
 CBMC's floating-point reasoning uses bit-precise IEEE 754 semantics for the SAT

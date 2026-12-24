@@ -12,6 +12,8 @@ It is worth revisiting the discussion about [bounded proof](../../tutorial-loop-
 [loop unwinding](../../tutorial-loop-unwinding.md#loops-unwinding-and-bounds). In short, bounds on the number of times Kani unwinds loops also bound the size of inputs,
 and hence result in a bounded proof.
 Loop contracts are used to abstract out loops as non-loop blocks to avoid loop unwinding, and hence remove the bounds on the inputs.
+The loops that a loop contract does not abstract, such as a loop in a function that its invariant calls, are unwound like any other loop.
+With `--no-unwinding-checks`, Kani does not report the executions that the bound cuts, so a loop contract is then checked only up to the bound.
 
 Consider the following example:
 

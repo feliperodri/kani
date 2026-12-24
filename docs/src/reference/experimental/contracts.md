@@ -88,6 +88,9 @@ See the `contracts` module documentation for details.
 There is far more to learn about contracts.
 We highly recommend reading our [blog post about contracts](https://model-checking.github.io/kani-verifier-blog/2024/01/29/function-contracts.html) (from which this `gcd` example is taken). We also recommend looking at the `contracts` module in our [documentation](../../crates/index.md).
 
+Kani checks a contract up to the unwinding bound of the harness, like the rest of the harness: where the bound cuts an execution, an unwinding assertion fails.
+With `--no-unwinding-checks` it does not, and the contract is then checked only on the executions within the bound, including the loops of its clauses and of the functions that they call.
+
 ## What a contract clause may do
 
 Kani evaluates the clauses of a contract while it checks the contract and while it uses the contract as a verified stub.
