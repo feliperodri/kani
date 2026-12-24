@@ -90,9 +90,9 @@ cannot name those objects (in a harness with stubs, for example, or where the lo
 allocate), the head forgets every stored tag. The pointers in the initial value of a static, a
 constant or a promoted value have the root tag of the allocation they point to, as in Miri. Where
 that allocation is read-only (the memory of a constant, a promoted value or a literal, or of a
-static without interior mutability that is not a thread-local), a write to it is undefined
-behavior whatever the pointer's tag, and so is an atomic load of it whose ordering is not
-`Relaxed` or that is wider than a pointer, which the checks report, as Miri does.
+static without interior mutability that is not a thread-local), a write to it or a deallocation of
+it is undefined behavior whatever the pointer's tag, and so is an atomic load of it whose ordering
+is not `Relaxed` or that is wider than a pointer, which the checks report, as Miri does.
 
 As with `-Z uninit-checks`, Kani tracks the state of one byte of memory per harness. The byte is
 chosen nondeterministically, so if any byte is accessed against the rules, some execution tracks
@@ -116,8 +116,8 @@ Each kind of violation has its own message, ending with "(aliasing checks)": an 
 invalidated reference or pointer, a write through a pointer with only read permission, an access
 that breaks the protector of a reference argument of a running function or of a place passed to
 it in place, deallocating memory that such an argument points to, an access through a pointer
-created from an integer that no exposed pointer allows, a write to read-only memory, and an atomic
-load of read-only memory that needs writable memory.
+created from an integer that no exposed pointer allows, a write to read-only memory, a deallocation
+of read-only memory, and an atomic load of read-only memory that needs writable memory.
 
 The checks follow one byte and the references whose permissions decide its accesses, a choice that
 CBMC makes in every way, each a run of the checks. After a run's first failed aliasing check, that
@@ -210,7 +210,12 @@ The items are:
 
 **The proof.** A `proof_for_contract` harness checks the body against the footprint for every
 borrow state of the caller at once. At the call, the borrow state becomes that of any caller that
-the footprint's accesses allow. The body then runs with every check, and where it returns, every
+the footprint's accesses allow. In read-only memory, where every write and every deallocation is
+undefined behavior and every read is allowed, the references a caller holds make no difference, so
+there the proof starts from a caller that holds none: a body may read a constant, a literal or an
+immutable static that no footprint item names. A stub's replay of a footprint applies no rule of
+read-only memory, since a footprint may declare a write that the function never makes. The body
+then runs with every check, and where it returns, every
 reference that existed at the call must have at least the permissions that the footprint's
 accesses leave it, and every kept pointer the tag that its item declares. The proof fails if no
 execution of its harness runs this check. The proof evaluates the footprint's clauses, which the
