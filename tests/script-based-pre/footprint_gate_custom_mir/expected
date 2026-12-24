@@ -2,6 +2,10 @@ error: the function `macro::load` is written in custom MIR (`#[custom_mir]`), on
 custom MIR from a local macro: exit status 1
 error: `#![feature(custom_mir)]` writes MIR on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove the MIR written with it from this crate
 custom MIR with the feature in -Zcrate-attr: exit status 1
+error: the function `force_inline::read` inlines `load`, which is written in custom MIR (`#[custom_mir]`), on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the code that the harnesses reach
+custom MIR inlined by force from a local macro: exit status 1
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment
+a plain function inlined by force: exit status 1
 error: the function `app::load` is written in custom MIR (`#[custom_mir]`), on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the code that the harnesses reach
 error: could not compile `app` (lib)
 custom MIR from a dependency's exported macro: exit status 1
@@ -14,3 +18,7 @@ custom MIR from a proc macro: exit status 1
 error: `#![feature(custom_mir)]` writes MIR on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove the MIR written with it from this crate
 error: could not compile `cfeat` (lib) due to 1 previous error
 a dependency that enables custom_mir: exit status 1
+error: the function `cdef::misaligned` inlines `cdef::load`, which is written in custom MIR (`#[custom_mir]`), on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the code that the harnesses reach
+custom MIR inlined by force in a dependency: exit status 1
+error: the function `app::read` inlines `cdef::load`, which is written in custom MIR (`#[custom_mir]`), on which rustc runs none of its passes, so it gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode: remove it from the code that the harnesses reach
+custom MIR of a dependency inlined by force: exit status 1

@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A function-like proc macro that allows `custom_mir` and `core_intrinsics` and writes a function in custom MIR
-//! (the expansion of `mir!`, written out), with call-site spans.
+//! A function-like proc macro that allows `custom_mir` and `core_intrinsics` and writes a function
+//! in custom MIR (the expansion of `mir!`, written out), with call-site spans.
 #![feature(allow_internal_unstable)]
 extern crate proc_macro;
 use proc_macro::TokenStream;

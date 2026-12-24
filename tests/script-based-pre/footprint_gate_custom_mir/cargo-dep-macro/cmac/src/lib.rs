@@ -1,8 +1,9 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Exports a macro that writes a function in custom MIR (the expansion of `mir!`, written out); the macro
-//! allows `custom_mir` and `core_intrinsics`, so neither this crate nor its users enable `custom_mir`.
+//! Exports a macro that writes a function in custom MIR (the expansion of `mir!`, written out); the
+//! macro allows `custom_mir` and `core_intrinsics`, so neither this crate nor its users enable
+//! `custom_mir`.
 #![feature(allow_internal_unstable)]
 
 #[macro_export]

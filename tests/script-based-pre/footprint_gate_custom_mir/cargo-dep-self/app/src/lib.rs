@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The footprint body calls `cdef::misaligned`, whose custom-MIR callee reads a u32 through a misaligned
-//! pointer (Miri: UB). Neither crate enables `custom_mir`.
+//! The footprint body calls `cdef::misaligned`, whose custom-MIR callee reads a u32 through a
+//! misaligned pointer (Miri: UB). Neither crate enables `custom_mir`.
 #![allow(unused)]
 
 #[cfg_attr(kani, kani::footprint(rd(p)))]

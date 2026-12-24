@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The custom-MIR function comes from the proc macro `cpm::misaligned_load!`; this crate enables no feature.
-//! The footprint body reads a u32 through a misaligned pointer with it (Miri: UB).
+//! The custom-MIR function comes from the proc macro `cpm::misaligned_load!`; this crate enables no
+//! feature. The footprint body reads a u32 through a misaligned pointer with it (Miri: UB).
 #![allow(unused)]
 
 #[repr(C, align(4))]

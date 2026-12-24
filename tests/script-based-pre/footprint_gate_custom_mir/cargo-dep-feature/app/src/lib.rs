@@ -1,7 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The footprint body calls `cfeat::misaligned` (custom MIR in a dependency that enables `custom_mir`).
+//! The footprint body calls `cfeat::misaligned` (custom MIR in a dependency that enables
+//! `custom_mir`).
 #![allow(unused)]
 
 #[cfg_attr(kani, kani::footprint(rd(p)))]
