@@ -1,4 +1,8 @@
+Checking harness check_peek...
+Failed Checks: contract clause assumes a condition that does not always hold
+VERIFICATION:- FAILED
+Checking harness caller...
+Failed Checks: contract clause assumes a condition that does not always hold
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the conditions under which footprint stubs are proved sound do not hold at this call (the footprint gate)
-** GATED: the only failed checks are footprint gate checks: the conditions under which the footprint stubs are proved sound did not hold at some of the harness's calls (the gate checks' messages say at which calls, and why).
-Complete - 1 successfully verified harnesses, 1 failures, 2 total.
-Verification failed for - caller
+VERIFICATION:- FAILED
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

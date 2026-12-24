@@ -4,7 +4,8 @@
 
 //! A precondition that assumes: the stub evaluates it, and the assumption cuts the caller's
 //! executions with `k != 1`, where the undefined behavior after the call is. The ungated mode keeps
-//! a stub GATED where its clauses may reach `kani::assume`.
+//! a stub GATED where its clauses may reach `kani::assume`. The clause effect check reports the
+//! assumption as a failure of the clause in both harnesses too.
 
 #[kani::requires({ kani::assume(k == 1); true })]
 #[kani::footprint(rd(p))]

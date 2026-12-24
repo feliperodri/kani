@@ -5,7 +5,8 @@
 //! A precondition that writes the caller's byte through the C library's `memset`, which only Kani's
 //! run executes. The clause walk counts a call of a foreign function as an effect (GATED). Miri:
 //! the real program never runs the clause, so `x` keeps its value, and the write through `r1` after
-//! `r2` is undefined behavior.
+//! `r2` is undefined behavior. The clause effect check reports the call of the foreign function in
+//! both harnesses too.
 
 use std::ffi::c_void;
 
