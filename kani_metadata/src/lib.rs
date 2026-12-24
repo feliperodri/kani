@@ -197,6 +197,12 @@ pub struct KaniMetadata {
     /// that no compiler option the driver did not choose can weaken the proofs it counts.
     #[serde(default)]
     pub kani_compiler_args: Vec<String>,
+    /// The environment variables that the compiler read and that were set, with their values
+    /// (lossily, if they are not valid Unicode): the compiler reads its environment through one
+    /// reader, which records them. In the ungated mode of footprint contracts the driver accepts
+    /// only those it set itself, with the values it gave them.
+    #[serde(default)]
+    pub kani_compiler_env: BTreeMap<String, String>,
 }
 
 /// For the autoharness subcommand, all of the user-defined functions we found,

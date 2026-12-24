@@ -50,6 +50,7 @@ mod args;
 mod codegen_aeneas_llbc;
 #[cfg(feature = "cprover")]
 mod codegen_cprover_gotoc;
+mod environment;
 mod intrinsics;
 mod kani_compiler;
 mod kani_middle;
@@ -62,7 +63,7 @@ use std::env;
 /// Main function. Configure arguments and run the compiler.
 fn main() {
     // Set GLIBC_TUNABLES for THP support in this process and child processes
-    if env::var("GLIBC_TUNABLES").is_err() {
+    if environment::var("GLIBC_TUNABLES").is_err() {
         // SAFETY: Called at start of main before any threads are spawned
         unsafe { env::set_var("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1") };
     }

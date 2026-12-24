@@ -996,6 +996,7 @@ impl GotoCodegenResults {
             autoharness_md: None,
             footprints_ungated,
             kani_compiler_args,
+            kani_compiler_env: crate::environment::take_record(),
         }
     }
 

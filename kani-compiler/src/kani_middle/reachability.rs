@@ -727,7 +727,7 @@ impl CallGraph {
     /// See <https://graphviz.org/doc/info/lang.html> for more information.
     #[cfg(debug_assertions)]
     fn dump_dot(&self, tcx: TyCtxt, initial: Option<MonoItem>) -> std::io::Result<()> {
-        if let Ok(target) = std::env::var("KANI_REACH_DEBUG") {
+        if let Ok(target) = crate::environment::var("KANI_REACH_DEBUG") {
             debug!(?target, "dump_dot");
             let name = initial.map(|item| Node(item).to_string()).unwrap_or_default();
             let outputs = tcx.output_filenames(());

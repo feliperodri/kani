@@ -26,6 +26,12 @@ pub const BUG_REPORT_URL: &str =
 /// the driver logs separately, by using the logger directives to  select the kani-driver crate.
 /// `export KANI_LOG=kani_driver=debug`.
 const LOG_ENV_VAR: &str = "KANI_LOG";
+
+/// The environment variables that kani-driver sets for the processes it starts, unless they are set
+/// already (`main`), with their values. In the ungated mode of footprint contracts, these are the
+/// only variables, with these values, that the compiler may have read
+/// (`KaniMetadata::kani_compiler_env`).
+pub const CHILD_ENV: [(&str, &str); 1] = [("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1")];
 // Constants related to the option to create flamegraphs to debug compiler performance. See our mdbook's developer documentation for details.
 const FLAMEGRAPH_ENV_VAR: &str = "FLAMEGRAPH";
 const FLAMEGRAPH_DIR: &str = "flamegraphs";

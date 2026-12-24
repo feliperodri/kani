@@ -13,10 +13,22 @@ use crate::codegen_cprover_gotoc::codegen::cache::{
 #[macro_export]
 macro_rules! implement_cache {
     ($name:tt -- $($(@$global:tt)? [$field_name:tt] $key:path => $val:path),+) => {
-        #[derive(Default)]
         /// The unified codegen cache used to store codegen work.
         pub struct $name {
             $($field_name: (HashImpl<$key, $val>, impl_stats::stats::CacheStats),)*
+            /// Whether the statistics are printed when the cache is dropped (`CACHE_STATS`): read
+            /// when the cache is made, during codegen, before the metadata takes the record of the
+            /// compiler's environment (`environment::take_record`).
+            stats_on_drop: bool,
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self {
+                    $($field_name: Default::default(),)*
+                    stats_on_drop: $crate::environment::var("CACHE_STATS").is_ok(),
+                }
+            }
         }
 
         /// Reset the thread local [CodegenCache] between harnesses.
@@ -31,7 +43,7 @@ macro_rules! implement_cache {
 
         impl Drop for $name {
             fn drop(&mut self) {
-                if std::env::var("CACHE_STATS").is_ok() {
+                if self.stats_on_drop {
                     self.print_stats();
                 }
             }

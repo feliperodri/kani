@@ -234,6 +234,7 @@ impl CodegenUnits {
                 queries,
             ),
             kani_compiler_args: queries.args().kani_compiler_args.clone(),
+            kani_compiler_env: crate::environment::take_record(),
         }
     }
 }

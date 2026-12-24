@@ -406,7 +406,7 @@ pub fn alarm_stub_labels(
 /// (`WATCHED_OPT_PRUNE`), and its checks of undefined behavior name the over-approximation a
 /// result is computed under (`ALARM_LABELS`).
 pub fn alarm_labels_enabled() -> bool {
-    std::env::var("KANI_ALIASING_ALARM_LABELS").map_or(true, |value| value != "0")
+    crate::environment::var("KANI_ALIASING_ALARM_LABELS").map_or(true, |value| value != "0")
 }
 
 /// The labels that the checks of undefined behavior of a unit can carry (`ALARM_LABELS`): the
@@ -850,7 +850,7 @@ pub fn watched_monitor(queries: &QueryDb) -> bool {
 /// Whether the environment leaves the watched-tag monitor on (see `watched_monitor`): unless it
 /// asks for the tag table.
 fn watched_env_monitor() -> bool {
-    std::env::var("KANI_ALIASING_MONITOR").map_or(true, |value| value != "table")
+    crate::environment::var("KANI_ALIASING_MONITOR").map_or(true, |value| value != "table")
 }
 
 /// Whether this compilation enables footprint contracts, for `cost_opt`, which runs where no
@@ -1172,11 +1172,11 @@ const DEFAULT_EXPOSE_SLOTS: u8 = 3;
 /// and 3 for `watched` (also `watched-mask`), and `k` the number of exposure slots,
 /// `KANI_ALIASING_EXPOSE_SLOTS` (default 3, at most 4).
 fn watched_config() -> u8 {
-    let monitor = std::env::var("KANI_ALIASING_MONITOR").unwrap_or_default();
+    let monitor = crate::environment::var("KANI_ALIASING_MONITOR").unwrap_or_default();
     if monitor == "watched-v1" {
         return 0x12;
     }
-    let k = std::env::var("KANI_ALIASING_EXPOSE_SLOTS")
+    let k = crate::environment::var("KANI_ALIASING_EXPOSE_SLOTS")
         .ok()
         .and_then(|value| value.parse::<u8>().ok())
         .unwrap_or(DEFAULT_EXPOSE_SLOTS)
@@ -1191,7 +1191,7 @@ fn watched_config() -> u8 {
 /// exit cannot reach it (`ok_loop_disabled_ref_dead_write_after`); without the clauses, that
 /// access is checked where it runs.
 fn loop_usable_enabled() -> bool {
-    std::env::var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")
+    crate::environment::var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")
 }
 
 /// The watched-tag monitor's options (`WATCHED_OPT_*` of `kani_aliasing_watched!`): the cost
@@ -1220,7 +1220,7 @@ pub fn cost_opt(name: &str) -> bool {
     if FOOTPRINTS_COMPILATION.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
-    match std::env::var("KANI_ALIASING_COST_OPTS") {
+    match crate::environment::var("KANI_ALIASING_COST_OPTS") {
         Ok(value) => value.split(',').any(|item| item.trim() == name),
         Err(_) => watched_env_monitor() && WATCHED_DEFAULT_COST_OPTS.contains(&name),
     }

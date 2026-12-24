@@ -339,6 +339,22 @@ fn kani_compiler_args_difference(ran: &[String], passed: &[String]) -> Option<St
     )
 }
 
+/// The first environment variable that a compiler read and that was set
+/// (`KaniMetadata::kani_compiler_env`) other than as kani-driver sets it for the processes it
+/// starts (`session::CHILD_ENV`), if there is one, for the ungated mode (`footprint_run_weakened`).
+fn kani_compiler_env_difference(
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    env.iter()
+        .find(|(name, value)| !crate::session::CHILD_ENV.contains(&(name.as_str(), value.as_str())))
+        .map(|(name, _)| {
+            format!(
+                "gave the compiler the environment variable `{name}` with a value that Kani did \
+                 not set itself"
+            )
+        })
+}
+
 /// The instantiations named after `prefix` (their symbol names in backquotes, then their paths)
 /// by the footprint covers of `result` (`kani_metadata::FOOTPRINT_COVER_CLASS`, which
 /// `kani::cover!` cannot produce) that are satisfied, or, if `satisfied_only` is false, that
@@ -1043,12 +1059,14 @@ impl KaniSession {
         }
         // Whatever passed them (`RUSTFLAGS`, cargo's configuration), the compiler records every
         // Kani compiler option it ran with: any difference from those Kani passed keeps the
-        // stubs gated, so that no compiler option needs a decision here.
+        // stubs gated, so that no compiler option needs a decision here. So does any variable of
+        // its environment that it read, other than as Kani set it.
         project.metadata.iter().find_map(|md| {
             kani_compiler_args_difference(
                 &md.kani_compiler_args,
                 &project.passed_kani_compiler_args,
             )
+            .or_else(|| kani_compiler_env_difference(&md.kani_compiler_env))
         })
     }
 

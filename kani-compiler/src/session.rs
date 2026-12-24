@@ -85,7 +85,10 @@ pub fn init_session(args: &Arguments, json_hook: bool) {
 
 /// Initialize the logger using the KANI_LOG environment variable and the --log-level argument.
 fn init_logger(args: &Arguments) {
-    let filter = EnvFilter::from_env(LOG_ENV_VAR);
+    // As `EnvFilter::from_env` does, through the compiler's reader of its environment.
+    let filter = EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::ERROR.into())
+        .parse_lossy(crate::environment::var(LOG_ENV_VAR).unwrap_or_default());
     let filter = if let Some(log_level) = &args.log_level {
         filter.add_directive(log_level.clone())
     } else {
