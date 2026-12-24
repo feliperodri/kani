@@ -102,6 +102,14 @@ verification results`). In the ungated mode of footprint contracts
 (`-Z aliasing-footprints-ungated`), such a run keeps every harness that relies
 on footprint stubs GATED.
 
+### Alignment and enum validity in the standard library
+Kani relies on rustc's UB checks for the alignment of raw-pointer accesses and
+for the validity of enum discriminants, which rustc inserts only in crates
+whose dependencies have a `#[panic_handler]`. core and alloc have none, and
+Kani's library builds std with debug assertions off, which turns these checks
+off. So Kani does not check alignment or enum validity inside the standard
+library's own code. This is a known limit.
+
 ### Floating-point arithmetic
 CBMC's floating-point reasoning uses bit-precise IEEE 754 semantics for the SAT
 backend. Results are sound for standard floating-point operations. However, some
