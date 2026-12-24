@@ -37,7 +37,7 @@ CU = 'kani-compiler/src/kani_middle/codegen_units.rs'
 OP = 'kani-compiler/src/codegen_cprover_gotoc/codegen/operand.rs'
 SV = 'kani-compiler/src/codegen_cprover_gotoc/codegen/static_var.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
-        'library/kani_core/verus', 'library/kani_macros/src']
+        'library/kani_core/verus', 'library/kani_macros/src', 'cprover_bindings/src']
 VERUS = 'library/kani_core/verus'
 # Each site check, with the argument it takes (the root, or the library's sources).
 CHECKS = [('check_escape_sites.py', '.'), ('check_global_sites.py', '.'),
@@ -944,6 +944,92 @@ MUTANTS = [
      '''        if *prove_safety_only {''', '''        if false && *prove_safety_only {'''),
     ('turned-off unwinding checks keep the ungated mode', RN,
      '''        if *no_unwinding_checks {''', '''        if false && *no_unwinding_checks {'''),
+    # The compiler's options and environment.
+    ('the compiler does not record its Kani compiler options', 'kani-compiler/src/kani_compiler.rs',
+     '''        args.kani_compiler_args = config.opts.cg.llvm_args.clone();
+''', ''),
+    ('the compiler records only some of its Kani compiler options', 'kani-compiler/src/kani_compiler.rs',
+     '''        args.kani_compiler_args = config.opts.cg.llvm_args.clone();''',
+     '''        args.kani_compiler_args = config
+            .opts
+            .cg
+            .llvm_args
+            .iter()
+            .filter(|arg| !arg.starts_with("--ignore"))
+            .cloned()
+            .collect();'''),
+    ('the metadata takes no record of the environment', CU,
+     '''            kani_compiler_env: crate::environment::take_record(),''',
+     '''            kani_compiler_env: Default::default(),'''),
+    ('the reader of the environment records no variable', 'kani-compiler/src/environment.rs',
+     '''        record.0.insert(name.to_string(), value);
+''', ''),
+    ('a read of the environment after the metadata escapes the record',
+     'kani-compiler/src/environment.rs',
+     '''        if record.1 && record.0.get(name) != Some(&value) {''',
+     '''        if false && record.1 && record.0.get(name) != Some(&value) {'''),
+    ('a knob reads the environment around the reader', CA,
+     '''crate::environment::var("KANI_ALIASING_EXPOSE_SLOTS")''',
+     '''std::env::var("KANI_ALIASING_EXPOSE_SLOTS")'''),
+    ('a knob reads the environment through an import', CA,
+     '''    crate::environment::var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")''',
+     '''    use std::env::var;
+    var("KANI_ALIASING_LOOP_USABLE").is_ok_and(|value| value == "1")'''),
+    ('the logger reads the environment around the reader', 'kani-compiler/src/session.rs',
+     '''    let filter = EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::ERROR.into())
+        .parse_lossy(crate::environment::var(LOG_ENV_VAR).unwrap_or_default());''',
+     '''    let filter = EnvFilter::from_env(LOG_ENV_VAR);'''),
+    ('the driver compares no compiler option or variable', RN,
+     '''        project.metadata.iter().find_map(|md| {
+            kani_compiler_args_difference(
+                &md.kani_compiler_args,
+                &project.passed_kani_compiler_args,
+            )
+            .or_else(|| kani_compiler_env_difference(&md.kani_compiler_env))
+        })''', '''        None'''),
+    ('the driver compares no variable of the compiler\'s environment', RN,
+     '''            .or_else(|| kani_compiler_env_difference(&md.kani_compiler_env))
+''', ''),
+    ('the driver compares the compiler options as sets', RN,
+     '''            Some(count) if *count > 0 => *count -= 1,''', '''            Some(_) => {}'''),
+    ('the driver ignores compiler options it did not pass', RN,
+     '''            Some(count) if *count > 0 => *count -= 1,
+            _ => {''', '''            Some(count) if *count > 0 => *count -= 1,
+            _ if false => {'''),
+    ('the driver accepts its own variables at any value', RN,
+     '''!crate::session::CHILD_ENV.contains(&(name.as_str(), value.as_str()))''',
+     '''!crate::session::CHILD_ENV.iter().any(|(child, _)| *child == name.as_str())'''),
+    ('the driver accepts another variable of the compiler', 'kani-driver/src/session.rs',
+     '''pub const CHILD_ENV: [(&str, &str); 1] = [("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1")];''',
+     '''pub const CHILD_ENV: [(&str, &str); 2] =
+    [("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"), ("KANI_ALIASING_MONITOR", "table")];'''),
+    ('the driver compares the compiler options with the compiler\'s own record',
+     'kani-driver/src/project.rs',
+     '''        let passed = kani_arg_tokens(&self.session.single_file_kani_args());''',
+     '''        let passed = metadata.kani_compiler_args.clone();'''),
+    ('the single-file build passes a weakening option that the driver also compares',
+     'kani-driver/src/call_single_file.rs',
+     '''        kani_args.push(format!("--reachability={}", self.reachability_mode()).into());
+        kani_args
+    }''', '''        kani_args.push(format!("--reachability={}", self.reachability_mode()).into());
+        kani_args.push("--no-assert-contracts".into());
+        kani_args
+    }'''),
+    ('the cargo build passes the local options to every crate', 'kani-driver/src/call_cargo.rs',
+     '''        rustc_args.push(encode_as_rustc_arg(&self.kani_compiler_dependency_flags()));''',
+     '''        rustc_args.push(encode_as_rustc_arg(&self.cargo_local_kani_args()));'''),
+    ('the driver splits the compiler options other than rustc', 'kani-driver/src/util.rs',
+     '''.flat_map(|arg| arg.as_inner().split_whitespace().map(String::from).collect::<Vec<_>>())''',
+     '''.map(|arg| arg.as_inner().to_string())'''),
+    ('the CBMC allowlist accepts a flag with a value', RN,
+     '''        } else if !(FLAGS.contains(&name) && inline.is_none()) {''',
+     '''        } else if !FLAGS.contains(&name) {'''),
+    ('the CBMC allowlist accepts --no-unwinding-assertions', RN,
+     '''        "unwinding-assertions",
+''', '''        "unwinding-assertions",
+        "no-unwinding-assertions",
+'''),
     # The stub's value havocs and the checks of values.
     ('bool and char count as complete under valid-value checks', CA,
      '''        Some(RigidTy::Bool | RigidTy::Char) => !any_bytes,''',

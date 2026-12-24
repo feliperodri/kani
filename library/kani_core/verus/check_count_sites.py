@@ -213,6 +213,8 @@ DIGESTS = {
     'stub_clause_effects': '6732f33bc2e33c1b058f0235b604ec3e1c9c7436fb3c409b67190c45d574e9b3',
     'assert_message_classes': 'e0c5f6dce20330c23f20d3cd8043feebd2f84bfe67725a0b5a753d377240e357',
     'hook_assert': '2254161a9595fe651b23034e7d78a85e32200bd7c82f89980dd7c00736d6bc62',
+    # The CBMC arguments that the ungated mode keeps (rule 30).
+    'cbmc_arg_outside_allowlist': 'e1fbe0f3480949cf85d21b5f2e5915630d65d4bfe0c5372fc26bb36f1efc3101',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
     'codegen_fatal_error': '7c928cb6b0a04eb0a9813e0128565b8dd1ed8d5e9a47446d196e7e7602bf81a3',
     'codegen_assert_assume_false': 'f246e3a1230acc307a34e170244e7a46f529e8d2264c4b2edd0eb6d2d349187c',
@@ -1660,12 +1662,167 @@ def main(root):
         errors.append(f'check_aliasing.rs: the clauses that mention ACCESS_READ_ONLY are not the reviewed ones '
                       f'({len(found)} of them): a footprint stub\'s replay must apply no rule of read-only memory')
 
+    # 30. The compiler's options and environment, for the ungated mode, which counts no footprint
+    # proof from a run whose compiler ran other than as the driver started it. The compiler
+    # records every Kani compiler option it parsed (all of `-C llvm-args`, whatever passed them)
+    # and every variable of its environment that it read and that was set, through its one reader
+    # of the environment; the driver compares them with the options it passed, from the helpers
+    # that build them on each path, and with the variables it sets itself. rustc's own reads of its
+    # environment (its logger's) are rustc's, as its options are.
+    kc = code(read(os.path.join('kani-compiler', 'src', 'kani_compiler.rs')))
+    if not in_order(kc, ['args.extend(config.opts.cg.llvm_args.iter().cloned()); let mut args = '
+                         'Arguments::parse_from(args); args.kani_compiler_args = '
+                         'config.opts.cg.llvm_args.clone();']) or \
+            mentions(kc, 'kani_compiler_args') != ['args.kani_compiler_args = '
+                                                   'config.opts.cg.llvm_args.clone();']:
+        errors.append('kani_compiler.rs: the compiler does not record every Kani compiler option it '
+                      'parsed')
+    if mentions(code(read(os.path.join('kani-compiler', 'src', 'args.rs'))), 'kani_compiler_args') != \
+            ['#[arg(skip)] pub kani_compiler_args: Vec<String>,']:
+        errors.append('args.rs: the record of the Kani compiler options is a command line option')
+    ci = code(read(os.path.join('kani-compiler', 'src', 'codegen_cprover_gotoc',
+                                'compiler_interface.rs')))
+    cu = code(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'codegen_units.rs')))
+    if mentions(ci, 'kani_compiler_args') != ['queries.args().kani_compiler_args.clone(),',
+                                              'kani_compiler_args: Vec<String>,',
+                                              'kani_compiler_args,'] or \
+            mentions(cu, 'kani_compiler_args') != 2 * ['kani_compiler_args: '
+                                                       'queries.args().kani_compiler_args.clone(),'] or \
+            mentions(ci, 'kani_compiler_env') != ['kani_compiler_env: '
+                                                  'crate::environment::take_record(),'] or \
+            mentions(cu, 'kani_compiler_env') != ['kani_compiler_env: '
+                                                  'crate::environment::take_record(),']:
+        errors.append('compiler_interface.rs, codegen_units.rs: the metadata does not hold the '
+                      'compiler\'s record of its options and environment')
+    env_rel = os.path.join('kani-compiler', 'src', 'environment.rs')
+    en = code(read(env_rel))
+    if 'static RECORD: Mutex<(BTreeMap<String, String>, bool)> = Mutex::new((BTreeMap::new(), '\
+            'false));' not in en or en.count('RECORD') != 3:
+        errors.append('environment.rs: the record of the compiler\'s environment is not its one '
+                      'static')
+    en_fns = {}
+    for name, body in functions(read(env_rel)):
+        en_fns.setdefault(name, []).append(body)
+    if one(en_fns, 'var', errors, 'environment.rs') != (
+            '{ let value = std::env::var_os(name); if let Some(value) = &value { let value = '
+            'value.to_string_lossy().into_owned(); let mut record = RECORD.lock().unwrap(); if '
+            'record.1 && record.0.get(name) != Some(&value) { drop(record); panic!( "the compiler '
+            'read the environment variable `{name}` after it wrote the record of \\ its environment '
+            'in the metadata" ); } record.0.insert(name.to_string(), value); } match value { '
+            'Some(value) => value.into_string().map_err(VarError::NotUnicode), None => '
+            'Err(VarError::NotPresent), } }') or \
+            one(en_fns, 'take_record', errors, 'environment.rs') != (
+                '{ let mut record = RECORD.lock().unwrap(); record.1 = true; record.0.clone() }'):
+        errors.append('environment.rs: the compiler\'s reader of its environment does not record '
+                      'every variable it reads that is set, or lets a read escape the record')
+    # No other reader of the environment at run time: no `env::var`, `var_os`, `vars` or `vars_os`
+    # (by any path or import), no logger filter that reads it, no `getenv` or `environ`.
+    readers = re.compile(r'\benv\s*::\s*(?:var|var_os|vars|vars_os)\b|\buse\s+std\s*::\s*env\s*'
+                         r'(?:as\b|::\s*(?:\{[^}]*\b(?:var|var_os|vars|vars_os|\*)[^}]*\}|'
+                         r'(?:var|var_os|vars|vars_os|\*)))|\b(?:try_)?from_(?:default_)?env'
+                         r'(?:_lossy)?\b|\bgetenv\b|\benviron\b')
+    found = [f'{rel}: {m.group(0)}' for place in ('kani-compiler/src', 'kani_metadata/src',
+                                                  'cprover_bindings/src')
+             for rel in rs_files(place) for m in readers.finditer(code_of(rel))]
+    if found != [f'{env_rel}: env::var_os']:
+        errors.append('the compiler reads its environment outside its one reader '
+                      f'(environment.rs): {found}')
+    ci_ta = sum(code_of(rel).count('take_record(') for rel in rs_files('kani-compiler/src'))
+    if ci_ta != 3:
+        errors.append('the compiler takes the record of its environment other than for its metadata')
+    # The driver's side: the options it passed, from the helpers that build the options of each
+    # path, and the variables it sets.
+    def driver_fn(rel, name):
+        fns = {}
+        for n, body in functions(read(rel)):
+            fns.setdefault(n, []).append(body)
+        return one(fns, name, errors, rel)
+    if driver_fn(os.path.join('kani-driver', 'src', 'util.rs'), 'kani_arg_tokens') != (
+            '{ kani_args .into_iter() .flat_map(|arg| '
+            'arg.as_inner().split_whitespace().map(String::from).collect::<Vec<_>>()) .collect() }'):
+        errors.append('util.rs: kani_arg_tokens does not split the options as rustc does')
+    sf = os.path.join('kani-driver', 'src', 'call_single_file.rs')
+    cg = os.path.join('kani-driver', 'src', 'call_cargo.rs')
+    if driver_fn(sf, 'single_file_kani_args') != (
+            '{ let mut kani_args = self.kani_compiler_local_flags(); '
+            'kani_args.push(format!("--reachability={}", self.reachability_mode()).into()); '
+            'kani_args }') or \
+            driver_fn(cg, 'std_kani_args') != (
+                '{ let mut kani_args = self.kani_compiler_local_flags(); '
+                'kani_args.push(KaniArg::from("--ignore-global-asm")); '
+                'kani_args.push(self.reachability_arg()); kani_args }') or \
+            driver_fn(cg, 'cargo_local_kani_args') != (
+                '{ let mut kani_args = self.kani_compiler_dependency_flags(); '
+                'kani_args.push(self.reachability_arg()); '
+                'kani_args.extend(self.kani_compiler_local_flags()); kani_args }'):
+        errors.append('call_single_file.rs, call_cargo.rs: the options the driver compares are not '
+                      'those it passes')
+    if mentions(code(read(sf)), 'encode_as_rustc_arg') != [
+            'encode_as_rustc_arg}', 'cmd.pass_rustc_arg(encode_as_rustc_arg(&kani_args),'] or \
+            'let kani_args = self.single_file_kani_args();' not in code(read(sf)) or \
+            mentions(code(read(cg)), 'encode_as_rustc_arg') != [
+                'encode_as_rustc_arg}', 'rustc_args.push(encode_as_rustc_arg(&self.std_kani_args()));',
+                'rustc_args.push(encode_as_rustc_arg(&self.kani_compiler_dependency_flags()));',
+                'PassTo::OnlyLocalCrate) .pass_rustc_arg(encode_as_rustc_arg(&kani_pkg_args),'] or \
+            'let mut kani_pkg_args = vec![self.reachability_arg()]; '\
+            'kani_pkg_args.extend(self.kani_compiler_local_flags());' not in code(read(cg)):
+        errors.append('call_single_file.rs, call_cargo.rs: the driver passes Kani compiler options '
+                      'other than those it compares')
+    pj = code(read(os.path.join('kani-driver', 'src', 'project.rs')))
+    if mentions(pj, 'passed') != [
+            'let passed = kani_arg_tokens(&session.cargo_local_kani_args());', 'passed) }',
+            'let passed = kani_arg_tokens(&self.session.single_file_kani_args());', 'passed,',
+            'let passed = kani_arg_tokens(&session.std_kani_args());', 'passed) }'] or \
+            mentions(pj, 'passed_kani_compiler_args') != [
+                'pub passed_kani_compiler_args: Vec<String>,', 'passed_kani_compiler_args: Vec<String>,',
+                'passed_kani_compiler_args,']:
+        errors.append('project.rs: the options the driver compares are not those of its build')
+    if mentions(code(read(os.path.join('kani-driver', 'src', 'session.rs'))), 'CHILD_ENV') != [
+            'pub const CHILD_ENV: [(&str,'] or \
+            'pub const CHILD_ENV: [(&str, &str); 1] = [("GLIBC_TUNABLES", '\
+            '"glibc.malloc.hugetlb=1")];' not in code(read(os.path.join('kani-driver', 'src',
+                                                                       'session.rs'))):
+        errors.append('session.rs: the driver accepts environment variables of the compiler other '
+                      'than GLIBC_TUNABLES as it sets it')
+    if w is None or not w.endswith(
+            'project.metadata.iter().find_map(|md| { kani_compiler_args_difference( '
+            '&md.kani_compiler_args, &project.passed_kani_compiler_args, ) .or_else(|| '
+            'kani_compiler_env_difference(&md.kani_compiler_env)) }) }'):
+        errors.append('harness_runner.rs: footprint_run_weakened does not compare the compiler\'s '
+                      'options and environment with the driver\'s')
+    run_fns = {}
+    for name, body in functions(read(RUNNER)):
+        run_fns.setdefault(name, []).append(body)
+    allow = one(run_fns, 'cbmc_arg_outside_allowlist', errors, 'harness_runner.rs')
+    if allow is not None and \
+            hashlib.sha256(allow.encode()).hexdigest() != DIGESTS['cbmc_arg_outside_allowlist']:
+        errors.append('harness_runner.rs: cbmc_arg_outside_allowlist is not the reviewed allowlist')
+    if one(run_fns, 'kani_compiler_args_difference', errors, 'harness_runner.rs') != (
+            '{ let mut unmatched: std::collections::HashMap<&str, usize> = '
+            'std::collections::HashMap::new(); for arg in passed { '
+            '*unmatched.entry(arg.as_str()).or_default() += 1; } for arg in ran { match '
+            'unmatched.get_mut(arg.as_str()) { Some(count) if *count > 0 => *count -= 1, _ => { '
+            'return Some(format!( "gave the compiler the Kani compiler option `{arg}`, which Kani '
+            'did not pass \\ itself" )); } } } passed.iter().find(|arg| '
+            'unmatched.get(arg.as_str()).is_some_and(|count| *count > 0)).map( |arg| { '
+            'format!("did not give the compiler the Kani compiler option `{arg}`, which Kani '
+            'passed") }, ) }') or \
+            one(run_fns, 'kani_compiler_env_difference', errors, 'harness_runner.rs') != (
+                '{ env.iter() .find(|(name, value)| '
+                '!crate::session::CHILD_ENV.contains(&(name.as_str(), value.as_str()))) .map(|(name, '
+                '_)| { format!( "gave the compiler the environment variable `{name}` with a value '
+                'that Kani did \\ not set itself" ) }) }'):
+        errors.append('harness_runner.rs: the comparison of the compiler\'s options or environment '
+                      'is not the reviewed one: options as multisets, variables only as the driver '
+                      'sets them')
+
     for e in errors:
         print(e)
     if not errors:
         print('the placement, extent, gate, separate-case, store, walk, clause, harness-start, '
               'loop-head, initial-data, record, havoc, input, loop-clause, range, value, argument, '
-              'result, exact-set, panic and proof-clause sites hold')
+              'result, exact-set, panic, proof-clause, compiler-option and compiler-environment '
+              'sites hold')
     return 1 if errors else 0
 
 
