@@ -872,9 +872,24 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     // expr of the loop invariant
     let mut inv_expr: Expr = parse_macro_input!(attr as Expr);
-    // Kani evaluates the invariant, the arguments of `on_entry` and `prev` and the targets of the
-    // loop modifies clause in the function that contains the loop, or in closures that it
-    // generates: they must not leave that code.
+    // The invariants, with their `on_entry` and `prev` expressions, are evaluated in the
+    // enclosing function, and so are the targets of the loop modifies clause.
+    let early_exit = std::iter::once(&inv_expr)
+        .chain(&other_invariants)
+        .find_map(|expr| early_exit_error(expr, "loop_invariant"))
+        .or_else(|| {
+            modifies_targets
+                .iter()
+                .flatten()
+                .find_map(|target| early_exit_error(target, "loop_modifies"))
+        });
+    if let Some(early_exit) = early_exit {
+        early_exit.emit();
+        return original_item;
+    }
+    // What the check above does not look at: Kani evaluates the invariant, the arguments of
+    // `on_entry` and `prev` and the targets of the loop modifies clause in the function that
+    // contains the loop, or in closures that it generates: they must not leave that code.
     if let Err(err) = all(std::iter::once(&inv_expr)
         .chain(&other_invariants)
         .map(|inv| reject_early_exits("loop_invariant", inv, &is_lifted_by_loop_invariant))
@@ -909,7 +924,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             loop_modifies_binding(targets, &regions)
         })
         .unwrap_or_default();
-    let modifies_targets = modifies_targets.unwrap_or_default();
     loop_stmt = while_let_rewrite(loop_stmt);
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     //We use Option to mark if the loop is a for loop.
@@ -924,18 +938,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     inv_name.push_str(&loop_id);
 
     let original_span = inv_expr.span();
-    // The invariants, with their `on_entry` and `prev` expressions, are evaluated in the
-    // enclosing function, and so are the targets of the loop modifies clause.
-    let early_exit = std::iter::once(&inv_expr)
-        .chain(&other_invariants)
-        .find_map(|expr| early_exit_error(expr, "loop_invariant"))
-        .or_else(|| {
-            modifies_targets.iter().find_map(|target| early_exit_error(target, "loop_modifies"))
-        });
-    if let Some(early_exit) = early_exit {
-        early_exit.emit();
-        return original_item;
-    }
     for other_invariant in other_invariants {
         inv_expr = parse_quote! { (#inv_expr) && (#other_invariant) };
     }

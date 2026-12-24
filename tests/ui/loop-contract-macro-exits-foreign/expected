@@ -1,0 +1,4 @@
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+unsafe { exit(0) };

@@ -1,0 +1,9 @@
+error: a contract clause must not exit early with `return`, `?`, `break` or `continue`\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 3 && prev(i) < 3 && or_return!(true, true))]
+
+error: a contract clause must not exit early with `return`, `?`, `break` or `continue`\
+main.rs\
+|\
+#[kani::loop_decreases(or_return!((), 3 - i))]

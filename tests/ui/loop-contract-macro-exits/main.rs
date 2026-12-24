@@ -4,9 +4,9 @@
 
 //! Control flow that a macro expands to in a loop clause that Kani evaluates in the function,
 //! before or in the loop, is rejected: it would leave the function, the loop or an enclosing loop
-//! before the loop runs. The checks of the macros cannot see it, so the compiler reports it. So is a
-//! call that does not return and that Kani does not report as a failure, such as the C library's
-//! `exit`, which would end the path before the loop.
+//! before the loop runs. The checks of the macros cannot see it. The loop contract macros type-check
+//! each clause as the body of a closure, so the compiler rejects a `break`, a `continue` or a `?`
+//! there; the forms that a closure accepts are in `loop-contract-macro-exits-calls`.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 
@@ -32,28 +32,6 @@ macro_rules! or_leave {
     ($l:lifetime, $t:expr) => {{
         if true {
             break $l;
-        }
-        $t
-    }};
-}
-
-macro_rules! or_return {
-    ($v:expr, $t:expr) => {{
-        if true {
-            return $v;
-        }
-        $t
-    }};
-}
-
-unsafe extern "C" {
-    fn exit(code: i32) -> !;
-}
-
-macro_rules! or_exit {
-    ($t:expr) => {{
-        if true {
-            unsafe { exit(0) };
         }
         $t
     }};
@@ -104,26 +82,6 @@ fn modifies_labeled_break() {
     }
 }
 
-fn modifies_foreign_exit() {
-    let mut i: u8 = 0;
-    #[kani::loop_invariant(i <= 3)]
-    #[kani::loop_modifies(or_exit!(&i))]
-    while i < 3 {
-        i += 1;
-    }
-    assert!(i == 3);
-}
-
-fn decreases_return() {
-    let mut i: u8 = 0;
-    #[kani::loop_invariant(i <= 3)]
-    #[kani::loop_decreases(or_return!((), 3 - i))]
-    while i < 3 {
-        i += 1;
-    }
-    assert!(i == 3);
-}
-
 fn on_entry_try(c: Option<u8>) -> Option<u8> {
     let mut i: u8 = 0;
     #[kani::loop_invariant(i <= 3 && on_entry(get!(c)) < 10)]
@@ -151,24 +109,12 @@ fn prev_try(c: Option<u8>) -> Option<u8> {
     Some(i)
 }
 
-fn invariant_return_with_prev() -> bool {
-    let mut i: u8 = 0;
-    #[kani::loop_invariant(i <= 3 && prev(i) < 3 && or_return!(true, true))]
-    while i < 3 {
-        i += 1;
-    }
-    false
-}
-
 #[kani::proof]
 fn check() {
     modifies_break();
     modifies_continue();
     modifies_labeled_break();
-    modifies_foreign_exit();
-    decreases_return();
     let _ = on_entry_try(kani::any());
     let _ = for_on_entry_try(kani::any());
     let _ = prev_try(kani::any());
-    let _ = invariant_return_with_prev();
 }
