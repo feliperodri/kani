@@ -1,3 +1,6 @@
-** GATED: the harness relies on footprint stubs and replaces functions with `#[kani::stub]`, which the ungated mode's walk of the stubs' clauses does not see
+Checking harness check_peek...
+VERIFICATION:- SUCCESSFUL
+Checking harness caller...
+Failed Checks: contract clause assumes a condition that does not always hold
+VERIFICATION:- FAILED
 Complete - 1 successfully verified harnesses, 1 failures, 2 total.
-Verification failed for - caller

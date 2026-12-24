@@ -5,7 +5,8 @@
 //! With `--prove-safety-only`, a panic is an assumption: a precondition that panics cuts the
 //! caller's executions, and a proof's panicking executions are not reported. The stub's gate
 //! fails where the stub starts, and the ungated mode counts no footprint proof from such a run:
-//! GATED.
+//! GATED. The clause effect check reports the precondition's panic as a failure of the clause in
+//! both harnesses, which `--prove-safety-only` does not assume away.
 
 fn allowed(k: u8) -> bool {
     assert!(k == 1);

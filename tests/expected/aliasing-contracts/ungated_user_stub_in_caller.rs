@@ -4,7 +4,8 @@
 
 //! The postcondition calls `allowed`, which the caller replaces with a mock that assumes: the walk
 //! of the stub's clauses reads the original body. The ungated mode counts no harness that uses
-//! `#[kani::stub]`: GATED.
+//! `#[kani::stub]`: GATED. The clause effect check, which instruments the mock that the caller
+//! runs, reports its assumption as a failure of the clause.
 
 fn allowed(_k: u8) -> bool {
     true
