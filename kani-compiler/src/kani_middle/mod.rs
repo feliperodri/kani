@@ -416,20 +416,27 @@ pub fn check_reachable_items(tcx: TyCtxt, queries: &QueryDb, items: &[MonoItem])
     tcx.dcx().abort_if_errors();
 }
 
-/// Fail on every function among `items` whose body is written in custom MIR (`#[custom_mir]`),
-/// whatever crate it comes from: rustc runs none of its passes on such a body, so it gets none of
-/// rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode
-/// (`--keep-ub-checks`). The bodies are checked, not the crate's features, since a macro marked
+/// Fail on every function among `items` whose body contains custom MIR (`#[custom_mir]`), written
+/// or inlined, whatever crate it comes from: rustc runs none of its passes on such a body, so it
+/// gets none of rustc's UB checks, which the proofs of footprint contracts rely on in the ungated
+/// mode (`--keep-ub-checks`). The bodies are checked, not the crate's features, since a macro marked
 /// `#[allow_internal_unstable(custom_mir)]` writes custom MIR in a crate that does not enable the
-/// feature.
+/// feature. A body contains custom MIR that it does not run through a call when rustc's forced
+/// inlining (`#[rustc_force_inline]`, which runs at every MIR level and after the UB-check passes)
+/// copied a custom-MIR callee into it, in an item's body or in a shim's: its source scopes record
+/// each callee that was inlined, also across crates and through callees that inlined others.
 fn reject_custom_mir(tcx: TyCtxt, items: &[MonoItem]) {
     for item in items {
         let MonoItem::Fn(instance) = item else { continue };
-        if let rustc_middle::ty::InstanceKind::Item(def_id) =
-            rustc_internal::internal(tcx, instance).def
-            && tcx.is_mir_available(def_id)
-            && tcx.optimized_mir(def_id).is_custom_mir()
-        {
+        let def = rustc_internal::internal(tcx, instance).def;
+        let body = match def {
+            rustc_middle::ty::InstanceKind::Item(def_id) if tcx.is_mir_available(def_id) => {
+                tcx.optimized_mir(def_id)
+            }
+            rustc_middle::ty::InstanceKind::Shim(_) => tcx.instance_mir(def),
+            _ => continue,
+        };
+        if body.is_custom_mir() {
             tcx.dcx().err(format!(
                 "the function `{}` is written in custom MIR (`#[custom_mir]`), on which rustc runs \
                  none of its passes, so it gets none of rustc's UB checks, which the proofs of \
@@ -437,6 +444,22 @@ fn reject_custom_mir(tcx: TyCtxt, items: &[MonoItem]) {
                  harnesses reach",
                 instance.name()
             ));
+        }
+        for scope in body.source_scopes.iter() {
+            if let Some((callee, _)) = scope.inlined
+                && let rustc_middle::ty::InstanceKind::Item(callee_def) = callee.def
+                && tcx.is_mir_available(callee_def)
+                && tcx.optimized_mir(callee_def).is_custom_mir()
+            {
+                tcx.dcx().err(format!(
+                    "the function `{}` inlines `{}`, which is written in custom MIR \
+                     (`#[custom_mir]`), on which rustc runs none of its passes, so it gets none of \
+                     rustc's UB checks, which the proofs of footprint contracts rely on in the \
+                     ungated mode: remove it from the code that the harnesses reach",
+                    instance.name(),
+                    tcx.def_path_str(callee_def)
+                ));
+            }
         }
     }
 }

@@ -215,6 +215,8 @@ DIGESTS = {
     'hook_assert': '2254161a9595fe651b23034e7d78a85e32200bd7c82f89980dd7c00736d6bc62',
     # The CBMC arguments that the ungated mode keeps (rule 30).
     'cbmc_arg_outside_allowlist': 'e1fbe0f3480949cf85d21b5f2e5915630d65d4bfe0c5372fc26bb36f1efc3101',
+    # The check of reached custom MIR, written or inlined (rule 30).
+    'reject_custom_mir': '46faa0751bd076e93edea6f4f66cc63058959b4b6049b94a47c48400e2ef0ad7',
     # The rustc settings on which every crate's compiler fails (rule 30).
     'check_rustc_settings': '04298031d449dd1160edb3128fc36d4dfe31e2cdb309b8fb084c917d69b02f11',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
@@ -1832,8 +1834,9 @@ def main(root):
                 'if self.keep_ub_checks && tcx.features().custom_mir() {']:
         errors.append('kani_compiler.rs: a crate that writes its own MIR does not fail in the ungated '
                       'mode')
-    # Every function that Kani codegens whose body is custom MIR fails in the ungated mode, whatever
-    # crate it comes from: the bodies, not the features, which a macro's allowance gets past.
+    # Every function that Kani codegens and that contains custom MIR, written or inlined, fails in the
+    # ungated mode, whatever crate it comes from: the bodies, not the features, which a macro's
+    # allowance gets past.
     km = code(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'mod.rs')))
     km_fns = {}
     for name, body in functions(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'mod.rs'))):
@@ -1843,17 +1846,11 @@ def main(root):
                          'tcx.dcx().abort_if_errors(); }']) or \
             mentions(km, 'reject_custom_mir') != ['reject_custom_mir(tcx,',
                                                   'fn reject_custom_mir(tcx: TyCtxt,'] or \
-            one(km_fns, 'reject_custom_mir', errors, 'kani_middle/mod.rs') != (
-                '{ for item in items { let MonoItem::Fn(instance) = item else { continue }; if let '
-                'rustc_middle::ty::InstanceKind::Item(def_id) = rustc_internal::internal(tcx, '
-                'instance).def && tcx.is_mir_available(def_id) && '
-                'tcx.optimized_mir(def_id).is_custom_mir() { tcx.dcx().err(format!( "the function `{}` '
-                'is written in custom MIR (`#[custom_mir]`), on which rustc runs \\ none of its passes, '
-                'so it gets none of rustc\'s UB checks, which the proofs of \\ footprint contracts rely '
-                'on in the ungated mode: remove it from the code that the \\ harnesses reach", '
-                'instance.name() )); } } }'):
-        errors.append('kani_middle/mod.rs: a reached function written in custom MIR does not fail in '
-                      'the ungated mode')
+            hashlib.sha256(str(one(km_fns, 'reject_custom_mir', errors,
+                                   'kani_middle/mod.rs')).encode()).hexdigest() != \
+                DIGESTS['reject_custom_mir']:
+        errors.append('kani_middle/mod.rs: a reached function that contains custom MIR, written or '
+                      'inlined, does not fail in the ungated mode')
     crs = one(kc_fns, 'check_rustc_settings', errors, 'kani_compiler.rs')
     if crs is not None and hashlib.sha256(crs.encode()).hexdigest() != DIGESTS['check_rustc_settings']:
         errors.append('kani_compiler.rs: check_rustc_settings is not the reviewed check of the MIR '

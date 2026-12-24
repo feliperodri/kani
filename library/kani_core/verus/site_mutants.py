@@ -1059,12 +1059,12 @@ MUTANTS = [
     }
 ''', ''),
     ('only local custom MIR is rejected', 'kani-compiler/src/kani_middle/mod.rs',
-     '''            && tcx.is_mir_available(def_id)''',
-     '''            && def_id.is_local()
-            && tcx.is_mir_available(def_id)'''),
+     '''            rustc_middle::ty::InstanceKind::Item(def_id) if tcx.is_mir_available(def_id) => {''',
+     '''            rustc_middle::ty::InstanceKind::Item(def_id)
+                if def_id.is_local() && tcx.is_mir_available(def_id) =>
+            {'''),
     ('custom MIR is told by the crate\'s features', 'kani-compiler/src/kani_middle/mod.rs',
-     '''            && tcx.optimized_mir(def_id).is_custom_mir()''',
-     '''            && tcx.features().custom_mir()'''),
+     '''        if body.is_custom_mir() {''', '''        if tcx.features().custom_mir() {'''),
     ('MIR inlining is accepted', 'kani-compiler/src/kani_compiler.rs',
      '''        if opts.unstable_opts.inline_mir == Some(true) {''', '''        if false {'''),
     ('rustc\'s UB checks are not checked', 'kani-compiler/src/kani_compiler.rs',
