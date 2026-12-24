@@ -302,13 +302,14 @@ message that names the reason:
   or read an environment variable that can change the code it builds (the compiler records every one
   it read that was set, such as `KANI_ALIASING_MONITOR`; `KANI_LOG`, `CACHE_STATS`,
   `KANI_REACH_DEBUG` and `GLIBC_TUNABLES` only change what it logs or prints). A build that cargo
-  reuses keeps the settings of the run that made it, until `--force-build`. The rustc settings that
-  drop a check make the compilation of every crate fail, dependencies included, with an error that
-  names the setting: rustc's UB checks turned off (`-C debug-assertions=off`, `-Z ub-checks=no`, an
-  optimization level above 0, or a cargo profile's `debug-assertions = false`), unless
-  `--prove-safety-only`, which keeps every stub GATED; and, in any run with aliasing checks, `-Z
-  mir-enable-passes` entries that Kani does not add and `-Z inline-mir=yes`. Other rustc options,
-  such as `--cfg`, do not count.
+  reuses keeps the settings of the run that made it, until `--force-build`. Kani rejects these rustc
+  settings in the compilation of every crate, dependencies included, with an error that names the
+  setting: in the ungated mode, unless `--prove-safety-only`, which keeps every stub GATED, rustc's
+  UB checks turned off (`-C debug-assertions=off`, `-Z ub-checks=no`, an optimization level above 0,
+  or a cargo profile's `debug-assertions = false`) and MIR written with `#![feature(custom_mir)]`,
+  on which rustc runs none of its passes; in the ungated mode and in any run with aliasing checks,
+  `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that Kani does not add, and `-Z
+  inline-mir=yes`. Kani does not check other rustc options, such as `--cfg`.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
   null pointer, which points into no allocation, does not count), and a type that can hide a
   pointer, such as a union, keeps the gate closed. The pointers into the tracked allocation have
