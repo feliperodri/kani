@@ -1,4 +1,4 @@
-Failed Checks: assertion failed: v <= 3 (not permitted by the contract)
+Failed Checks: contract clause panics: assertion failed: v <= 3
 Verification failed for - check_f
 Verification failed for - check_g
 Complete - 0 successfully verified harnesses, 2 failures, 2 total.
