@@ -917,6 +917,8 @@ macro_rules! kani_aliasing_watched {
             });
             #[cfg(kani_watched_all)]
             let code = watched_v1_lost(code);
+            // A deallocation of read-only memory, which the rules allow (`read_only_write`).
+            let code = read_only_write(code, true);
             // Deallocating writes through the pointer.
             wpoison!(code, true, true)
         }

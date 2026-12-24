@@ -655,6 +655,16 @@ macro_rules! kani_aliasing_footprint {
                 super::any_raw(),
             );
             super::assume(ok);
+            // At a byte of read-only memory (a constant, a promoted value or a literal, an
+            // immutable static: `mem::is_read_only_object`), every write and every deallocation is
+            // undefined behavior whatever the pointer (`read_only_write`), and every read is allowed
+            // through any pointer: no caller can have written there, and no access there can make
+            // a pointer unusable for reads. So the references a caller holds there cannot change any check's
+            // result, and the most general caller holds none that the slots follow there.
+            // Otherwise a body that only reads such a global, which no footprint item can name (a
+            // literal, for one), would fail the proof for references that make no difference.
+            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };
+            super::assume(!read_only | (s.chosen == 0));
             // One choice of the havoc is the harness's own state at the slots `W` and `T`, the
             // execution that the program runs. Its assumptions are the harness's undefined
             // behavior at the call, which it checks instead (`fp_real_choice`).

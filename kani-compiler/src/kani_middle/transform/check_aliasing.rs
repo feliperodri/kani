@@ -438,6 +438,11 @@ const ACCESS_READ_ONLY: u8 = 13;
 const MSG_READ_ONLY: &str = "Undefined Behavior: read-only memory written: the memory of a \
     constant, a promoted value, a literal or a static without interior mutability (aliasing \
     checks)";
+/// A deallocation of read-only memory, which the borrow rules may allow (`ACCESS_READ_ONLY` from
+/// a deallocation's model).
+const MSG_READ_ONLY_DEALLOC: &str = "Undefined Behavior: read-only memory deallocated: the memory \
+    of a constant, a promoted value, a literal or a static without interior mutability (aliasing \
+    checks)";
 /// An atomic load that needs writable memory (an ordering other than `Relaxed`, or wider than a
 /// pointer) of read-only memory (`Action::AtomicLoadWritable`).
 const MSG_READ_ONLY_ATOMIC_LOAD: &str = "Undefined Behavior: atomic load of read-only memory with an \
@@ -9829,8 +9834,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     vec![self.tag_operand(body, tag.clone(), source, position), ptr, size];
                 self.push_wild_hint(&mut args, &tag, span);
                 body.insert_call(&dealloc, source, position, args, Place::from(code));
-                // Deallocating writes through the pointer.
+                // Deallocating writes through the pointer, and read-only memory cannot be
+                // deallocated (`ACCESS_READ_ONLY`).
                 self.insert_access_checks(body, code, true, source, position);
+                self.insert_ub_check(
+                    body,
+                    code,
+                    ACCESS_READ_ONLY,
+                    MSG_READ_ONLY_DEALLOC,
+                    source,
+                    position,
+                );
                 self.insert_ub_check(
                     body,
                     code,
@@ -12012,7 +12026,9 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
 
     /// Assert that a write did not write read-only memory, which the borrow rules may allow
     /// (`ACCESS_READ_ONLY`): only the accesses whose models return it, those of
-    /// `aliasing_access_bytes`, check it.
+    /// `aliasing_access_bytes`, check it (a deallocation checks it at its own lowering; a footprint
+    /// stub's replay does not, since a footprint may declare a write that the function never
+    /// makes).
     fn insert_read_only_check(
         &self,
         body: &mut MutableBody,

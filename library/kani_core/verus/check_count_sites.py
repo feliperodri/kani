@@ -253,6 +253,26 @@ DIGESTS = {
     'rvalue_is_local': 'e66f870064e27055139b5a7e4de5f489a65dc408f9740cdfecc48a552c07a89c',
     'ClauseFrame': '340b522dfd6f075dd1f8129ffb637cdfdfc6413cb06a42d46d637598d6ce4d18',
     'impl ClauseFrame': 'e0c0f085fcfc86c5529126cabd580ef8ce7a689c9f474e5842daa2db57040ee0',
+    # Rule 28: the proof's caller at read-only bytes, and the read-only set.
+    'watched_fp_enter': '8ecac432e8bb08fae99609eec672bb865da5e2329afe30d90723987b2b2df4b0',
+    'watched_aliasing_initialize': '82da792c0a01bd0f36da8f9d707ab74bd4086baceb92ef1267b171cc9f6852bd',
+    'codegen_read_only_object_fn': 'ad5c4b1cce134190125239dd35e6a91c131776e111bb58d2d318a30189918365',
+    'mentions TRACKED_READ_ONLY': 'b8450a67093a79b042512dade9fd6679b4853760c8d3d857a6d725c6abc3b498',
+    'mentions read_only_globals': '7e984a64b79e18afbea4004372e85d8053852a1a3aa3a0880d64f2747bd6ae35',
+    # Rule 29: every write and deallocation of read-only memory is reported.
+    'aliasing_access_bytes': '350bac3fa129286e15671293a5ef747b04eefdcb810bcde2ede2a6cd3f0cd179',
+    'aliasing_dealloc': 'ac428c1f9dbb2a7b8a9e710a73c05ed17b39bf12ea2f105e3d46d3d98d6c804b',
+    'read_only_write': '6b71ef8aa7ecc57ea8a3791766b48be564429a866f1e75790a561a6038d0bc45',
+    'watched_aliasing_access_bytes': '13f61970cb41e9c1834761290d5add947c1501028b1881f3469be49d4ae3c76b',
+    'watched_aliasing_dealloc': '2e2b3c2eecd9b413608cf9c69c189b4e88522df28c028358f32bec459d2913ac',
+    'watched_fp_event': 'e8be2f9f5e54781a57366ad344b07d162fef59f0a228ec02391554d8843e68c6',
+    'declare_read_only_object_fn': '3c1975d6ee30e5aad40865e7ac223aaec9c9fa46fac7f9cfdcdd8459e034c757',
+    'insert_read_only_check': 'ba33c633bf473e14c8122f402329bd72af1dbd122c1911a154fa1bdeaba570cf',
+    'ReadOnlyObject hook': '4c5a263eb8fd60806694c705dd8a061ffc1971106d6447115ca106790f6b9ea4',
+    'mentions is_read_only_object': '5d8ebfdd08d4265fd60799a35b09487702fe470fcd2f12c13c94e072e97d8dd2',
+    'dealloc_arm': '515aedc3945781b90d0a953585c88f0997fca2cf8bc7b3fa52c244cb50bc91c0',
+    'mentions ACCESS_READ_ONLY': '8228e89c4322fe09be23da235ffcdc4622bc2056a636efb5860c716c4601875d',
+    'intrinsic_accesses': 'f3bfa695321cf53b11af346569e6c72398e852bf3af4c7803b6891fc3995356f',
 }
 
 
@@ -1502,6 +1522,140 @@ def main(root):
                 kf.count(f'#[strum(serialize = "{marker}")] {variant},') != 1 or \
                 len(re.findall(r'\b' + marker + r'\b', kf)) != 1:
             errors.append(f'lib.rs, kani_functions.rs: the setter {name} is not the model {marker}')
+
+    # 28. At a byte of read-only memory the proof's most general caller holds no slot
+    # (`watched_fp_enter`, whole, by digest: the assumption on the flag, right after the havoc).
+    # The flag is the tracked object's (`watched_aliasing_initialize`, whole, and every clause
+    # that mentions `TRACKED_READ_ONLY`), and the read-only set holds exactly the memory that rustc
+    # interned as immutable, but thread-locals (the insertion's and the removal's text, every clause
+    # that mentions `read_only_globals`, and `codegen_read_only_object_fn`, whole): an object in
+    # the set that a program may write would drop every caller's state there.
+    for path, names in (('library/kani_core/src/aliasing_footprint.rs', ('watched_fp_enter',)),
+                        ('library/kani_core/src/aliasing_watched.rs', ('watched_aliasing_initialize',)),
+                        ('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs',
+                         ('codegen_read_only_object_fn',))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    for name, places in (('TRACKED_READ_ONLY', ('library/kani_core/src',)),
+                         ('read_only_globals', ('kani-compiler/src',))):
+        found = [f'{rel}: {clause}' for place in places for rel in rs_files(place)
+                 for clause in mentions(code_of(rel), name)]
+        if hashlib.sha256('\n'.join(found).encode()).hexdigest() != DIGESTS[f'mentions {name}']:
+            errors.append(f'the clauses that mention `{name}` are not the reviewed ones ({len(found)} '
+                          'of them): the read-only memory that the proof\'s caller holds no slot in '
+                          'changes')
+    for rel, text in (('kani-compiler/src/codegen_cprover_gotoc/codegen/operand.rs',
+                       'if alloc.mutability == Mutability::Not { self.read_only_globals.insert(name.as_str().into()); }'),
+                      ('kani-compiler/src/codegen_cprover_gotoc/codegen/static_var.rs',
+                       'if self.tcx.is_thread_local_static(rustc_internal::internal(self.tcx, def.def_id())) { '
+                       'let name: InternedString = symbol_name.as_str().into(); '
+                       'self.read_only_globals.remove(&name); }')):
+        if code_of(rel).count(text) != 1:
+            errors.append(f'{rel}: the read-only set does not hold exactly the memory that rustc '
+                          'interned as immutable, but thread-locals')
+
+    # The proof's start assumes only its own two assumptions (the havoc's consistency and the
+    # read-only one): no function or macro of the library that `watched_fp_enter` reaches assumes,
+    # where an assumption could drop callers that the theorem covers (at some bytes of every global,
+    # for one).
+    lib_fns, lib_macros = {}, {}
+    for f in ('aliasing.rs', 'aliasing_footprint.rs', 'aliasing_footprint_monitor.rs', 'aliasing_watched.rs',
+              'aliasing_watched_monitor.rs', 'aliasing_watched_monitor_k.rs', 'aliasing_watched_monitor_m.rs',
+              'lib.rs', 'mem.rs'):
+        text = read(os.path.join('library/kani_core/src', f))
+        for name, fbody in functions(text):
+            lib_fns.setdefault(name, []).append((f, code(fbody)))
+        for m in re.finditer(r'macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{', text):
+            lib_macros.setdefault(m.group(1), []).append((f, block_after(text, m.end() - 1)))
+    work, seen = [('fn', 'watched_fp_enter')], set()
+    while work:
+        kind, name = work.pop()
+        if (kind, name) in seen or (kind, name) == ('fn', 'assume'):
+            continue
+        seen.add((kind, name))
+        for f, c in (lib_fns if kind == 'fn' else lib_macros).get(name, []):
+            found = len(re.findall(r'(?<![A-Za-z_])(?:super::|kani::)?assume\(', c))
+            if found > (2 if (kind, name) == ('fn', 'watched_fp_enter') else 0):
+                errors.append(f'{f}: {name}, which the proof\'s start reaches, assumes ({found} times): an '
+                              'assumption there drops callers that the proof must cover')
+            work += [('fn', callee) for callee in re.findall(r'\b([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\(', c)
+                     if callee in lib_fns]
+            work += [('macro', mac) for mac in re.findall(r'\b([a-z_][a-z0-9_]*)!\s*[\(\[\{]', c)
+                     if mac in lib_macros]
+    if ('fn', 'fp_same_wt') not in seen or ('fn', 'watched_fp_havoc') not in seen:
+        errors.append('aliasing_footprint.rs: the walk from the proof\'s start misses the functions it calls')
+
+    # 29. Every write and every deallocation of read-only memory fails as undefined behavior,
+    # which rule 28 rests on: the monitors apply `read_only_write` after the borrow rules' result
+    # (`aliasing_access_bytes`, `aliasing_dealloc`, `watched_aliasing_access_bytes`,
+    # `watched_aliasing_dealloc` and `read_only_write`, whole), and the instrumentation asserts
+    # `ACCESS_READ_ONLY` after every access that may write (`Access`, `AccessCount`,
+    # `AccessBytes`) and after a deallocation (the whole `Dealloc` arm). A footprint stub's replay
+    # applies no rule of read-only memory, since a footprint may declare a write that the function
+    # never makes (`watched_fp_event` whole, and every clause that mentions `ACCESS_READ_ONLY` in
+    # the instrumentation). And `is_read_only_object` answers from the read-only set alone: the
+    # hook's lowering (`ReadOnlyObject`'s impl and `declare_read_only_object_fn`, whole), its
+    # marker and registration, and every clause that mentions `is_read_only_object`.
+    for path, names in (('library/kani_core/src/aliasing.rs',
+                         ('aliasing_access_bytes', 'aliasing_dealloc', 'read_only_write')),
+                        ('library/kani_core/src/aliasing_watched.rs',
+                         ('watched_aliasing_access_bytes', 'watched_aliasing_dealloc')),
+                        ('library/kani_core/src/aliasing_footprint.rs', ('watched_fp_event',)),
+                        ('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs',
+                         ('declare_read_only_object_fn',)),
+                        ('kani-compiler/src/kani_middle/transform/check_aliasing.rs',
+                         ('insert_read_only_check',))):
+        pfns = {}
+        for name, fbody in functions(read(path)):
+            pfns.setdefault(name, []).append(fbody)
+        for name in names:
+            body_code = one(pfns, name, errors, path)
+            if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
+                errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    # Which intrinsic accesses are writes (`intrinsic_accesses`, whole): every atomic but loads and
+    # fences, a copy's destination, `write_bytes`, the volatile, unaligned and nontemporal stores and
+    # both places of `typed_swap_nonoverlapping`.
+    ia = one(ca_fns, 'intrinsic_accesses', errors, 'check_aliasing.rs')
+    if ia is not None and hashlib.sha256(ia.encode()).hexdigest() != DIGESTS['intrinsic_accesses']:
+        errors.append('check_aliasing.rs: intrinsic_accesses is not the reviewed text (its digest differs): '
+                      'check which of its accesses are writes')
+    if ia is not None and ia.count('_ if name.starts_with("atomic_") && !name.contains("fence") => { '
+                                   'let is_write = !name.starts_with("atomic_load"); '
+                                   'self.access_count(body, &args[0], None, is_write, actions); }') != 1:
+        errors.append('check_aliasing.rs: an atomic other than a load or a fence is not a write')
+    hk_all = read('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs')
+    i = hk_all.find('impl GotocHook for ReadOnlyObject {')
+    ro_hook = block_after(hk_all, i) if i >= 0 and hk_all.count('impl GotocHook for ReadOnlyObject {') == 1 else None
+    if ro_hook is None or hashlib.sha256(ro_hook.encode()).hexdigest() != DIGESTS['ReadOnlyObject hook']:
+        errors.append('hooks.rs: the lowering of is_read_only_object is not the reviewed one')
+    if code(hk_all).count('(KaniHook::ReadOnlyObject, Rc::new(ReadOnlyObject)),') != 1 or \
+            code(read('kani-compiler/src/kani_middle/kani_functions.rs')).count(
+                '#[strum(serialize = "ReadOnlyObjectHook")] ReadOnlyObject,') != 1:
+        errors.append('hooks.rs, kani_functions.rs: is_read_only_object is not the ReadOnlyObject hook')
+    found = [f'{rel}: {clause}' for rel in rs_files('library/kani_core/src')
+             for clause in mentions(code_of(rel), 'is_read_only_object')]
+    if hashlib.sha256('\n'.join(found).encode()).hexdigest() != DIGESTS['mentions is_read_only_object']:
+        errors.append(f'the clauses that mention `is_read_only_object` are not the reviewed ones ({len(found)} '
+                      'of them)')
+    if ca.count('self.insert_access_checks(body, code, is_write, source, position); '
+                'self.insert_read_only_check(body, code, is_write, source, position);') != 3 or \
+            ca.count('insert_read_only_check(') != 4:
+        errors.append('check_aliasing.rs: an access that may write does not assert that it wrote no '
+                      'read-only memory')
+    i = ca_text.find('Action::Dealloc { ptr, tag, size } => {')
+    dealloc_arm = block_after(ca_text, ca_text.find('=> {', i) + 3) if i >= 0 else None
+    if dealloc_arm is None or hashlib.sha256(dealloc_arm.encode()).hexdigest() != DIGESTS['dealloc_arm']:
+        errors.append('check_aliasing.rs: the lowering of a deallocation is not the reviewed one: it must '
+                      'assert that the memory is not read-only')
+    found = [f'{CA}: {clause}' for clause in mentions(ca, 'ACCESS_READ_ONLY')]
+    if hashlib.sha256('\n'.join(found).encode()).hexdigest() != DIGESTS['mentions ACCESS_READ_ONLY']:
+        errors.append(f'check_aliasing.rs: the clauses that mention ACCESS_READ_ONLY are not the reviewed ones '
+                      f'({len(found)} of them): a footprint stub\'s replay must apply no rule of read-only memory')
 
     for e in errors:
         print(e)
