@@ -15552,8 +15552,11 @@ fn live_in_blocks(blocks: &[rustc_public::mir::BasicBlock]) -> Vec<HashSet<Local
 
 /// The locals whose values the body may derive from `root`'s, `root` included: a flow-insensitive
 /// fixpoint over every assignment whose source mentions one of them, and every call that is passed
-/// one.
+/// one, in the blocks that can run: not in those behind a constant condition
+/// (`constant_dead_blocks`), such as the closures that the loop contract macros only type-check
+/// (`if false { .. }`), which borrow the variables of a clause.
 fn derived_locals(blocks: &[rustc_public::mir::BasicBlock], root: Local) -> HashSet<Local> {
+    let dead = constant_dead_blocks(blocks);
     let mentions: Vec<BlockMentions> = blocks
         .iter()
         .map(|block| {
@@ -15565,7 +15568,10 @@ fn derived_locals(blocks: &[rustc_public::mir::BasicBlock], root: Local) -> Hash
     let mut derived: HashSet<Local> = HashSet::from([root]);
     loop {
         let mut changed = false;
-        for (block, block_mentions) in blocks.iter().zip(&mentions) {
+        for (bb, (block, block_mentions)) in blocks.iter().zip(&mentions).enumerate() {
+            if dead.contains(&bb) {
+                continue;
+            }
             for (stmt, stmt_mentions) in block.statements.iter().zip(&block_mentions.stmts) {
                 if let StatementKind::Assign(lhs, _) = &stmt.kind {
                     let (uses, _) = uses_and_def(stmt_mentions.clone(), Some(lhs.local));
