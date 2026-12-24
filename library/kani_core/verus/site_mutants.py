@@ -7,9 +7,9 @@ usage: site_mutants.py <kani repository root>
 Each mutant is one textual edit of the source that would weaken the ungated mode's gate (a
 precision edit, a cost edit, a refactoring that drops a case). The script copies the sources the
 site checks read into a scratch directory, checks that every site check passes on the copy, then,
-for each mutant, applies its edit, runs every site check, and restores the file. A mutant passes
-if every site check still passes: then no check pins what it changes. A mutant whose text is not
-found in the source fails too: the code moved, and the mutant must follow it.
+for each mutant, applies its edit, runs the site checks until one fails, and restores the file. A
+mutant passes if every site check still passes: then no check pins what it changes. A mutant whose
+text is not found in the source fails too: the code moved, and the mutant must follow it.
 Exit status 0 when every site check passes on the source and every mutant fails one of them."""
 import os, shutil, subprocess, sys, tempfile
 
@@ -1716,15 +1716,28 @@ MUTANTS = [
 ]
 
 
+def check_fails(scratch, check):
+    """Whether the site check `check` (script, argument) fails on `scratch`."""
+    script, arg = check
+    r = subprocess.run([sys.executable, '-I', os.path.join(scratch, VERUS, script),
+                        os.path.join(scratch, arg)], capture_output=True, text=True)
+    return r.returncode != 0
+
+
 def run_checks(scratch):
     """The names of the site checks that fail on `scratch`."""
-    failed = []
-    for script, arg in CHECKS:
-        r = subprocess.run([sys.executable, '-I', os.path.join(scratch, VERUS, script),
-                            os.path.join(scratch, arg)], capture_output=True, text=True)
-        if r.returncode != 0:
-            failed.append(script)
-    return failed
+    return [check[0] for check in CHECKS if check_fails(scratch, check)]
+
+
+def caught(scratch, order):
+    """Whether a site check fails on `scratch`: the checks run in `order` until one fails, which then
+    moves to the front of `order`, since the mutants of one site come together. One failing check
+    catches a mutant, so the others need not run."""
+    for i, check in enumerate(order):
+        if check_fails(scratch, check):
+            order.insert(0, order.pop(i))
+            return True
+    return False
 
 
 def main(root):
@@ -1736,6 +1749,8 @@ def main(root):
             print(f'the site checks fail on the source: {", ".join(failed)}')
             return 1
         missed = []
+        # `check_count_sites.py` pins most sites: it goes first (`caught`).
+        order = sorted(CHECKS, key=lambda check: check[0] != 'check_count_sites.py')
         for name, rel, old, new in MUTANTS:
             path = os.path.join(scratch, rel)
             text = open(path).read()
@@ -1753,7 +1768,7 @@ def main(root):
                 continue
             open(path, 'w').write(mutated)
             try:
-                if not run_checks(scratch):
+                if not caught(scratch, order):
                     missed.append(f'{name}: every site check passes')
             finally:
                 open(path, 'w').write(text)
