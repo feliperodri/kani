@@ -307,15 +307,16 @@ message that names the reason:
   setting: in the ungated mode, unless `--prove-safety-only`, which keeps every stub GATED, rustc's
   UB checks turned off (`-C debug-assertions=off`, `-Z ub-checks=no`, an optimization level above 0,
   or a cargo profile's `debug-assertions = false`) and custom MIR, on which rustc runs none of its
-  passes: a crate that enables `#![feature(custom_mir)]`, and any function written in custom MIR
-  (`#[custom_mir]`) that the harnesses reach, whatever crate it comes from; in the ungated mode and
-  in any run with aliasing checks, `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that
-  Kani does not add, and `-Z inline-mir=yes`. Kani does not check other rustc options, such as
-  `--cfg`. Kani does not check alignment or enum validity inside the standard library's own code, in
-  this mode as in any other: rustc inserts those checks only in crates whose dependencies have a
-  `#[panic_handler]`, which core and alloc do not, and Kani's library builds std with debug
-  assertions off. This is a known limit: a footprint stub lifts over such code only where the
-  inlined body would verify as well.
+  passes: a crate that enables `#![feature(custom_mir)]`, and any function that the harnesses reach
+  and that contains custom MIR, written (`#[custom_mir]`) or inlined into it
+  (`#[rustc_force_inline]`), whatever crate it comes from; in the ungated mode and in any run with
+  aliasing checks, `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that Kani does not add,
+  and `-Z inline-mir=yes`. Kani does not check other rustc options, such as `--cfg`. Kani does not
+  check alignment or enum validity inside the standard library's own code, in this mode as in any
+  other: rustc inserts those checks only in crates whose dependencies have a `#[panic_handler]`,
+  which core and alloc do not, and Kani's library builds std with debug assertions off. This is a
+  known limit: a footprint stub lifts over such code only where the inlined body would verify as
+  well.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
   null pointer, which points into no allocation, does not count), and a type that can hide a
   pointer, such as a union, keeps the gate closed. The pointers into the tracked allocation have
