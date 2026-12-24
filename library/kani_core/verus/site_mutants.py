@@ -1040,6 +1040,19 @@ MUTANTS = [
     ('a MIR pass that Kani does not add is accepted when it runs', 'kani-compiler/src/kani_compiler.rs',
      '''            .find(|(pass, enabled)| !KANI_MIR_PASSES.contains(&(pass.as_str(), *enabled)))''',
      '''            .find(|(pass, enabled)| !*enabled && !KANI_MIR_PASSES.contains(&(pass.as_str(), *enabled)))'''),
+    ('the MIR bisect limit is accepted', 'kani-compiler/src/kani_compiler.rs',
+     '''        && let Some(limit) = opts.unstable_opts.mir_opt_bisect_limit''',
+     '''        && let Some(limit) = None::<usize>'''),
+    ('the MIR bisect limit is rejected only with UB checks', 'kani-compiler/src/kani_compiler.rs',
+     '''    if (args.keep_mir_passes || args.keep_ub_checks)
+        && let Some(limit) = opts.unstable_opts.mir_opt_bisect_limit''',
+     '''    if args.keep_ub_checks
+        && let Some(limit) = opts.unstable_opts.mir_opt_bisect_limit'''),
+    ('custom MIR is accepted', 'kani-compiler/src/kani_compiler.rs',
+     '''        if self.keep_ub_checks && tcx.features().custom_mir() {''', '''        if false {'''),
+    ('custom MIR is accepted because the compiler forgets its options', 'kani-compiler/src/kani_compiler.rs',
+     '''        self.keep_ub_checks = args.keep_ub_checks;
+''', ''),
     ('MIR inlining is accepted', 'kani-compiler/src/kani_compiler.rs',
      '''        if opts.unstable_opts.inline_mir == Some(true) {''', '''        if false {'''),
     ('rustc\'s UB checks are not checked', 'kani-compiler/src/kani_compiler.rs',

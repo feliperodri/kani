@@ -1815,6 +1815,23 @@ def main(root):
     kc_fns = {}
     for name, body in functions(read(os.path.join('kani-compiler', 'src', 'kani_compiler.rs'))):
         kc_fns.setdefault(name, []).append(body)
+    # A crate that writes its own MIR fails with `--keep-ub-checks`, which the compiler keeps from
+    # its options for that check.
+    if one(kc_fns, 'after_expansion', errors, 'kani_compiler.rs') != (
+            '{ if self.keep_ub_checks && tcx.features().custom_mir() { tcx.dcx().fatal( '
+            '"`#![feature(custom_mir)]` writes MIR on which rustc runs none of its passes, so it \\ '
+            'gets none of rustc\'s UB checks, which the proofs of footprint contracts rely on in \\ '
+            'the ungated mode: remove the MIR written with it from this crate", ); } '
+            'Compilation::Continue }') or \
+            not in_order(kc, ['if let Some(msg) = check_rustc_settings(&args, &config.opts) { '
+                              'EarlyDiagCtxt::new(config.opts.error_format).early_fatal(msg); } '
+                              'self.keep_ub_checks = args.keep_ub_checks;']) or \
+            [m for m in mentions(kc, 'keep_ub_checks') if 'self.keep_ub_checks' in m] != [
+                'self.keep_ub_checks = args.keep_ub_checks;',
+                'self.keep_ub_checks = args.keep_ub_checks;',
+                'if self.keep_ub_checks && tcx.features().custom_mir() {']:
+        errors.append('kani_compiler.rs: a crate that writes its own MIR does not fail in the ungated '
+                      'mode')
     crs = one(kc_fns, 'check_rustc_settings', errors, 'kani_compiler.rs')
     if crs is not None and hashlib.sha256(crs.encode()).hexdigest() != DIGESTS['check_rustc_settings']:
         errors.append('kani_compiler.rs: check_rustc_settings is not the reviewed check of the MIR '
