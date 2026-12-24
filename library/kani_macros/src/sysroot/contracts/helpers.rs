@@ -295,6 +295,21 @@ pub fn clause_local(name: &str) -> Ident {
     Ident::new(name, Span::mixed_site())
 }
 
+/// Run `stmt` in the bracket of a clause guard, as no clause evaluation: the guard raises the
+/// clause depth and puts the aliasing checks in specification mode for `stmt`, as for a clause,
+/// but the clause effect check ends where the bracket starts (`ClauseEffectPass`), since what
+/// `stmt` does is the effect of the function that a stub replaces, not one of a clause's, such as
+/// the deallocation of the `Box` that a footprint's `frees` item names.
+pub fn bracket_spec_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_local("__kani_clause_guard");
+    quote::quote!({
+        let mut #guard = kani::internal::enter_contract_clause_guard();
+        kani::internal::clause_effects_check(());
+        #guard.done = true;
+        #stmt
+    })
+}
+
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
 /// `kani::assert(#cond, ..);`) in a scope that increments the clause-depth
 /// counter for its duration, via the same RAII guard as [`bracket_clause_expr`].

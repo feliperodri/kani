@@ -47,7 +47,7 @@ use syn::punctuated::Punctuated;
 use syn::{Expr, Ident, Member, RangeLimits, Token, braced, bracketed, parenthesized};
 
 use super::INTERNAL_RESULT_IDENT;
-use super::helpers::{bracket_clause_expr, bracket_clause_stmt, in_own_closure};
+use super::helpers::{bracket_clause_expr, bracket_spec_stmt, in_own_closure};
 
 /// A parsed footprint.
 pub struct Footprint {
@@ -1595,7 +1595,8 @@ impl Footprint {
                 quote!(::core::mem::forget(#recv);)
             }
         });
-        let release = bracket_clause_stmt(quote!(#(#forgets)* #receiver));
+        // The deallocations of `frees` are the function's effects, not a clause's.
+        let release = bracket_spec_stmt(quote!(#(#forgets)* #receiver));
         let keeps_begin = mark(MARK_TAIL);
         let keeps = emit(&self.items, false);
         let same_rets = emit(&self.items, true);
