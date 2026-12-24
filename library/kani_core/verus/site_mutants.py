@@ -1063,6 +1063,12 @@ MUTANTS = [
      '''            rustc_middle::ty::InstanceKind::Item(def_id)
                 if def_id.is_local() && tcx.is_mir_available(def_id) =>
             {'''),
+    ('inlined custom MIR is accepted', 'kani-compiler/src/kani_middle/mod.rs',
+     '''        for scope in body.source_scopes.iter() {''',
+     '''        for scope in body.source_scopes.iter().take(0) {'''),
+    ('the shims are not checked for inlined custom MIR', 'kani-compiler/src/kani_middle/mod.rs',
+     '''            rustc_middle::ty::InstanceKind::Shim(_) => tcx.instance_mir(def),
+''', ''),
     ('custom MIR is told by the crate\'s features', 'kani-compiler/src/kani_middle/mod.rs',
      '''        if body.is_custom_mir() {''', '''        if tcx.features().custom_mir() {'''),
     ('MIR inlining is accepted', 'kani-compiler/src/kani_compiler.rs',
