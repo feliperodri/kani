@@ -215,6 +215,8 @@ DIGESTS = {
     'hook_assert': '2254161a9595fe651b23034e7d78a85e32200bd7c82f89980dd7c00736d6bc62',
     # The CBMC arguments that the ungated mode keeps (rule 30).
     'cbmc_arg_outside_allowlist': 'e1fbe0f3480949cf85d21b5f2e5915630d65d4bfe0c5372fc26bb36f1efc3101',
+    # The rustc settings on which every crate's compiler fails (rule 30).
+    'check_rustc_settings': '0390cfcf6c97d6edd4f8ff6d0d5eed1f2378b740c6e4981ecb66afeb837af6f2',
     'hook_panic_assert': 'ba4115387790e34aedcd649544176705c905cdb978807d1ca7bd5db8fd0bc3cb',
     'codegen_fatal_error': '7c928cb6b0a04eb0a9813e0128565b8dd1ed8d5e9a47446d196e7e7602bf81a3',
     'codegen_assert_assume_false': 'f246e3a1230acc307a34e170244e7a46f529e8d2264c4b2edd0eb6d2d349187c',
@@ -1792,6 +1794,53 @@ def main(root):
         errors.append('harness_runner.rs: the driver accepts environment variables of the compiler '
                       'other than KANI_LOG, CACHE_STATS, KANI_REACH_DEBUG and GLIBC_TUNABLES, or one '
                       'without its reason')
+    # Every crate's compiler fails closed on the rustc settings that drop a check: the MIR passes
+    # with aliasing checks, rustc's UB checks in the ungated mode; the driver asks it of every
+    # crate it compiles (the dependency flags, the single file, the std build).
+    if not in_order(kc, ['args.kani_compiler_args = config.opts.cg.llvm_args.clone(); '
+                         'init_session(&args, matches!(config.opts.error_format, '
+                         'ErrorOutputType::Json { .. })); if let Some(msg) = '
+                         'check_rustc_settings(&args, &config.opts) { '
+                         'EarlyDiagCtxt::new(config.opts.error_format).early_fatal(msg); }']) or \
+            mentions(kc, 'check_rustc_settings') != [
+                'fn check_rustc_settings(args: &Arguments,',
+                'if let Some(msg) = check_rustc_settings(&args,'] or \
+            'const KANI_MIR_PASSES: [(&str, bool); 2] = [("RemoveStorageMarkers", false), '\
+            '("SingleUseConsts", false)];' not in kc or \
+            mentions(kc, 'KANI_MIR_PASSES') != [
+                'const KANI_MIR_PASSES: [(&str,',
+                'enabled)| !KANI_MIR_PASSES.contains(&(pass.as_str(),']:
+        errors.append('kani_compiler.rs: a compilation does not fail on the rustc settings that drop '
+                      'a check')
+    kc_fns = {}
+    for name, body in functions(read(os.path.join('kani-compiler', 'src', 'kani_compiler.rs'))):
+        kc_fns.setdefault(name, []).append(body)
+    crs = one(kc_fns, 'check_rustc_settings', errors, 'kani_compiler.rs')
+    if crs is not None and hashlib.sha256(crs.encode()).hexdigest() != DIGESTS['check_rustc_settings']:
+        errors.append('kani_compiler.rs: check_rustc_settings is not the reviewed check of the MIR '
+                      'passes and of rustc\'s UB checks')
+    ka_code = code(read(os.path.join('kani-compiler', 'src', 'args.rs')))
+    if mentions(ka_code, 'keep_mir_passes') != ['#[clap(long)] pub keep_mir_passes: bool,'] or \
+            mentions(ka_code, 'keep_ub_checks') != ['#[clap(long)] pub keep_ub_checks: bool,']:
+        errors.append('args.rs: the options that check the rustc settings are not plain flags')
+    if driver_fn(sf, 'kani_compiler_setting_checks') != (
+            '{ let features = &self.args.common_args.unstable_features; let mut flags: Vec<KaniArg> '
+            '= vec![]; if features.contains(UnstableFeature::AliasingChecks) { '
+            'flags.push("--keep-mir-passes".into()); } if '
+            'features.contains(UnstableFeature::AliasingFootprintsUngated) && '
+            '!self.args.prove_safety_only { flags.push("--keep-ub-checks".into()); } flags }') or \
+            driver_fn(sf, 'kani_compiler_dependency_flags') != (
+                '{ let mut flags = vec![check_version()]; if self.args.ignore_global_asm { '
+                'flags.push("--ignore-global-asm".into()); } '
+                'flags.extend(self.kani_compiler_setting_checks()); flags }') or \
+            mentions(code(read(sf)), 'kani_compiler_setting_checks') != [
+                'kani_args.extend(self.kani_compiler_setting_checks());',
+                'pub fn kani_compiler_setting_checks(&self) -> Vec<KaniArg> {',
+                'flags.extend(self.kani_compiler_setting_checks());'] or \
+            mentions(code(read(cg)), 'kani_compiler_setting_checks') != [
+                'kani_args.extend(self.kani_compiler_setting_checks());']:
+        errors.append('call_single_file.rs, call_cargo.rs: the driver does not ask every crate\'s '
+                      'compiler to check its rustc settings')
     if w is None or not w.endswith(
             'project.metadata.iter().find_map(|md| { kani_compiler_args_difference( '
             '&md.kani_compiler_args, &project.passed_kani_compiler_args, ) .or_else(|| '

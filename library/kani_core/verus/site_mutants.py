@@ -1024,6 +1024,45 @@ MUTANTS = [
     ('the driver splits the compiler options other than rustc', 'kani-driver/src/util.rs',
      '''.flat_map(|arg| arg.as_inner().split_whitespace().map(String::from).collect::<Vec<_>>())''',
      '''.map(|arg| arg.as_inner().to_string())'''),
+    # The rustc settings on which every crate's compiler fails.
+    ('a compilation does not check its rustc settings', 'kani-compiler/src/kani_compiler.rs',
+     '''        if let Some(msg) = check_rustc_settings(&args, &config.opts) {
+            EarlyDiagCtxt::new(config.opts.error_format).early_fatal(msg);
+        }
+''', ''),
+    ('the MIR passes are not checked', 'kani-compiler/src/kani_compiler.rs',
+     '''    if args.keep_mir_passes {''', '''    if false && args.keep_mir_passes {'''),
+    ('a MIR pass that removes a UB check is accepted', 'kani-compiler/src/kani_compiler.rs',
+     '''const KANI_MIR_PASSES: [(&str, bool); 2] =
+    [("RemoveStorageMarkers", false), ("SingleUseConsts", false)];''',
+     '''const KANI_MIR_PASSES: [(&str, bool); 3] =
+    [("RemoveStorageMarkers", false), ("SingleUseConsts", false), ("CheckAlignment", false)];'''),
+    ('a MIR pass that Kani does not add is accepted when it runs', 'kani-compiler/src/kani_compiler.rs',
+     '''            .find(|(pass, enabled)| !KANI_MIR_PASSES.contains(&(pass.as_str(), *enabled)))''',
+     '''            .find(|(pass, enabled)| !*enabled && !KANI_MIR_PASSES.contains(&(pass.as_str(), *enabled)))'''),
+    ('MIR inlining is accepted', 'kani-compiler/src/kani_compiler.rs',
+     '''        if opts.unstable_opts.inline_mir == Some(true) {''', '''        if false {'''),
+    ('rustc\'s UB checks are not checked', 'kani-compiler/src/kani_compiler.rs',
+     '''    if args.keep_ub_checks && !opts.unstable_opts.ub_checks.unwrap_or(opts.debug_assertions) {''',
+     '''    if false && args.keep_ub_checks {'''),
+    ('rustc\'s UB checks are read from the debug assertions only', 'kani-compiler/src/kani_compiler.rs',
+     '''    if args.keep_ub_checks && !opts.unstable_opts.ub_checks.unwrap_or(opts.debug_assertions) {''',
+     '''    if args.keep_ub_checks && !opts.debug_assertions {'''),
+    ('the driver asks only the local crate to check its rustc settings', 'kani-driver/src/call_single_file.rs',
+     '''        flags.extend(self.kani_compiler_setting_checks());
+        flags
+    }''', '''        flags
+    }'''),
+    ('the driver asks no crate to keep rustc\'s UB checks', 'kani-driver/src/call_single_file.rs',
+     '''            flags.push("--keep-ub-checks".into());''', ''),
+    ('the driver keeps rustc\'s UB checks outside the ungated mode only', 'kani-driver/src/call_single_file.rs',
+     '''        if features.contains(UnstableFeature::AliasingFootprintsUngated)
+            && !self.args.prove_safety_only
+        {''', '''        if !features.contains(UnstableFeature::AliasingFootprintsUngated) {'''),
+    ('the std build does not check its rustc settings', 'kani-driver/src/call_cargo.rs',
+     '''        kani_args.push(KaniArg::from("--ignore-global-asm"));
+        kani_args.extend(self.kani_compiler_setting_checks());''',
+     '''        kani_args.push(KaniArg::from("--ignore-global-asm"));'''),
     ('the CBMC allowlist accepts a flag with a value', RN,
      '''        } else if !(FLAGS.contains(&name) && inline.is_none()) {''',
      '''        } else if !FLAGS.contains(&name) {'''),
