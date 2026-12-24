@@ -409,7 +409,36 @@ pub fn check_reachable_items(tcx: TyCtxt, queries: &QueryDb, items: &[MonoItem])
     clause_exits::check_clause_exits(tcx, items);
     // Check that every footprint stub starts before its clauses run.
     transform::check_aliasing::check_footprint_stub_starts(tcx, queries, items);
+    // In the ungated mode, check that no function that Kani codegens is written in custom MIR.
+    if queries.args().keep_ub_checks {
+        reject_custom_mir(tcx, items);
+    }
     tcx.dcx().abort_if_errors();
+}
+
+/// Fail on every function among `items` whose body is written in custom MIR (`#[custom_mir]`),
+/// whatever crate it comes from: rustc runs none of its passes on such a body, so it gets none of
+/// rustc's UB checks, which the proofs of footprint contracts rely on in the ungated mode
+/// (`--keep-ub-checks`). The bodies are checked, not the crate's features, since a macro marked
+/// `#[allow_internal_unstable(custom_mir)]` writes custom MIR in a crate that does not enable the
+/// feature.
+fn reject_custom_mir(tcx: TyCtxt, items: &[MonoItem]) {
+    for item in items {
+        let MonoItem::Fn(instance) = item else { continue };
+        if let rustc_middle::ty::InstanceKind::Item(def_id) =
+            rustc_internal::internal(tcx, instance).def
+            && tcx.is_mir_available(def_id)
+            && tcx.optimized_mir(def_id).is_custom_mir()
+        {
+            tcx.dcx().err(format!(
+                "the function `{}` is written in custom MIR (`#[custom_mir]`), on which rustc runs \
+                 none of its passes, so it gets none of rustc's UB checks, which the proofs of \
+                 footprint contracts rely on in the ungated mode: remove it from the code that the \
+                 harnesses reach",
+                instance.name()
+            ));
+        }
+    }
 }
 
 /// Whether `instance`, whose name is `instance_name` and whose `kanitool::fn_marker` attribute is
