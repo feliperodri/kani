@@ -1745,11 +1745,13 @@ def main(root):
     cg = os.path.join('kani-driver', 'src', 'call_cargo.rs')
     if driver_fn(sf, 'single_file_kani_args') != (
             '{ let mut kani_args = self.kani_compiler_local_flags(); '
+            'kani_args.extend(self.kani_compiler_setting_checks()); '
             'kani_args.push(format!("--reachability={}", self.reachability_mode()).into()); '
             'kani_args }') or \
             driver_fn(cg, 'std_kani_args') != (
                 '{ let mut kani_args = self.kani_compiler_local_flags(); '
                 'kani_args.push(KaniArg::from("--ignore-global-asm")); '
+                'kani_args.extend(self.kani_compiler_setting_checks()); '
                 'kani_args.push(self.reachability_arg()); kani_args }') or \
             driver_fn(cg, 'cargo_local_kani_args') != (
                 '{ let mut kani_args = self.kani_compiler_dependency_flags(); '

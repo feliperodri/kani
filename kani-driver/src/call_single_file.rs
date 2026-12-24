@@ -107,8 +107,27 @@ impl KaniSession {
     /// The Kani compiler options that `compile_single_rust_file` passes.
     pub fn single_file_kani_args(&self) -> Vec<KaniArg> {
         let mut kani_args = self.kani_compiler_local_flags();
+        kani_args.extend(self.kani_compiler_setting_checks());
         kani_args.push(format!("--reachability={}", self.reachability_mode()).into());
         kani_args
+    }
+
+    /// The `kani-compiler` options that make the compiler of every crate, dependencies included,
+    /// whose MIR the harnesses run, fail when its rustc settings drop a check that the run relies
+    /// on: the MIR passes in a run with aliasing checks, and rustc's UB checks in the ungated mode
+    /// of footprint contracts, unless `--prove-safety-only` turns debug assertions off on purpose.
+    pub fn kani_compiler_setting_checks(&self) -> Vec<KaniArg> {
+        let features = &self.args.common_args.unstable_features;
+        let mut flags: Vec<KaniArg> = vec![];
+        if features.contains(UnstableFeature::AliasingChecks) {
+            flags.push("--keep-mir-passes".into());
+        }
+        if features.contains(UnstableFeature::AliasingFootprintsUngated)
+            && !self.args.prove_safety_only
+        {
+            flags.push("--keep-ub-checks".into());
+        }
+        flags
     }
 
     /// Create a compiler option that represents the reachability mode.
@@ -125,6 +144,7 @@ impl KaniSession {
             flags.push("--ignore-global-asm".into());
         }
 
+        flags.extend(self.kani_compiler_setting_checks());
         flags
     }
 

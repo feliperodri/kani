@@ -134,10 +134,12 @@ crate-type = ["lib"]
     }
 
     /// The Kani compiler options that `cargo_build_std` passes to every crate: the local ones,
-    /// and global assembly ignored, since `compiler_builtins` has some.
+    /// global assembly ignored, since `compiler_builtins` has some, and the checks of the rustc
+    /// settings.
     pub fn std_kani_args(&self) -> Vec<KaniArg> {
         let mut kani_args = self.kani_compiler_local_flags();
         kani_args.push(KaniArg::from("--ignore-global-asm"));
+        kani_args.extend(self.kani_compiler_setting_checks());
         kani_args.push(self.reachability_arg());
         kani_args
     }

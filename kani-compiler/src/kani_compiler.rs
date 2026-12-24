@@ -34,6 +34,8 @@ use rustc_parse::lexer::StripTokens;
 use rustc_parse::new_parser_from_source_str;
 use rustc_parse::parser::{AllowConstBlockItems, ForceCollect};
 use rustc_public::rustc_internal;
+use rustc_session::EarlyDiagCtxt;
+use rustc_session::config::Options;
 use rustc_session::output::ErrorOutputType;
 use rustc_span::{FileName, sym};
 use tracing::debug;
@@ -117,6 +119,58 @@ const KANI_REQUIRED_RUSTC_ARGS: &[&str] = &[
     "--check-cfg=cfg(kani_print_formatting)",
     "-Zthreads=1",
 ];
+
+/// The `-Z mir-enable-passes` entries that Kani adds itself: `-RemoveStorageMarkers`
+/// (`KANI_REQUIRED_RUSTC_ARGS`) and `-SingleUseConsts` (kani-driver, with `--coverage`). With
+/// `--keep-mir-passes`, any other entry fails the compilation (`check_rustc_settings`).
+const KANI_MIR_PASSES: [(&str, bool); 2] =
+    [("RemoveStorageMarkers", false), ("SingleUseConsts", false)];
+
+/// The first rustc setting of this compilation that drops a check the run relies on, if there is
+/// one, as an error message that names it. With `--keep-mir-passes` (a run with
+/// `-Z aliasing-checks`): a `-Z mir-enable-passes` entry that Kani does not add (`+` runs a pass at
+/// any MIR level, `-` removes one, such as a UB check), or `-Z inline-mir=yes`, which change the
+/// MIR that the checks check. With `--keep-ub-checks` (the ungated mode of footprint contracts):
+/// rustc's UB checks resolved off, which drops the checks that rustc inserts, such as the
+/// alignment of a raw pointer's dereference, from the MIR that the footprint proofs check.
+fn check_rustc_settings(args: &Arguments, opts: &Options) -> Option<String> {
+    if args.keep_mir_passes {
+        if let Some((pass, enabled)) = opts
+            .unstable_opts
+            .mir_enable_passes
+            .iter()
+            .find(|(pass, enabled)| !KANI_MIR_PASSES.contains(&(pass.as_str(), *enabled)))
+        {
+            let sign = if *enabled { '+' } else { '-' };
+            return Some(format!(
+                "`-Z mir-enable-passes={sign}{pass}` changes the MIR passes that run, which Kani's \
+                 aliasing checks do not support: remove it from the rustc flags of this crate"
+            ));
+        }
+        if opts.unstable_opts.inline_mir == Some(true) {
+            return Some(
+                "`-Z inline-mir=yes` inlines MIR, which Kani's aliasing checks do not support: remove \
+                 it from the rustc flags of this crate"
+                    .to_string(),
+            );
+        }
+    }
+    if args.keep_ub_checks && !opts.unstable_opts.ub_checks.unwrap_or(opts.debug_assertions) {
+        let setting = if opts.unstable_opts.ub_checks == Some(false) {
+            "`-Z ub-checks=no`"
+        } else if opts.cg.debug_assertions == Some(false) {
+            "`-C debug-assertions=off` (also a cargo profile's `debug-assertions = false`)"
+        } else {
+            "an optimization level above 0 (`-O`, `-C opt-level`) without `-C debug-assertions=on`"
+        };
+        return Some(format!(
+            "{setting} turns off rustc's UB checks, which the proofs of footprint contracts rely on \
+             in the ungated mode: remove it from the rustc flags or the cargo profile of this \
+             crate"
+        ));
+    }
+    None
+}
 
 /// Run the Kani flavour of the compiler.
 /// This may require multiple runs of the rustc driver ([`rustc_driver::compiler_entrypoint`]).
@@ -207,6 +261,11 @@ impl Callbacks for KaniCompiler {
         let mut args = Arguments::parse_from(args);
         args.kani_compiler_args = config.opts.cg.llvm_args.clone();
         init_session(&args, matches!(config.opts.error_format, ErrorOutputType::Json { .. }));
+        // Every crate that Kani compiles, dependencies included, fails closed on a rustc setting
+        // that drops a check the run relies on.
+        if let Some(msg) = check_rustc_settings(&args, &config.opts) {
+            EarlyDiagCtxt::new(config.opts.error_format).early_fatal(msg);
+        }
 
         // Remember whether we are building the standard library so that
         // `after_crate_root_parsing` can decide whether to inject Kani's macro overrides.
