@@ -1,7 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! n04's custom-MIR function in a dependency that enables `custom_mir`: the dependency's compilation must fail.
+//! The custom-MIR function of `footprint_gate_rustc_settings/custom_mir.rs`, in a dependency that
+//! enables `custom_mir`: the dependency's compilation must fail.
 #![feature(custom_mir, core_intrinsics)]
 #![allow(internal_features)]
 use core::intrinsics::mir::*;
