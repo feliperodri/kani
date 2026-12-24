@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks
 
-// The functions that open and close a contract clause's specification mode, in which the checks
-// neither check nor record accesses, are private to Kani: a harness that brackets a write with
-// them does not compile. (In the program, the write through `px` disables `s`, and the read of
-// `s` is undefined behavior in Tree Borrows.)
+// The functions that open and close the evaluation of a contract clause are public, for the
+// brackets that the loop contract macros write, but a call of them turns no specification mode
+// on, in which the checks would neither check nor record accesses: a harness that brackets a
+// write with them is checked as without them (`control_ub_clause_brackets`). In the program, the
+// write through `px` disables `s`, and the read of `s` is undefined behavior in Tree Borrows.
 
 #[kani::proof]
 fn bracketed() {

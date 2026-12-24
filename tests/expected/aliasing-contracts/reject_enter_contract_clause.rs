@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
-//! The markers of a contract clause's specification mode are no longer public: code that calls them
-//! does not compile.
+//! The functions that open and close the evaluation of a contract clause are public, for the
+//! brackets that the loop contract macros write, but a call of them turns no specification mode on:
+//! the write that the body brackets with them is checked, and the proof fails on the footprint,
+//! which reads only.
 
 #[kani::footprint(rd(p))]
 #[kani::modifies(p)]

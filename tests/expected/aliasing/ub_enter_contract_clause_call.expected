@@ -1,2 +1,2 @@
-error[E0603]: function `enter_contract_clause` is private
-error[E0603]: function `exit_contract_clause` is private
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
+VERIFICATION:- FAILED
