@@ -160,9 +160,10 @@ macro_rules! kani_aliasing {
         #[kanitool::fn_marker = "KaniAliasingCallState"]
         static mut TRACKED_READ_ONLY: bool = false;
 
-        /// The result of a write to the tracked byte whose result by the borrow rules is `code`:
-        /// `ACCESS_READ_ONLY` if the tracked byte is in read-only memory and the rules allow the
-        /// write. Miri rejects any write to such memory before its borrow tracker sees it
+        /// The result of a write to the tracked byte, or of a deallocation of it, whose result by
+        /// the borrow rules is `code`: `ACCESS_READ_ONLY` if the tracked byte is in read-only
+        /// memory and the rules allow the write (deallocating read-only memory is undefined
+        /// behavior too). Miri rejects any write to such memory before its borrow tracker sees it
         /// ("writing to allocN which is read-only"): through a pointer with the root tag of its
         /// target, such as one that a constant or a global's initial data holds, or one derived
         /// from it by a copy or a reborrow, the rules alone allow it. A result that breaks a rule
@@ -1329,15 +1330,17 @@ macro_rules! kani_aliasing {
             if !monitor_covers(s, obj, offset, size) {
                 return ACCESS_OK;
             }
+            // A deallocation writes through the pointer: of read-only memory, it is undefined
+            // behavior whatever the tag (`read_only_write`).
             if !s.exposed_values {
-                return monitor_dealloc(s, tag);
+                return read_only_write(monitor_dealloc(s, tag), true);
             }
             // As in `aliasing_access_bytes`: only the tracked object's exposed tags count.
             let all = s.exposed;
             s.exposed = all & calls!(tracked_exposed);
             let code = monitor_dealloc(s, tag);
             s.exposed = all;
-            code
+            read_only_write(code, true)
         }
 
         /// Record that the pointer `ptr`, tagged `tag`, was exposed.

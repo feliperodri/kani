@@ -34,6 +34,8 @@ IN = 'kani-compiler/src/codegen_cprover_gotoc/codegen/intrinsic.rs'
 KM = 'kani-compiler/src/kani_middle/mod.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
 CU = 'kani-compiler/src/kani_middle/codegen_units.rs'
+OP = 'kani-compiler/src/codegen_cprover_gotoc/codegen/operand.rs'
+SV = 'kani-compiler/src/codegen_cprover_gotoc/codegen/static_var.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
         'library/kani_core/verus', 'library/kani_macros/src']
 VERUS = 'library/kani_core/verus'
@@ -1409,6 +1411,132 @@ MUTANTS = [
      ('''use super::{PropertyClass, PropertyClass as Class, bb_label};''',
       '''            TerminatorKind::Unreachable => self.codegen_assert_assume_false(
                 Class::Cover,''')),
+    # The proof's most general caller at a byte of read-only memory (rule 28).
+    ('the proof\'s caller holds no slot at any byte, not only at read-only ones', FP,
+     '''            super::assume(!read_only | (s.chosen == 0));''',
+     '''            super::assume(s.chosen == 0);'''),
+    ('the proof\'s caller holds no slot at the bytes that are not read-only', FP,
+     '''            super::assume(!read_only | (s.chosen == 0));''',
+     '''            super::assume(read_only | (s.chosen == 0));'''),
+    ('the read-only guard of the proof\'s caller asks about the monitor\'s own object', FP,
+     '''            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };''',
+     '''            let read_only = super::mem::is_read_only_object(super::mem::pointer_object(&raw const *s as *const u8));'''),
+    ('the read-only assumption constrains the harness\'s state, before the havoc chooses the caller\'s', FP,
+     ('''            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };
+            super::assume(!read_only | (s.chosen == 0));
+''',
+      '''            let ok = watched_m::watched_fp_havoc('''),
+     ('''''',
+      '''            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };
+            super::assume(!read_only | (s.chosen == 0));
+            let ok = watched_m::watched_fp_havoc(''')),
+    ('the read-only assumption moves to the end check, after the body\'s checks', FP,
+     ('''            let read_only = unsafe { *(&raw const TRACKED_READ_ONLY) };
+            super::assume(!read_only | (s.chosen == 0));
+''',
+      '''            let s = wfp_m!();
+            let m = f.m1.chosen;'''),
+     ('''''',
+      '''            let s = wfp_m!();
+            super::assume(!unsafe { *(&raw const TRACKED_READ_ONLY) } | (f.havoc_chosen == 0));
+            let m = f.m1.chosen;''')),
+    ('the read-only set takes every allocation of a global, writable ones too', OP,
+     '''        if alloc.mutability == Mutability::Not {
+            self.read_only_globals.insert(name.as_str().into());''',
+     '''        if true {
+            self.read_only_globals.insert(name.as_str().into());'''),
+    ('thread-locals stay in the read-only set', SV,
+     '''            self.read_only_globals.remove(&name);
+''', ''),
+    ('the read-only flag is set from the tracked offset, not the tracked object', WA,
+     '''            unsafe { *(&raw mut TRACKED_READ_ONLY) = super::mem::is_read_only_object(obj) };''',
+     '''            unsafe { *(&raw mut TRACKED_READ_ONLY) = super::mem::is_read_only_object(offset) };'''),
+    # Every write and deallocation of read-only memory is reported (rule 29).
+    ('the table monitor deallocates read-only memory without the read-only check', AL,
+     '''                return read_only_write(monitor_dealloc(s, tag), true);''',
+     '''                return monitor_dealloc(s, tag);'''),
+    ('the table monitor deallocates read-only memory without the check where pointers were exposed', AL,
+     '''            s.exposed = all;
+            read_only_write(code, true)''',
+     '''            s.exposed = all;
+            code'''),
+    ('the watched monitor deallocates read-only memory without the read-only check', WA,
+     '''            let code = read_only_write(code, true);
+            // Deallocating writes through the pointer.''',
+     '''            // Deallocating writes through the pointer.'''),
+    ('a deallocation does not assert that its memory is not read-only', CA,
+     '''                self.insert_ub_check(
+                    body,
+                    code,
+                    ACCESS_READ_ONLY,
+                    MSG_READ_ONLY_DEALLOC,
+                    source,
+                    position,
+                );
+''', ''),
+    ('a footprint stub\'s replay applies the rule of read-only memory, which a declared write the body never makes would break', FP,
+     '''            watched_poison(code, is_write | free, free)''',
+     '''            let code = read_only_write(code, is_write | free);
+            watched_poison(code, is_write | free, free)'''),
+    ('a footprint stub\'s replayed write asserts that it wrote no read-only memory', CA,
+     '''                        if free {
+                            self.insert_ub_check_labeled(
+                                body,
+                                code,
+                                ACCESS_PROTECTED_DEALLOC,''',
+     '''                        if is_write {
+                            self.insert_ub_check_labeled(
+                                body,
+                                code,
+                                ACCESS_READ_ONLY,
+                                MSG_READ_ONLY,
+                                label,
+                                source,
+                                position,
+                            );
+                        }
+                        if free {
+                            self.insert_ub_check_labeled(
+                                body,
+                                code,
+                                ACCESS_PROTECTED_DEALLOC,'''),
+    ('the table monitor\'s write of read-only memory passes', AL,
+     '''                return read_only_write(code, is_write);''',
+     '''                return code;'''),
+    ('the table monitor\'s write of read-only memory passes where pointers were exposed', AL,
+     '''            s.exposed = all;
+            read_only_write(code, is_write)''',
+     '''            s.exposed = all;
+            code'''),
+    ('the watched monitor\'s write of read-only memory passes', WA,
+     '''            let code = read_only_write(code, is_write);
+            // `UNMODELED_TAG`''',
+     '''            // `UNMODELED_TAG`'''),
+    ('a place write does not assert that it wrote no read-only memory', CA,
+     '''                self.insert_read_only_check(body, code, is_write, source, position);
+            }
+            Action::AccessCount {''',
+     '''            }
+            Action::AccessCount {'''),
+    ('a counted write does not assert that it wrote no read-only memory', CA,
+     '''                self.insert_read_only_check(body, code, is_write, source, position);
+            }
+            Action::AtomicLoadWritable {''',
+     '''            }
+            Action::AtomicLoadWritable {'''),
+    ('a write of bytes does not assert that it wrote no read-only memory', CA,
+     '''                self.insert_read_only_check(body, code, is_write, source, position);
+            }
+            Action::CastPtr {''',
+     '''            }
+            Action::CastPtr {'''),
+    ('is_read_only_object answers true for every object outside the read-only set', HK,
+     '''        stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(READ_ONLY_OBJECT_FN, Stmt::block(stmts, loc));''',
+     '''        stmts.push(Stmt::ret(Some(Expr::c_true()), loc));
+        self.symbol_table
+            .update_fn_declaration_with_definition(READ_ONLY_OBJECT_FN, Stmt::block(stmts, loc));'''),
 ]
 
 
