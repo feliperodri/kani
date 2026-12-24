@@ -1,0 +1,3 @@
+Failed Checks: Kani's aliasing checks cannot check the code after the call of `f` in `caller` (block 2) that a footprint stub replaces: an execution reaches the call and none returns from it
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

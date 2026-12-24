@@ -1,0 +1,14 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+cargo-features = ["profile-rustflags"]
+
+[package]
+name = "footprint_gate_profile"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+# The `rustflags` of a profile reach the compiler, but not cargo's probe of the target.
+[profile.dev]
+rustflags = ["-Cllvm-args=--no-assert-contracts"]

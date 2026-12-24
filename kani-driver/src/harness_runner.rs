@@ -1224,7 +1224,8 @@ impl KaniSession {
 #[cfg(test)]
 mod tests {
     use super::{
-        Completed, autoharness_inputs_description, in_input_order, prefix_thread_lines,
+        Completed, autoharness_inputs_description, cbmc_arg_outside_allowlist, in_input_order,
+        kani_compiler_args_difference, kani_compiler_env_difference, prefix_thread_lines,
         run_until_abort,
     };
     use crate::metadata::tests::mock_proof_harness;
@@ -1457,5 +1458,96 @@ mod tests {
         let (payloads, aborted) = outcome.expect("a clean run must succeed");
         assert!(!aborted);
         assert_eq!(payloads, vec![0, 1, 2]);
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    /// The ungated mode compares the Kani compiler options the compiler ran with and those Kani
+    /// passed as multisets: the order may differ, an extra option, a missing one or a repeated
+    /// one may not, and the first difference is named.
+    #[test]
+    fn kani_compiler_args_compare_as_multisets() {
+        let passed =
+            strings(&["--check-version=1", "--reachability=harnesses", "--log-level=warn"]);
+        let reordered =
+            strings(&["--reachability=harnesses", "--log-level=warn", "--check-version=1"]);
+        assert_eq!(kani_compiler_args_difference(&passed, &passed), None);
+        assert_eq!(kani_compiler_args_difference(&reordered, &passed), None);
+        let mut extra = passed.clone();
+        extra.insert(1, "--ignore-global-asm".to_string());
+        let reason = kani_compiler_args_difference(&extra, &passed).unwrap();
+        assert!(
+            reason.contains("`--ignore-global-asm`, which Kani did not pass itself"),
+            "{reason}"
+        );
+        let mut repeated = passed.clone();
+        repeated.push("--log-level=warn".to_string());
+        let reason = kani_compiler_args_difference(&repeated, &passed).unwrap();
+        assert!(reason.contains("`--log-level=warn`, which Kani did not pass itself"), "{reason}");
+        let missing = strings(&["--check-version=1", "--log-level=warn"]);
+        let reason = kani_compiler_args_difference(&missing, &passed).unwrap();
+        assert!(
+            reason.contains(
+                "did not give the compiler the Kani compiler option `--reachability=harnesses`"
+            ),
+            "{reason}"
+        );
+        let reason = kani_compiler_args_difference(&[], &passed).unwrap();
+        assert!(reason.contains("`--check-version=1`, which Kani passed"), "{reason}");
+    }
+
+    /// The ungated mode accepts only the environment variables that kani-driver sets for the
+    /// processes it starts, with the values it gives them.
+    #[test]
+    fn kani_compiler_env_accepts_only_what_the_driver_sets() {
+        let env = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+        };
+        assert_eq!(kani_compiler_env_difference(&env(&[])), None);
+        assert_eq!(kani_compiler_env_difference(&env(&crate::session::CHILD_ENV)), None);
+        let reason =
+            kani_compiler_env_difference(&env(&[("GLIBC_TUNABLES", "glibc.malloc.hugetlb=0")]))
+                .unwrap();
+        assert!(reason.contains("`GLIBC_TUNABLES`"), "{reason}");
+        let reason = kani_compiler_env_difference(&env(&[
+            ("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"),
+            ("KANI_ALIASING_EXPOSE_SLOTS", "2"),
+        ]))
+        .unwrap();
+        assert!(reason.contains("`KANI_ALIASING_EXPOSE_SLOTS`"), "{reason}");
+    }
+
+    /// The first CBMC argument outside the allowlist is named, as CBMC reads it: with one dash or
+    /// two, a value after `=` or as the next argument, and an option whose value is missing.
+    #[test]
+    fn cbmc_args_name_the_first_outside_the_allowlist() {
+        let args = |args: &[&str]| -> Vec<std::ffi::OsString> {
+            args.iter().map(std::ffi::OsString::from).collect()
+        };
+        assert_eq!(cbmc_arg_outside_allowlist(&args(&[])), None);
+        assert_eq!(
+            cbmc_arg_outside_allowlist(&args(&["--object-bits", "12", "-z3", "--unwind=3"])),
+            None
+        );
+        assert_eq!(
+            cbmc_arg_outside_allowlist(&args(&[
+                "--object-bits",
+                "12",
+                "--no-unwinding-assertions"
+            ])),
+            Some("--no-unwinding-assertions".to_string())
+        );
+        assert_eq!(
+            cbmc_arg_outside_allowlist(&args(&["-no-pointer-check", "--depth", "10"])),
+            Some("-no-pointer-check".to_string())
+        );
+        assert_eq!(
+            cbmc_arg_outside_allowlist(&args(&["--trace=yes"])),
+            Some("--trace=yes".to_string())
+        );
+        assert_eq!(cbmc_arg_outside_allowlist(&args(&["--unwind"])), Some("--unwind".to_string()));
+        assert_eq!(cbmc_arg_outside_allowlist(&args(&["file.c"])), Some("file.c".to_string()));
     }
 }

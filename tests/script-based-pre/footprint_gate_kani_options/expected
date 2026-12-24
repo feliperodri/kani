@@ -1,0 +1,16 @@
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the Kani compiler option `--ignore-global-asm`, which Kani did not pass itself: the ungated mode counts no footprint proof from such a run
+Verification failed for - caller
+RUSTFLAGS with a Kani compiler option: exit status 1
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
+RUSTFLAGS with --cfg: exit status 0
+failed to run `rustc` to learn about target-specific information
+Unknown command line argument '--no-assert-contracts'
+CARGO_ENCODED_RUSTFLAGS with a Kani compiler option: exit status 1
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
+cargo kani, RUSTFLAGS with --cfg: exit status 0
+failed to run `rustc` to learn about target-specific information
+Unknown command line argument '--no-assert-contracts'
+the rustflags of [build] with a Kani compiler option: exit status 1
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the Kani compiler option `--no-assert-contracts`, which Kani did not pass itself: the ungated mode counts no footprint proof from such a run
+Verification failed for - caller
+the rustflags of a profile with a Kani compiler option: exit status 1

@@ -1,0 +1,4 @@
+the ungated mode does not lift the gate of a footprint with a loop with a contract (`#[kani::loop_invariant]`) in its function or a function it calls
+** GATED: the only failed checks are footprint gate checks
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

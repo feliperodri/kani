@@ -1,0 +1,10 @@
+no variable: exit status 0
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the environment variable `KANI_ALIASING_MONITOR` with a value that Kani did not set itself: the ungated mode counts no footprint proof from such a run
+KANI_ALIASING_MONITOR: exit status 1
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the environment variable `KANI_ALIASING_EXPOSE_SLOTS` with a value that Kani did not set itself: the ungated mode counts no footprint proof from such a run
+KANI_ALIASING_EXPOSE_SLOTS: exit status 1
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the environment variable `KANI_ALIASING_LOOP_USABLE` with a value that Kani did not set itself: the ungated mode counts no footprint proof from such a run
+KANI_ALIASING_LOOP_USABLE: exit status 1
+GLIBC_TUNABLES as Kani sets it: exit status 0
+** GATED: the harness relies on footprint stubs, and this run gave the compiler the environment variable `GLIBC_TUNABLES` with a value that Kani did not set itself: the ungated mode counts no footprint proof from such a run
+GLIBC_TUNABLES with another value: exit status 1
