@@ -272,6 +272,7 @@ DIGESTS = {
     'mentions is_read_only_object': '5d8ebfdd08d4265fd60799a35b09487702fe470fcd2f12c13c94e072e97d8dd2',
     'dealloc_arm': '515aedc3945781b90d0a953585c88f0997fca2cf8bc7b3fa52c244cb50bc91c0',
     'mentions ACCESS_READ_ONLY': '8228e89c4322fe09be23da235ffcdc4622bc2056a636efb5860c716c4601875d',
+    'intrinsic_accesses': 'f3bfa695321cf53b11af346569e6c72398e852bf3af4c7803b6891fc3995356f',
 }
 
 
@@ -1557,6 +1558,37 @@ def main(root):
             errors.append(f'{rel}: the read-only set does not hold exactly the memory that rustc '
                           'interned as immutable, but thread-locals')
 
+    # The proof's start assumes only its own two assumptions (the havoc's consistency and the
+    # read-only one): no function or macro of the library that `watched_fp_enter` reaches assumes,
+    # where an assumption could drop callers that the theorem covers (at some bytes of every global,
+    # for one).
+    lib_fns, lib_macros = {}, {}
+    for f in ('aliasing.rs', 'aliasing_footprint.rs', 'aliasing_footprint_monitor.rs', 'aliasing_watched.rs',
+              'aliasing_watched_monitor.rs', 'aliasing_watched_monitor_k.rs', 'aliasing_watched_monitor_m.rs',
+              'lib.rs', 'mem.rs'):
+        text = read(os.path.join('library/kani_core/src', f))
+        for name, fbody in functions(text):
+            lib_fns.setdefault(name, []).append((f, code(fbody)))
+        for m in re.finditer(r'macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{', text):
+            lib_macros.setdefault(m.group(1), []).append((f, block_after(text, m.end() - 1)))
+    work, seen = [('fn', 'watched_fp_enter')], set()
+    while work:
+        kind, name = work.pop()
+        if (kind, name) in seen or (kind, name) == ('fn', 'assume'):
+            continue
+        seen.add((kind, name))
+        for f, c in (lib_fns if kind == 'fn' else lib_macros).get(name, []):
+            found = len(re.findall(r'(?<![A-Za-z_])(?:super::|kani::)?assume\(', c))
+            if found > (2 if (kind, name) == ('fn', 'watched_fp_enter') else 0):
+                errors.append(f'{f}: {name}, which the proof\'s start reaches, assumes ({found} times): an '
+                              'assumption there drops callers that the proof must cover')
+            work += [('fn', callee) for callee in re.findall(r'\b([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\(', c)
+                     if callee in lib_fns]
+            work += [('macro', mac) for mac in re.findall(r'\b([a-z_][a-z0-9_]*)!\s*[\(\[\{]', c)
+                     if mac in lib_macros]
+    if ('fn', 'fp_same_wt') not in seen or ('fn', 'watched_fp_havoc') not in seen:
+        errors.append('aliasing_footprint.rs: the walk from the proof\'s start misses the functions it calls')
+
     # 29. Every write and every deallocation of read-only memory fails as undefined behavior,
     # which rule 28 rests on: the monitors apply `read_only_write` after the borrow rules' result
     # (`aliasing_access_bytes`, `aliasing_dealloc`, `watched_aliasing_access_bytes`,
@@ -1584,6 +1616,17 @@ def main(root):
             body_code = one(pfns, name, errors, path)
             if body_code is not None and hashlib.sha256(body_code.encode()).hexdigest() != DIGESTS[name]:
                 errors.append(f'{path}: {name} is not the reviewed text (its digest differs)')
+    # Which intrinsic accesses are writes (`intrinsic_accesses`, whole): every atomic but loads and
+    # fences, a copy's destination, `write_bytes`, the volatile, unaligned and nontemporal stores and
+    # both places of `typed_swap_nonoverlapping`.
+    ia = one(ca_fns, 'intrinsic_accesses', errors, 'check_aliasing.rs')
+    if ia is not None and hashlib.sha256(ia.encode()).hexdigest() != DIGESTS['intrinsic_accesses']:
+        errors.append('check_aliasing.rs: intrinsic_accesses is not the reviewed text (its digest differs): '
+                      'check which of its accesses are writes')
+    if ia is not None and ia.count('_ if name.starts_with("atomic_") && !name.contains("fence") => { '
+                                   'let is_write = !name.starts_with("atomic_load"); '
+                                   'self.access_count(body, &args[0], None, is_write, actions); }') != 1:
+        errors.append('check_aliasing.rs: an atomic other than a load or a fence is not a write')
     hk_all = read('kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs')
     i = hk_all.find('impl GotocHook for ReadOnlyObject {')
     ro_hook = block_after(hk_all, i) if i >= 0 and hk_all.count('impl GotocHook for ReadOnlyObject {') == 1 else None

@@ -1537,6 +1537,27 @@ MUTANTS = [
      '''        stmts.push(Stmt::ret(Some(Expr::c_true()), loc));
         self.symbol_table
             .update_fn_declaration_with_definition(READ_ONLY_OBJECT_FN, Stmt::block(stmts, loc));'''),
+    # The intrinsics' write flags and the proof's start's callees (rules 28 and 29).
+    ('a compare-exchange counts as a read', CA,
+     '''                let is_write = !name.starts_with("atomic_load");''',
+     '''                let is_write = !name.starts_with("atomic_load") && !name.starts_with("atomic_cxchg");'''),
+    ('write_bytes counts as a read', CA,
+     '''            "write_bytes" | "volatile_set_memory" => {
+                self.access_count(body, &args[0], Some(&args[2]), true, actions);''',
+     '''            "write_bytes" | "volatile_set_memory" => {
+                self.access_count(body, &args[0], Some(&args[2]), false, actions);'''),
+    ('the proof\'s caller holds nothing at bytes 4 and up of every global, by an assumption in a callee of its start', FP,
+     '''        fn fp_same_wt(a: &watched_m::WatchedState, b: &watched_m::WatchedState) -> bool {
+''',
+     '''        fn fp_same_wt(a: &watched_m::WatchedState, b: &watched_m::WatchedState) -> bool {
+            super::assume(!(super::mem::is_global_object(a.tracked_object_id) & (a.tracked_offset >= 4)) | (a.chosen == 0));
+'''),
+    ('the proof\'s caller holds nothing at any global, by an assumption in a callee of its start', FP,
+     '''        fn fp_same_wt(a: &watched_m::WatchedState, b: &watched_m::WatchedState) -> bool {
+''',
+     '''        fn fp_same_wt(a: &watched_m::WatchedState, b: &watched_m::WatchedState) -> bool {
+            super::assume(!(super::mem::is_global_object(a.tracked_object_id)) | (a.chosen == 0));
+'''),
 ]
 
 
