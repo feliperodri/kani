@@ -1832,6 +1832,28 @@ def main(root):
                 'if self.keep_ub_checks && tcx.features().custom_mir() {']:
         errors.append('kani_compiler.rs: a crate that writes its own MIR does not fail in the ungated '
                       'mode')
+    # Every function that Kani codegens whose body is custom MIR fails in the ungated mode, whatever
+    # crate it comes from: the bodies, not the features, which a macro's allowance gets past.
+    km = code(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'mod.rs')))
+    km_fns = {}
+    for name, body in functions(read(os.path.join('kani-compiler', 'src', 'kani_middle', 'mod.rs'))):
+        km_fns.setdefault(name, []).append(body)
+    if not in_order(km, ['transform::check_aliasing::check_footprint_stub_starts(tcx, queries, items); '
+                         'if queries.args().keep_ub_checks { reject_custom_mir(tcx, items); } '
+                         'tcx.dcx().abort_if_errors(); }']) or \
+            mentions(km, 'reject_custom_mir') != ['reject_custom_mir(tcx,',
+                                                  'fn reject_custom_mir(tcx: TyCtxt,'] or \
+            one(km_fns, 'reject_custom_mir', errors, 'kani_middle/mod.rs') != (
+                '{ for item in items { let MonoItem::Fn(instance) = item else { continue }; if let '
+                'rustc_middle::ty::InstanceKind::Item(def_id) = rustc_internal::internal(tcx, '
+                'instance).def && tcx.is_mir_available(def_id) && '
+                'tcx.optimized_mir(def_id).is_custom_mir() { tcx.dcx().err(format!( "the function `{}` '
+                'is written in custom MIR (`#[custom_mir]`), on which rustc runs \\ none of its passes, '
+                'so it gets none of rustc\'s UB checks, which the proofs of \\ footprint contracts rely '
+                'on in the ungated mode: remove it from the code that the \\ harnesses reach", '
+                'instance.name() )); } } }'):
+        errors.append('kani_middle/mod.rs: a reached function written in custom MIR does not fail in '
+                      'the ungated mode')
     crs = one(kc_fns, 'check_rustc_settings', errors, 'kani_compiler.rs')
     if crs is not None and hashlib.sha256(crs.encode()).hexdigest() != DIGESTS['check_rustc_settings']:
         errors.append('kani_compiler.rs: check_rustc_settings is not the reviewed check of the MIR '
