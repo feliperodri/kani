@@ -102,13 +102,31 @@ verification results`). In the ungated mode of footprint contracts
 (`-Z aliasing-footprints-ungated`), such a run keeps every harness that relies
 on footprint stubs GATED.
 
-### Alignment and enum validity in the standard library
-Kani relies on rustc's UB checks for the alignment of raw-pointer accesses and
-for the validity of enum discriminants, which rustc inserts only in crates
-whose dependencies have a `#[panic_handler]`. core and alloc have none, and
-Kani's library builds std with debug assertions off, which turns these checks
-off. So Kani does not check alignment or enum validity inside the standard
-library's own code. This is a known limit.
+### Enum validity in the standard library
+Kani relies on rustc's UB checks for the validity of enum discriminants, which
+rustc inserts only in crates whose dependencies have a `#[panic_handler]`. core
+and alloc have none, and Kani's library builds std with debug assertions off,
+which turns these checks off. So Kani does not check enum validity inside the
+standard library's own code. This is a known limit.
+
+### Alignment of raw-pointer accesses
+Kani checks that a read or write through a raw pointer is aligned for the
+pointer's pointee type, in every crate, the standard library's code included.
+These are known limits:
+- Kani does not check the alignment of the pointer that an atomic intrinsic
+  (`core::intrinsics::atomic_*`) takes. `AtomicU32::from_ptr` and the other
+  `from_ptr` functions of the atomic types are checked: they create a reference.
+- Kani does not check the alignment that `ptr::swap_nonoverlapping` requires.
+- In Kani's default mode, rustc's MIR optimizations delete some accesses
+  before Kani's check sees the MIR: a read whose value is unused, and a read
+  or write of a zero-sized value. rustc's own check, which runs before the
+  optimizations, covers them when UB checks are on (`-Z ub-checks`, which debug
+  assertions turn on). Without UB checks, as in the standard library or with
+  `--prove-safety-only`, they are not checked.
+- A contract replacement writes an arbitrary value to each `modifies` target
+  with an aligned write. A target behind a misaligned pointer fails that check
+  even when the function itself writes it with `write_unaligned`. This one is
+  a false alarm, not a missed error.
 
 ### Floating-point arithmetic
 CBMC's floating-point reasoning uses bit-precise IEEE 754 semantics for the SAT

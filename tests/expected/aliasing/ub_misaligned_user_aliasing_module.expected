@@ -1,0 +1,13 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in aliasing::is_some
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in aliasing::kani::aliasing::write_element
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<aliasing::Word>
+
+Verification failed for - aliasing_module_discriminant
+Verification failed for - kani_aliasing_module_slice_write
+Verification failed for - std_read_of_module_type
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

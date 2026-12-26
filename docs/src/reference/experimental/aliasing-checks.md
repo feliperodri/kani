@@ -322,11 +322,13 @@ message that names the reason:
   (`#[rustc_force_inline]`), whatever crate it comes from; in the ungated mode and in any run with
   aliasing checks, `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that Kani does not add,
   and `-Z inline-mir=yes`. Kani does not check other rustc options, such as `--cfg`. Kani does not
-  check alignment or enum validity inside the standard library's own code, in this mode as in any
-  other: rustc inserts those checks only in crates whose dependencies have a `#[panic_handler]`,
-  which core and alloc do not, and Kani's library builds std with debug assertions off. This is a
-  known limit: a footprint stub lifts over such code only where the inlined body would verify as
-  well.
+  check enum validity inside the standard library's own code, in this mode as in any other: rustc
+  inserts that check only in crates whose dependencies have a `#[panic_handler]`, which core and
+  alloc do not, and Kani's library builds std with debug assertions off. This is a known limit: a
+  footprint stub lifts over such code only where the inlined body would verify as well. Kani checks
+  the alignment of the reads and writes through raw pointers itself, the standard library's
+  included, with the limits that [Soundness](../../soundness.md#alignment-of-raw-pointer-accesses)
+  lists.
 - **Placement:** the check counts every pointer that the call's arguments carry, in any field (a
   null pointer, which points into no allocation, does not count), and a type that can hide a
   pointer, such as a union, keeps the gate closed. The pointers into the tracked allocation have
