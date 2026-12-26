@@ -115,7 +115,11 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   the roots that reach it; for a loop inside another one with a contract, Kani keeps only those
   of the outer loop's `inits` too). The theorem holds for any masks: a protected slot outside
   `inits` keeps the head's initialization, and the latch check fails if an iteration
-  initialized it.
+  initialized it. A Reserved slot with interior mutability that no write of the loop may be local to
+  (outside `may_activate`, read from the snapshot: `krim`) stays valid at the head, as the
+  writers' slots do: foreign accesses leave it as it is, and only a local write, which makes it
+  Active, lets a later foreign write disable it; the latch's `lost` condition fails an iteration
+  that disables it.
 - `watched_kloopr.rs`: `theorem_kloop_cover` (theorem 21 along runs): in any run, at every end
   of an iteration whose latch check passes, on a prefix the tree accepts, the head covers the
   state; the slots filled at entry move forward by the code's steps alone (`lemma_kfw_run`).
@@ -377,7 +381,9 @@ That the code's slots compute that decision is `watched_kwild.rs` (below, theore
   step pass of one loop execution use the same ones. `kroots` is the masks
   `watched_aliasing_loop_roots` and the root functions of `aliasing_watched.rs` compute from
   the roots' codes, whether each root reaches the tracked byte, and the slots' state, bounded by
-  the enclosing loop's `inits`. The check's steps keep the slots a state filled, with their
+  the enclosing loop's `inits`. A written root whose every use is exact (`KRoot.exact`, the
+  compiler's flag) may activate only the slots above it; another may activate the descendants of
+  every slot on its path, and every slot for the allocation's root tag. The check's steps keep the slots a state filled, with their
   ancestors and trees, and the trees only grow (`kroot_keep`, `lemma_cnext_i_keep`,
   `lemma_crun_i_keep`). So the masks the step pass computes in the state the base pass left
   agree with those of the snapshot on the slots it filled (`lemma_kroots_keep`), which gives the
@@ -484,7 +490,7 @@ that slot's `cexposed` bit or `root_exposed`.
 verus library/kani_core/verus/watched_monitor.rs
 ```
 
-Expected: `3192 verified, 0 errors`, and `3211 verified, 0 errors` with `--cfg watched_annot`,
+Expected: `3417 verified, 0 errors`, and `3436 verified, 0 errors` with `--cfg watched_annot`,
 which adds `watched_mcomplete.rs` (theorems 19m and 20m) and the mask-code links of the footprint
 stub proof (both counts include that proof, described below). The sources are the ones Kani runs
 (with the wildcard-read rule, the `lost` flag, the fail-closed defaults and the `Cell` rules),
@@ -500,9 +506,9 @@ The model is an instance of the watched-tag monitor (the slots `W` and `T` with 
 checked) that runs programs over pointer variables.
 
 ```
-verus library/kani_core/verus/watched_monitor.rs                                   # 3192 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3211 verified
-verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3354
+verus library/kani_core/verus/watched_monitor.rs                                   # 3417 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot               # 3436 verified
+verus library/kani_core/verus/watched_monitor.rs --cfg watched_annot --cfg fp_annot  # 3739
 ```
 
 The last one runs on the sources with `footprint_monitor_annotations.patch` applied (from the
@@ -610,6 +616,24 @@ which nothing names after them. These are the covered placement's premise at eac
 the bodies' values, so some run of that prefix has the real program's values at the call, and the
 link between the two models is the one trusted for a single call.
 
+**Calls inside a footprint proof** (`watched_stub_closed_m.rs`): inside a footprint proof, the
+frames that are alive at a stub's call (the generated harness, the contract's closure, the frame
+that dispatches to it) hold the call's arguments in their own address-taken locals, so the escape
+bit is set at every such call, although the body cannot reach those locals when nothing it can
+reach points into them. The model marks a set of allocations (such locals, from their storage
+start or their frame's entry to their storage end or their frame's return, where their locations
+end) and keeps three bits: the escape bit for a store of a pointer into the tracked allocation
+outside the marked allocations, the machinery bit for one inside them, and the reach bit for a
+store of a pointer into a marked allocation outside them, a conversion of one into an integer, and
+a stub's call with a pointer into one among its arguments. `theorem_stubs_escape_m`: at a call
+where the escape and reach bits are clear and no pointer of the call points into a marked
+allocation, the premises of `theorem_closed_list_live` hold with the marked allocations among
+those out of reach, so the body's pointers into the tracked allocation derive from the call's
+(`theorem_stubs_closed_m`). `theorem_stubs_escape_m_outer`: where the escape and machinery bits are
+clear, the conclusion of `theorem_stubs_escape` holds whatever the reach bit. `lemma_havoc_store_m`:
+a store of a value that names no allocation, such as the bytes that the generated harness chooses
+for its buffer, sets none of the bits.
+
 **The code Kani runs:**
 - `watched_stub_kcode.rs`: the theorem for the `k`-slot code (`theorem_stub_sound_kcode`). Each
   event of `watched_kspec.rs` (access, retag, protector end, deallocation, exposure) on a state
@@ -626,7 +650,9 @@ link between the two models is the one trusted for a single call.
   compute transcriptions of the model. `watched_dom_slots` computes `dom_check` on every slot of
   the mask, which implies the model's end check (`lemma_fdom_slot`); `watched_fp_havoc`,
   `watched_fp_havoc_tag` and `watched_fp_violation` are a havoc that admits every reachable
-  caller, its argument tags and its violation test.
+  caller, its argument tags and its violation test. Where the tracked byte is read-only, the havoc's states that pass the
+  proof's assumption there (no slot filled) are those whose view is the caller with no tracked
+  borrow, and every such caller is one (`lemma_ro_havoc`, `lemma_ro_view`).
   `watched_fp_same_wt` and `watched_fp_tag_wt` test whether the havoc chose the harness's own
   state (`lemma_same_wt_view`, `lemma_tag_wt`). `FpAfterCall`, the flags of the harness after the call,
   is a struct changed only by `watched_fp_after_call_enter`, `_event`, `_touch`, `_alloc` and `_leave` and
@@ -638,6 +664,55 @@ link between the two models is the one trusted for a single call.
   (whichever way the code goes, Kani reports). `theorem_tag_store` proves the tag store a memory
   with forgetting (`tstep`), and `lemma_tag_mix` that bytes of two different stores give the
   unknown tag.
+- `watched_stub_head_code.rs` (with both cfgs): the footprint part of a loop head makes every
+  choice of the model's head (`head_ok`). From the state where the loop starts,
+  `watched_fp_loop_w` leaves `W` free or fills it, below `T` or not where `T` is filled, and never
+  refills a `W` filled there (`lemma_loop_w_complete`); `watched_fp_loop_fill` gives it any
+  unprotected node and leaves the other slots alone (`lemma_loop_fill_complete`), keeping the
+  code's state invariant (`lemma_fill_ksinv`); `watched_fp_loop_tag` gives each carried pointer any
+  pointer the head's monitor admits, plain or a slot's own reference, as a tag that meets the
+  code's tag invariant (`lemma_loop_tag_complete`); together, for every monitor the model's head
+  allows on top of the plain head's state (`lemma_fp_head_complete`), with inputs the functions
+  accept. The plain head's function is the `k`-slot code's (`watched_kloop.rs`). Their premise,
+  that where the loop starts the ancestors of `W` and of `T` are closed under ancestors
+  (`mclosed`), follows from the code's invariant (`lemma_mclosed_of`), which the stub's havoc
+  establishes (`lemma_havoc_kclosed`) and the head's plain part, fill and tags keep
+  (`lemma_mhead_kclosed`, `lemma_fill_kclosed`, `lemma_loop_tag_kclosed`).
+- `watched_stub_anc.rs`: in every state of the `k`-slot code's run the slots' ancestors are
+  closed under ancestors, and so are the slots above every tag a variable holds, which are filled
+  (`kanc_closed`, `ktags_closed`). A new borrow fills a slot with its parent tag's slots and itself
+  (`lemma_knb_closed`), and so does a keep (`lemma_kkeep_closed`, `lemma_kkeeps_closed`); every
+  other step changes no slot's ancestors (`lemma_kstep_closed`, and for runs `lemma_krun_closed`).
+- `watched_stub_clause_code.rs` (with both cfgs): the code's clauses of a loop that carries
+  pointers compute the model's. A carried pointer's
+  `usable` (`watched_fp_usable`, with `watched_fp_own_tag`) is `Usable` with both masks set
+  (`lemma_fusable`); the plain monitor's (`watched_loop_usable`) is `Usable` with `W`'s mask set
+  where `W` was filled where the loop started and its check passed there (`lemma_musable`). The
+  relation between two pointers' keys is `Rel` with the start's masks where both keys name slots,
+  and holds otherwise (`lemma_frel`); the roots' consistency is `Consistent` for a tag of the own
+  tree other than the root tag, and for any tag of it where the root is exact (its writes may
+  activate only the slots above it, `Consistent`'s `ex`, as the roots have it), and implies it for
+  the root tag otherwise (`lemma_fcons`). The `kani::alias`
+  predicates `on_path` and `above` (`watched_fp_on_path`, `watched_fp_above`, which `fp_alias_value`
+  runs for tags of the allocation's own tree at a byte their pointers describe) are the model's
+  `onpath_b` and the relation on the filled slots among `W` and `T` (`lemma_fonpath`,
+  `lemma_fabove`): at a latch the code's predicate passing gives the model's, `above` as `Rel` with
+  `W`'s mask and `T`'s where `T` was filled at the start (`fabove_cl`, `lemma_latch_alias`), and at
+  the head the model's gives the code's (`lemma_head_alias`; the head fills only `W`). The functions
+  (`watched_fp_usable`, `watched_fp_loop_key`, `fp_loop_rel`, `fp_loop_consistent`) are in
+  `../src/aliasing_footprint_monitor.rs`, with their specifications in the annotations patch
+  (`fusable_fn`, `fkey_fn`, `frel_fn`, `fcons_fn`). They read only `W` and `T`: they mask the
+  exposure slots out of the slots above the pointer, of the slots filled where the loop started
+  and of the slots whose holders they count, so the lemmas hold whatever exposure slots are
+  filled. That is sound: the head assumes and every latch checks the same functions, so the
+  assumption and the check weaken together, and a weaker assumption keeps every state the stronger
+  one kept; the check is there only to make the next head's assumption hold of the real state, and
+  the model, which has `W` and `T` only, is what carries it there (`watched_stub_head_clauses.rs`);
+  and no transition of `W` or `T` reads an exposure slot, whose own checks at accesses only add
+  failures. The head's tag for a pointer with no slot above it is `WATCHED_TREE_TAG`, whose
+  consistency clause is the model's (`lemma_head_rep`); `lemma_latch_clauses` and
+  `lemma_head_clauses` give the model's clauses from the code's at a latch, where Kani's state
+  corresponds to the model's (`kcorr`), and the code's from the model's at the head.
 
 **The proof's harness** (`watched_stub_own_call.rs`, `watched_stub_after_call.rs`, `watched_stub_n.rs`):
 - `theorem_harness_call` (the proof's own call: a footprint proof's harness whose prefix or
@@ -670,11 +745,78 @@ same steps (`lemma_rule_reads`).
 **Recursion and loops** (`watched_stub_rec.rs`, `watched_stub_head.rs`, `watched_stub_n.rs`): a
 stub from any configuration a proof's instance reaches; recursion by induction on the depth of the
 real execution (`theorem_rec_tree2` with two inner calls per frame, `theorem_rec_treen` with any
-number, `lemma_outs_ext`, `lemma_proof_ok_outs`); the head of a loop that carries pointers admits
+number, `lemma_outs_ext`, `lemma_proof_ok_outs`; with keeps, `watched_stub_rec_k.rs`: the inner
+stub with its gate and keeps replaced by its body inside an instance of the outer proof,
+`theorem_call_cont_k_fin` relating the two runs after the call, directly or through the view
+without a `T` the body filled (`krel`), so that the outer end check and the outer keeps' checks
+carry over (`theorem_nested_k`), and the induction `theorem_rec_treen_k`; with static sources,
+`watched_stub_rec_r.rs`: each frame's obligation over the runs in which its root arguments hold the
+root's pointer, the segment before an inner call giving the inner root arguments the root's pointer
+(`pre_roots`, which `Root`s at the segment's end give, `lemma_pre_roots_seg`), `theorem_nested_r`
+and the induction `theorem_rec_treen_r`, with keeps `theorem_rec_treen_k_r`); the head of a loop
+that carries pointers admits
 every reachable head state, with its link to Kani's latch checks (`theorem_loop_head_link`,
 `theorem_loop_head_link_kept`) and the hypothesis on protector variables at a head (`lemma_head_pv_w`,
-`lemma_head_pv_t`, `theorem_loop_head_link_run`, `theorem_loop_head_link_kept_run`); wildcard accesses after a
-head that havocked a carried tag fail closed.
+`lemma_head_pv_t`, `theorem_loop_head_link_run`, `theorem_loop_head_link_kept_run`), and with the clauses the head
+assumes besides the roots relation and `known` (each carried pointer's `usable`, the plain monitor's `usable` of a
+pointer the loop does not write, the relations between the slots above the loop's pointers, the roots' consistency),
+carried from the latch to the head's view of the real state (`watched_stub_head_clauses.rs`:
+`theorem_loop_head_link_cl`, `theorem_loop_head_link_kept_cl` and their `_run_cl` forms);
+`kani::alias::on_path`, which reads every filled slot that is not Disabled and so can fail of the view where an
+iteration filled `W` through a pointer whose tag Kani lost (no pointer of the view has its bit), carries to the
+head's choice that leaves such a `W` out (`watched_stub_on_path.rs`: `hview`, a choice of the head because `W` was
+free where the loop started, `theorem_loop_head_complete_op`; from it Kani's run follows the real one with `W` dead,
+so a failure of the real iteration is one Kani reports, and `theorem_loop_head_link_op`,
+`theorem_loop_head_link_kept_op` and their run forms carry the latch's conditions, the clauses and `on_path` to the
+next head's choice; `theorem_loop_end_link_op`, `theorem_loop_keeps_link_op` and their kept forms run the code after
+the loop from it; at the first head the choice is the view, `lemma_hview_entry`); wildcard accesses after a
+head that havocked a carried tag fail closed. A footprint proof's end check after a loop with a
+contract in the body (`watched_stub_loop_end.rs`): the code after the loop runs from the head's
+choices, one of which is the head's view of the real state at the loop's exit
+(`theorem_loop_head_complete`); where every such run passes the end check, so does the real run
+(`theorem_loop_end_link`, `theorem_loop_end_link_kept`), the snapshot's slots and the simulation
+being Kani's state, which the loop's havoc does not touch. The head havocs on CBMC's first pass too,
+so the code after a loop that ran no iteration runs from a state that some number of iterations
+reaches: a footprint of a function with such a loop must cover what the loop does for every number
+of iterations (`wr(p)`, not `if n > 0 { wr(p) }`). That costs precision only; a head that keeps the
+start state on the first pass would remove it and is not implemented. The keeps' checks after such a loop
+(`theorem_loop_keeps_link`, `theorem_loop_keeps_link_kept`): the same transfer for `keeps_ok`,
+where the code's keep check fails as unsupported for a kept pointer into the tracked object with an
+unknown tag (`kept_known`: a pointer the real run keeps known is known in Kani's run); a kept
+pointer the head made unknown therefore fails closed. `kani::alias` predicates in a loop's
+invariant (`watched_stub_alias.rs`): each is a statement about every filled slot above a pointer
+(`usable_rd`, `usable_wr`, `on_path`, `above`), so where the real state at a head meets a clause,
+the head's view of it, with the real slots or those without a `T` an iteration filled, meets it or
+leaves it undecided, which fails closed (`theorem_alias_head`). The latch checks a clause of
+Kani's state, not of the real one; the clause theorems above carry it from there (`usable_rd`,
+`usable_wr` and `above` as `usable` and the relations do, `on_path` to the head's choice
+without a dead `W`).
+
+**Read-only bytes** (`watched_stub_ro.rs`): at a tracked byte in read-only memory (a constant, a
+promoted value, a literal, a static without interior mutability, or what their initial data
+points to) every write and every deallocation of the program is undefined behavior whatever the
+tag (`rstep`, `rrun`; the stub's replayed items are no accesses of the program and follow only the
+borrow rules, `rstepf`). There the proof's caller holds no tracked borrow (`watched_fp_enter`'s
+assumption after the havoc), and that stands for every caller. A real run keeps no Disabled node
+and no protected Active one at such a byte (`jmon`), and from such slots no other statement fails
+for the borrow rules (`lemma_jstep`): a statement fails only by writing, or on a pointer whose tag
+the checks do not know. So a run's verdict depends only on which pointers are unknown, and Kani's
+run, which knows no pointer the real one does not (`unk_le`), fails at the same statement or
+earlier, whatever its slots hold (`lemma_rstep_le`, `lemma_rrun_le`). The proof's instance for the
+caller with no slot and the same pointers known (`ro_caller`, among those `proof_ok_ro` covers:
+the instances with no choice) runs the body with an empty monitor and fails only by writing or on
+an unknown pointer, so the call with the body never fails for a real caller and keeps its slots
+so (`theorem_ro_call`), and wherever the stub's run goes on it knows no pointer the body's does
+not (`theorem_ro_after_call`). With keeps the kept pointers are known where their sources are, by
+the keep check (`theorem_ro_call_k`, `theorem_ro_after_call_k`); a nested stub's proof with the
+inner call's real body follows from the one with the stub (`theorem_ro_nested`), and recursion by
+induction on depth (`theorem_ro_rec`, `theorem_ro_rec_call`); at a loop head the head's view, and
+the one without a dead `W`, knows no pointer the real state does not (`lemma_ro_head`). The end
+check is not used there: no later event at the byte can tell what the body's reads did to a
+caller's node, since only a write could, and every write fails. Nor is the havoc's choice of the
+harness's own state, which the assumption excludes where the harness holds a borrow at the byte:
+the harness's call never fails there (`theorem_ro_call`), and its later events fail only by
+writing or on unknown pointers, which Kani reports from any state.
 
 **Keeps** (`watched_stub_keep.rs`, `watched_stub_kkeep.rs`): `returns` and `stores` of a new
 borrow. The model's `Keep` statement (`watched_fp_keep`'s new borrow) has no access, gives a plain
@@ -693,16 +835,54 @@ post mode (`post_step`) a kept tag is known where its source is.
   `keep_ok`'s (`lemma_keep_check_code`), and `theorem_stub_sound_mcode_k` is the theorem for the
   mask code Kani runs.
 - Cell keeps: `KItem.cell`; a Cell keep is its source's tag and never fills `W`.
+- `same(src)` keeps (`lemma_same_src_keep`): the stub's statement is the Cell keep's (the
+  source's own tag), and the proof's check that the kept pointer's tag at the return is the
+  source's at the snapshot (`same_ok`) gives `keep_ok` for it, since a pointer older than a `W`
+  the body filled is never below it; so `theorem_stub_sound_k` covers such a keep.
+- `same(ret...)` keeps (`watched_stub_same.rs`, `theorem_stub_sound_s`): the kept pointer gets
+  the tag of another keep's pointer (a new borrow, a Cell keep or a `same(src)` keep), and the
+  proof checks that the body returns the two with the same tag (`same_ret_ok`). The model places
+  the stub's copy right after the return, which touches neither pointer; in the program with the
+  body the same copy changes nothing there, so the program with the copies inserted fails where
+  the program with the body does, and `theorem_stub_sound_k` gives the failure of the program
+  with the stub.
+- Several kept pointers: `keeps_ok` admits any number of keeps, with at most one kept new borrow
+  below a `W` the body filled in each instance of the proof; where two are below one, the stub's
+  keeps are siblings and the theorem does not apply.
 
 **`frees`** (`watched_stub_frees.rs`): footprint items are (argument, write, deallocation),
 and `seg_a` replays a deallocation as `Dealloc`. `theorem_stub_sound_d` covers a proof that checks
 the body's deallocations (the deallocation check at a byte a `frees` item covers) through the body
 with its deallocations as writes (`dacc`). Stubs inside a proof have no `frees` item
-(`no_frees`).
+(`no_frees`). With keeps (`watched_stub_keep_d.rs`): `theorem_stub_sound_k_d`, where the proof
+checks the keeps at the return of the body with its deallocations checked (`proof_ok_k_d`); that
+is the keeps' proof of the reduced body (`lemma_proof_ok_dacc_k`), and the keep theorem applies to
+it. The stub's deallocation is in its replay, before its keeps, as in the code, whose release of
+the saved `Box` at the stub's end runs in specification mode and makes no event. With
+`same(ret...)` keeps too: `theorem_stub_sound_s_d` (`theorem_stub_sound_s` on the reduced body);
+with static sources: `theorem_stub_sound_k_d_r` and `theorem_stub_sound_s_d_r` (on the reduced
+body, `theorem_stub_sound_k_r` and `theorem_stub_sound_s_r`).
 
-**The call sites.** Seven scripts check, on Kani's source, where the verified functions are
-called and where the ungated gate's hypotheses are checked; script-based tests run them, and an
-eighth checks that they catch plausible edits:
+**Static sources** (`watched_stub_static.rs`): a `static PATH` item accesses the static's bytes
+through its root tag, which the body gets by naming the static (`Stmt::Root`, the same pointer in
+the model). The model passes the root's pointer as a raw argument of the call (the arguments `rs`,
+`Entry::Raw`), which holds the root's pointer at the call (`havoc_root`; a `Root` right before the
+call gives it, `lemma_root_arg`). `theorem_stub_sound_r` is the stub theorem with the proof's
+obligation over the runs in which those arguments hold the root's pointer (`proof_ok_r`): the
+proof's harness reaches the static by its name, and its havoc chooses the slots, not the root's
+tag. The caller-side chain uses the obligation only at the caller's state with the argument
+variables' own references dropped, and at its slot swap and projection, which keep a root pointer
+the root's (`lemma_obligation_body_r`, `lemma_call_same_r`, `theorem_call_cont_r`). With keeps:
+`theorem_stub_sound_k_r`, the keep theorem with the keeps' obligation over those runs
+(`proof_ok_k_r`) and the root arguments the root's in every instance that reaches the call
+(`call_root_all`). With `frees` items: `theorem_stub_sound_d_r`, the `frees` theorem with its
+obligation over those runs (`proof_ok_d_r`). With `same(ret...)` keeps
+(`watched_stub_same_r.rs`): `theorem_stub_sound_s_r`, the `same(ret...)` reduction with both
+obligations over those runs (`proof_ok_k_r`, `proof_ok_s_r`), ending in `theorem_stub_sound_k_r`.
+
+**The call sites.** Nine scripts check, on Kani's source, where the verified functions are
+called and where the ungated gate's hypotheses are checked; script-based tests run them, and a
+tenth checks that they catch plausible edits:
 - `check_after_call_sites.py <library/kani_core/src>` (`aliasing_after_call_sites`): the calls of
   `watched_fp_after_call_*`, the post-mode rule in `watched_fp_enter`, the keeps' borrow, and the
   structure of the hooks' idle shortcut (`fp_idle`, which skips the hooks without footprints):
@@ -740,6 +920,17 @@ eighth checks that they catch plausible edits:
   values (`stub_havoc_complete`, `havoc_complete`);
 - `check_total_sites.py <kani root>` (`aliasing_total_sites`): a stub's run never stops without a
   report (the models its actions lower to never assume);
+- `check_item_kind_sites.py <kani root>` (`aliasing_item_kind_sites`): the sites that the stub
+  theorems of static sources, `frees` items and keeps rest on: the macros' walks of the
+  footprint's items, the keeps' sources, kinds, declared nodes and records, the frees' saves,
+  drops and deallocations, and the static items' bindings and tags, the gate check of these
+  items together with a loop with a contract, a `kani::alias` predicate or recursion (its rule
+  210), and, for every stub, the calls that the checks cannot follow, which count as recursion
+  (rule 211), and the inputs that hold a function pointer, which keep the stub gated (rule 212);
+- `check_loop_sites.py <kani root>` (`aliasing_loop_sites`): the premises of the loop theorems
+  and of `theorem_alias_head` that no proof reads: Kani's state outside the loop's havoc, the head's
+  snapshot, the proof's marks outside the body's loops, one encoding of loops in proofs and in
+  other runs, and the evaluation contexts, latch and tag reads of the `kani::alias` predicates;
 - `site_mutants.py <kani root>` (`aliasing_site_mutants`): each of a list of plausible edits of
   the sites (a dropped case, a weakened condition, a moved statement) fails one of the scripts.
 
@@ -751,8 +942,8 @@ rewrite from a change of meaning (a pin is text: a refactoring fails it until th
 a change through a macro, a type or a callee that keeps the pinned text passes it).
 
 **What Kani relies on, and what stays gated.** The ungated mode (opt-in) lifts the gate only for
-a stub whose footprint has argument items alone, at a call outside the proof of another footprint,
-where the theorem's hypotheses hold and the code checks them:
+a stub at a call outside the proof of another footprint, where the theorem's hypotheses hold and
+the code checks them, and whose footprint the theorems cover (after this list):
 - the gate's check that every argument into the tracked object has a known tag (`args_known`), and
   the placement checks (each source alone in its allocation, or a placement a proof ran);
 - the fragment: no pointer created from an integer, no exposure into the tracked allocation
@@ -762,17 +953,39 @@ where the theorem's hypotheses hold and the code checks them:
   allocation was stored in memory before the call, where the body could load it (the escape bit,
   `check_escape_sites.py`: unions and types the walks cannot follow count as unknown, and a stub
   whose call may hold such a pointer counts its havocked bytes);
-- value havocs that can produce every value (Kani's own `Arbitrary` for scalars, arrays, tuples,
-  `Option` and `Result`), so no user code runs in the stub outside specification mode; with
-  valid-value checks, every byte pattern a body can leave in the target, so only for types whose
-  every byte pattern is a valid value (integers and floats, and arrays, slices and tuples of them,
-  thin raw pointers); with initialization checks, uninitialized bytes too, which no havoc
-  produces, so no stub with a value havoc passes;
+- value havocs that can produce every output the run's checks tell apart (Kani's own `Arbitrary`
+  for scalars, arrays, tuples, `Option` and `Result`, so no user code runs in the stub outside
+  specification mode): a havoc of a `modifies` target only for types whose every byte pattern is a
+  value (integers and floats, and arrays, slices and tuples of them, thin raw pointers), in every
+  mode, since a body can leave any bytes there through a cast pointer; a result's havoc of the
+  values of its type, where the proof checks the function's result at each return with Kani's
+  valid-value predicate, only for result types the predicate decides exactly (other result types
+  keep the stub gated), and with valid-value checks only for types whose every byte pattern is a
+  value; with initialization checks, uninitialized bytes too, which no havoc produces, so no stub
+  with a value havoc passes;
+- values at the stub's call: every pointee the proof covered with values of its type only (behind
+  a reference or a `Box`, a raw pointer that the generated harness's buffer does not cover, a
+  pointer stored in an argument's pointee), every element a footprint range reaches, and every
+  argument passed by value holds a value of its type, which the gate checks with the valid-value
+  predicate for the types it decides exactly (the predicate holds for exactly the type's values,
+  up to the address bits of pointers: a set of types the site checks pin case by case, compared
+  with rustc's validity check on samples, not proved), and every other type keeps the stub gated,
+  as does a value that holds a function pointer: the proof covers only the values its harness
+  makes (a hypothesis on the harness), and no harness can generate a function pointer (no
+  `kani::Arbitrary`), so a stub whose inputs hold one stays gated (`holds_fn_pointer`, rule 212 of
+  `check_item_kind_sites.py`); the buffer covers the bytes of one generated pointee, never two at
+  once; slice and `str` references have lengths of at most `isize::MAX` bytes; what stays assumed
+  is that the address bits of the pointers in those values (the alignment and dereferenceability
+  of references and `Box`es) are valid, as the placement theory assumes;
 - the stub's run is the model's stub program: the user code it runs before its gate (clauses,
   field holders, their temporaries) runs in specification mode, and a stub that starts inside
   another stub's checks or keeps fails closed (`check_event_sites.py`, check 8); the macros reject
   control flow that leaves a clause, and the compiler fails closed at a return of a stub before
-  its gate and its keeps, or of a proof before its end check (check 9);
+  its gate and its keeps, or of a proof before its end check (check 9); the clause code makes no
+  assumption (no `kani::assume`, no hook that assumes, no loop with a contract, whose exit the
+  loop-contract pass assumes), so every path through the clauses reaches the stub's statements or
+  fails as a report, and a stub whose clauses may do one of these stays gated; the harness's start
+  runs once per execution (a harness that the run calls as a function fails closed);
 - the sources check excuses a source as protected only where its entry retag protects it: an
   argument's own value (`theorem_protected_sources`); a field or a static is unprotected;
 - the extent check (`watched_stub_extent.rs`): each range of the footprint inside its source's
@@ -792,14 +1005,18 @@ where the theorem's hypotheses hold and the code checks them:
   that the call's argument values carry, in any field, or fails closed where a type hides them;
   at the call, no pointer into the tracked allocation was stored in memory since the program
   started (the escape bit: every store into memory of a value that carries a pointer into it
-  sets the bit; a store of a value that holds a union with bytes, `MaybeUninit` among them, or of
+  sets the bit, and so does a store of an integer of a pointer's size or more or a
+  read-modify-write of an atomic; a pointer's address bits stored in narrower integers, floats or
+  a slice's length set nothing, and an access through them, rebuilt as a pointer, has no tag and
+  fails the proof where the proof's runs reach it, a hypothesis on the harness; a store of a value that holds a union with bytes, `MaybeUninit` among them, or of
   a type the walks cannot follow sets it as unknown; a copy of a global's initial data that holds
-  a pointer into it sets it; and the gate fails closed when it is set); if the tracked allocation
+  a pointer into it sets it, and so does a copy out of an `extern` static, whose initial data Kani
+  does not know; and the gate fails closed when it is set); if the tracked allocation
   is a global (a static, a thread-local, a promoted constant, a literal), no argument points into
   it (the static bit), and a body whose proof passes reads a writable static only through a
-  counted pointer or a `static` footprint item, which stays excluded (`theorem_root_access_fails`,
-  with the instrumentation giving a static's name the root tag and the proof's tracked allocation
-  ranging over the statics); after the stub of a call
+  counted pointer or a `static` footprint item, which the static theorems cover (below;
+  `theorem_root_access_fails`, with the instrumentation giving a static's name the root tag and
+  the proof's tracked allocation ranging over the statics); after the stub of a call
   whose counted pointers reach the tracked allocation, or when it is a global, the bit stays set
   once the havocked bytes of such stubs, summed, can hold a pointer, and while they cannot, such a
   body writes, of the memory that exists at its call, only its `modifies` targets (its proof's
@@ -819,18 +1036,84 @@ where the theorem's hypotheses hold and the code checks them:
 - an `extern` static, whose initial data Kani does not know, counts as pointing into every
   object.
 
-Every other footprint keeps its gate (the exclusion list), and these of its obligations are not
-proved:
-- keeps (`returns`, `stores`): proved for one kept new borrow at a caller's call, but the glue
-  around the verified keep functions is checked by reading only; several kept pointers below one
-  node, `Cell` members of declared nodes and `same(...)` keeps are not proved;
-- `frees` (of a `Box`): proved at a caller's call; the glue around the replay is checked by
-  reading only;
-- statics: not in the model;
-- recursion: proved under shape conditions on the frames that Kani does not check, and not with
-  keeps;
-- loops with contracts in a footprint function's body, and `kani::alias` predicates in loop
-  invariants: the base-case pass of CBMC's loop contracts is not modeled.
+With argument items alone, the gate rests on the stub theorem and the hypotheses above. The
+ungated mode also lifts it for static sources, `frees` items and keeps, each alone or as a static
+source with `frees` items or with keeps none of which is `same(ret...)`, and for functions that
+run loops with contracts, whose invariants may use `kani::alias` predicates. Every other footprint
+keeps its gate (the exclusion list): its function may call itself, or it, or a function it calls,
+makes a call that the checks cannot follow (through a function pointer, also inside the shims of
+`<fn(..) as Fn*>`, a `dyn` method or the drop of a trait object, an explicit tail call, a callee
+that does not resolve, or past the scan's limit of 4096 bodies), which the search for recursion
+does not see and which may call it again (rule
+211 of `check_item_kind_sites.py`); it has keeps with `frees` items, or a `same(ret...)` keep with
+a static source or `frees` items; or it has a static source, a `frees` item or a keep, and its
+function, or a function it calls, runs a loop with a contract or evaluates a `kani::alias`
+predicate. What is proved of each, and which of its obligations are hypotheses on the code, which
+the site checks pin (`check_item_kind_sites.py`, `check_loop_sites.py`):
+- keeps (`returns`, `stores`): proved at a caller's call for kept new borrows, at most one of them
+  below a reference the body created in each instance of the proof, and for Cell, `same(src)` and
+  `same(ret...)` keeps, but the glue around the verified keep functions is checked by reading
+  only; two kept pointers below one reference the body created (the proof's check accepts them
+  unless that reference is Reserved with interior mutability) and `Cell` members of declared
+  nodes are not proved;
+- `frees` (of a `Box`): proved at a caller's call, with keeps too (`theorem_stub_sound_k_d`, with
+  `same(ret...)` keeps `theorem_stub_sound_s_d`, with static sources too `theorem_stub_sound_k_d_r`
+  and `theorem_stub_sound_s_d_r`); the glue around the replay is checked by reading only;
+- statics: proved at a caller's call as raw arguments holding the static's root
+  (`theorem_stub_sound_r`, with keeps `theorem_stub_sound_k_r`, with `same(ret...)` keeps
+  `theorem_stub_sound_s_r`, with `frees` items `theorem_stub_sound_d_r`); that the proof covers every value a caller can leave in a writable
+  static the body reads is a hypothesis on the code: DFCC havocs every writable static at the
+  harness's start, and a write, an `assume` or a branch of the harness before the call narrows
+  that, so either the proof havocs those statics again at the call (every byte pattern, since a
+  caller can leave bytes that are no valid value through a cast pointer, and with no stored tag)
+  or the harness's code before the call touches no static;
+- recursion: proved under shape conditions on the frames that Kani does not check, with keeps too
+  (`theorem_rec_treen_k`, where a kept pointer the run with the inner body keeps known is known in
+  the run with the inner stub), and with statics (`theorem_rec_treen_r`, with keeps
+  `theorem_rec_treen_k_r`, where an inner stub's static items reach the static by its name, the
+  model's `Root`s before the inner call), not with `frees` items in inner calls;
+- loops with contracts in a footprint function's body: the end check and the keeps' checks after
+  the loop are proved from the head's choices (`theorem_loop_end_link`, `theorem_loop_keeps_link`);
+  the keep check's and the loop clauses' tests of whether a pointer is in the tracked object read
+  only the pointer's object and the tracked object's id, which a run's monitor choices and the
+  loop's head do not change, a hypothesis on the code: so a kept pointer into the tracked object
+  whose tag is unknown fails as unsupported in every run (`kept_known`), and a clause about a
+  pointer outside the tracked object, which the code takes as true, is true at a latch and at the
+  next head alike for the real run's values, and needs no transfer; and the loop's havoc
+  leaving Kani's state (the snapshot, the simulation, the keeps' records) as it was is a hypothesis
+  on the code; evaluating the loop contract's clauses changes no state and cuts no execution: a
+  function whose clauses may write outside their own locals, assume, allocate, or make a call the
+  walk cannot follow fails closed at its entry, and so does every function with a loop contract in
+  a crate with a harness that expects a panic, where a clause's panic would count as the expected
+  one; that Kani's head produces every choice the theorems admit (`head_ok`) is a hypothesis on
+  the code: its calls pass free nondeterministic values and assume only their functions' results
+  and the clauses the latch checks, each after the action that makes what it reads; the head's
+  functions produce every such choice (`watched_kloop.rs` for the plain head's,
+  `watched_stub_head_code.rs` for the three that give a carried pointer its tag and an earlier
+  iteration's `W`), with the code's invariant that the slots' ancestors are closed under
+  ancestors (`watched_stub_anc.rs`); and that the head's view of
+  the real state meets the clauses the head assumes is proved for the roots relation, `known`,
+  the carried pointers' `usable`, the plain monitor's `usable`, the relations between the
+  pointers' slots and the roots' consistency (`watched_stub_head_clauses.rs`), given that each
+  pointer such a clause reads is carried or one the loop's body does not write and that the
+  code's clause functions compute the model's clauses, which is proved
+  (`watched_stub_clause_code.rs`: the functions read only `W` and `T`, as the head's assumption and
+  the latches' checks both do); for
+  `kani::alias` predicates in loop invariants, `usable_rd`, `usable_wr` and `above` carry as those
+  clauses do, and `on_path` carries to the head's choice without a `W` that no pointer of the view
+  reaches (`watched_stub_on_path.rs`), which the head can make (it may leave free a `W` that was
+  free where the loop started, `watched_stub_head_code.rs`); the code's `on_path` and `above`
+  compute the model's on `W` and `T` (`watched_stub_clause_code.rs`); that every latch checks the
+  clauses and an undecided one fails is a hypothesis on the code. At a read-only tracked byte: that
+  every write and every deallocation of the program fails whatever the tags (`read_only_write`
+  after both monitors' access and deallocation wrappers, and the instrumentation's assertion of
+  `ACCESS_READ_ONLY` after every access that writes and every deallocation, where every access
+  that needs writable memory counts as a write: an atomic other than a load or a fence, a failing
+  compare-exchange included, a copy's destination, a byte fill, a volatile, unaligned or
+  nontemporal store, and both places of a swap), that the flag is the
+  tracked object's being read-only (`mem::is_read_only_object`: rustc's immutable allocations
+  without thread-locals), and that the stub's replayed items follow only the borrow rules, are
+  hypotheses on the code.
 
 ## What is proved
 

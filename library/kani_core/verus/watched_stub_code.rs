@@ -123,6 +123,147 @@ pub open spec fn fviol_fn(s: WatchedState, tag: u8, is_write: bool) -> bool {
     main && (bad != 0)
 }
 
+/// `watched_fp_closed_w`: every slot in `below` has its ancestors in `below`, with `anc_w` as
+/// `W`'s.
+pub open spec fn fclosed_w_fn(s: WatchedState, below: u8, anc_w: u8) -> bool {
+    &&& (below & 1 == 0) || (anc_w & !below == 0)
+    &&& (below & 2 == 0) || (s.anc_t & !below == 0)
+    &&& (below & 4 == 0) || (s.anc_e1 & !below == 0)
+    &&& (below & 8 == 0) || (s.anc_e2 & !below == 0)
+    &&& (below & 16 == 0) || (s.anc_e3 & !below == 0)
+    &&& (below & 32 == 0) || (s.anc_e4 & !below == 0)
+}
+
+/// `watched_fp_main_slots`.
+pub open spec fn fmain_slots_fn(s: WatchedState) -> u8 {
+    if s.tree_count == 0 { s.chosen } else { mtree_slots_fn(s, 0) }
+}
+
+/// `watched_fp_own_tag`.
+pub open spec fn fown_tag_fn(s: WatchedState, tag: u8) -> bool {
+    if tag < WATCHED_TREE_TAG {
+        (s.tree_count == 0) || (mtree_of_fn(s, tag) == 0)
+    } else {
+        tag == WATCHED_TREE_TAG
+    }
+}
+
+/// `watched_fp_usable`: only `W` and `T`.
+pub open spec fn fusable_fn(s: WatchedState, tag: u8, is_write: bool) -> bool {
+    let below = crate::watched_kspec::kbelow(tag) & s.chosen & 3;
+    let wm: u8 = if is_write { 0xFF } else { 0 };
+    let bad = (below & !s.valid) | (wm & below & s.valid & s.frozen) | (wm & below & s.protected
+        & s.conflicted);
+    !fown_tag_fn(s, tag) || (bad == 0)
+}
+
+/// `watched_fp_on_path`: only `W` and `T`.
+pub open spec fn fonpath_fn(s: WatchedState, tag: u8) -> bool {
+    s.chosen & s.valid & !crate::watched_kspec::kbelow(tag) & 3 == 0
+}
+
+/// `watched_fp_above`: only `W` and `T`.
+pub open spec fn fabove_fn(s: WatchedState, a: u8, b: u8) -> bool {
+    crate::watched_kspec::kbelow(a) & s.chosen & !crate::watched_kspec::kbelow(b) & 3 == 0
+}
+
+/// `watched_fp_loop_key`.
+pub open spec fn fkey_fn(s: WatchedState, tag: u8, in_tracked: bool) -> u8 {
+    if in_tracked && fown_tag_fn(s, tag) { crate::watched_kspec::kbelow(tag) } else { 0x40 }
+}
+
+/// `fp_loop_rel`: only `W` and `T`.
+pub open spec fn frel_fn(e: WatchedState, a: u8, b: u8, with_w: bool) -> bool {
+    let m = (e.chosen & 3) | (if with_w { 1u8 } else { 0u8 });
+    (a >= 0x40) || (b >= 0x40) || (a & !b & m == 0)
+}
+
+/// `fp_loop_consistent`: only `W` and `T`; for an exact root (`exact`), its writes activate only
+/// the slots above it.
+pub open spec fn fcons_fn(s: WatchedState, e: WatchedState, common: u64, writers: u64, actives: u64,
+    tag: u8, is_write: bool, exact: bool) -> bool {
+    if tag == WATCHED_UNKNOWN_TAG || tag == WATCHED_OTHER_TAG {
+        true
+    } else if !fown_tag_fn(s, tag) {
+        false
+    } else {
+        let below = crate::watched_kspec::kbelow(tag);
+        let filled = e.chosen & 3;
+        let act = if exact {
+            below & 3
+        } else if tag == WATCHED_ROOT_TAG {
+            WATCHED_ALL_SLOTS
+        } else {
+            mholders_fn(e, below & 3)
+        };
+        ((common as u8) & !below & filled == 0) && (!is_write || (((writers as u8) & !below & filled
+            == 0) && (act & !(actives as u8) & filled == 0)))
+    }
+}
+
+/// `watched_fp_loop_w`.
+pub open spec fn floop_w_fn(e: WatchedState, fill: bool, raw: u8) -> (bool, u8, bool) {
+    let fill = fill && (e.chosen & 1 == 0);
+    let anc = raw & fmain_slots_fn(e) & !1u8;
+    let ok = !fill || fclosed_w_fn(e, anc, e.anc_w);
+    (fill, if fill { anc | 1 } else { 0 }, ok)
+}
+
+/// `watched_fp_loop_tag`.
+pub open spec fn floop_tag_fn(e: WatchedState, fill: bool, anc: u8, raw: u8) -> (u8, bool) {
+    let slots = fmain_slots_fn(e) | (if fill { 1u8 } else { 0u8 });
+    let below = raw & WATCHED_ALL_SLOTS & slots;
+    let anc_w = if fill { anc } else { e.anc_w };
+    let closed = fclosed_w_fn(e, below, anc_w);
+    let own_of = ((slots & 1 != 0) && (anc_w == below)) || ((slots & 2 != 0) && (e.anc_t == below))
+        || ((slots & 4 != 0) && (e.anc_e1 == below)) || ((slots & 8 != 0) && (e.anc_e2 == below))
+        || ((slots & 16 != 0) && (e.anc_e3 == below)) || ((slots & 32 != 0) && (e.anc_e4 == below));
+    let marked = closed && own_of && (below != 0);
+    if raw >> 6 == 0 {
+        (below, closed)
+    } else if raw >> 6 == 1 {
+        (WATCHED_OWN_TAG | below, marked)
+    } else if raw >> 6 == 2 {
+        (WATCHED_CELL_TAG | below, marked)
+    } else {
+        (WATCHED_TREE_TAG, true)
+    }
+}
+
+/// `watched_fp_loop_fill`'s new state.
+pub open spec fn ffill_fn(s: WatchedState, anc: u8, valid: u8, active: u8, frozen: u8, interior: u8,
+    initialized: u8) -> WatchedState {
+    let keep: u8 = !1u8;
+    WatchedState {
+        chosen: s.chosen | 1,
+        valid: (s.valid & keep) | (valid & 1),
+        active: (s.active & keep) | (active & 1),
+        frozen: (s.frozen & keep) | (frozen & 1),
+        conflicted: s.conflicted & keep,
+        interior: (s.interior & keep) | (interior & 1),
+        protected: s.protected & keep,
+        strong: s.strong & keep,
+        initialized: (s.initialized & keep) | (initialized & 1),
+        exposed: s.exposed & keep,
+        maybe_disabled: s.maybe_disabled & keep,
+        since_write: s.since_write | 1,
+        after_write: (s.after_write & keep) | (if s.any_write { 1u8 } else { 0u8 }),
+        anc_w: anc,
+        tree_w: 0,
+        ..s
+    }
+}
+
+/// `watched_fp_loop_fill`'s result.
+pub open spec fn ffill_ok(valid: u8, active: u8, frozen: u8, interior: u8, initialized: u8) -> bool {
+    let v = valid & 1;
+    let a = active & 1;
+    let f = frozen & 1;
+    let i = interior & 1;
+    let n = initialized & 1;
+    (a & !n) | (i & f & !a) | (i & !v & !a) == 0
+}
+
 // =============================================================================================
 // The view: the mask state's slots `W` and `T` as the model's monitor
 // =============================================================================================
@@ -619,6 +760,42 @@ pub proof fn lemma_havoc_complete(m: SMon, s0: WatchedState, s: WatchedState)
     assert(fhavoc_ok(s));
     assert(sview(s).w == m.w);
     assert(sview(s).t == m.t);
+}
+
+/// **The proof's caller where the tracked byte is read-only** (`watched_fp_enter`'s assumption
+/// `!TRACKED_READ_ONLY | (s.chosen == 0)`, right after the havoc's): the havoc's states that pass
+/// it there are those with no slot filled, whose view is the model's caller with no tracked borrow
+/// (`crate::watched_stub_ro::empty_m`); and every such model caller is the view of a state the
+/// havoc builds and accepts that passes it (`lemma_havoc_complete`). So the instances Kani's proof
+/// checks there are the ones `proof_ok_ro` quantifies over.
+pub proof fn lemma_ro_havoc(s0: WatchedState, s: WatchedState)
+    requires
+        ({
+            let (pick, valid, active, frozen, conflicted, interior, protected, strong, initialized,
+                rel) = hv_in(crate::watched_stub_ro::empty_m());
+            fhavoc_rel(s0, s, pick, valid, active, frozen, conflicted, interior, protected, strong,
+                initialized, rel)
+        }),
+    ensures
+        fhavoc_ok(s),
+        sview(s) == crate::watched_stub_ro::empty_m(),
+        s.chosen == 0,
+{
+    lemma_havoc_complete(crate::watched_stub_ro::empty_m(), s0, s);
+    let c = s.chosen;
+    assert(c & 1 == 0 && c & 2 == 0);
+    assert(c == 0) by (bit_vector)
+        requires c & 1 == 0u8, c & 2 == 0u8, c < 4u8;
+}
+
+/// A state with no slot filled is the model's caller with no tracked borrow.
+pub proof fn lemma_ro_view(s: WatchedState)
+    requires s.chosen == 0,
+    ensures sview(s) == crate::watched_stub_ro::empty_m(),
+{
+    let c = s.chosen;
+    assert(c & 1 == 0 && c & 2 == 0 && c & 3 != 3) by (bit_vector)
+        requires c == 0u8;
 }
 
 // =============================================================================================

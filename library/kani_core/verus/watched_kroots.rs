@@ -53,12 +53,15 @@ verus! {
 /// pointer points into the tracked object; for `watched_aliasing_loop_root_range`, its pointee
 /// covers the tracked byte; for `watched_aliasing_loop_root_tag`, always). Or the objects the loop
 /// accesses directly (`object` true, `watched_aliasing_loop_root_object`), with whether they
-/// cover the tracked byte (`reaches`). `is_write`: the loop may write through it.
+/// cover the tracked byte (`reaches`). `is_write`: the loop may write through it. `exact`: every use
+/// of it is an access inside its pointee, through the pointer or reborrows of such places (the
+/// compiler's flag), so a write through it is local only to the slots on its path.
 pub struct KRoot {
     pub object: bool,
     pub code: u8,
     pub reaches: bool,
     pub is_write: bool,
+    pub exact: bool,
 }
 
 /// The masks (`common`, `writers`, `actives`, `inits`) after root `r`, from `m` before it:
@@ -79,7 +82,9 @@ pub open spec fn kroot_step(s: KState, m: (u8, u8, u8, u8), r: KRoot) -> (u8, u8
         if below > 63u8 {
             (0u8, 0u8, 63u8, 63u8)
         } else {
-            let actives = if r.code == 0u8 || r.code == 0x80u8 {
+            let actives = if r.exact {
+                below
+            } else if r.code == 0u8 || r.code == 0x80u8 {
                 63u8
             } else {
                 kholders(s, below)
@@ -279,7 +284,9 @@ proof fn lemma_kroot_step_keep(e: KState, x: KState, m1: (u8, u8, u8, u8), m2: (
     if r.reaches && !r.object && r.code != 0xFFu8 && r.code != 0xF0u8 {
         lemma_kroot_below_keep(e, x, r.code);
         let below = kroot_below(e, r.code);
-        if below <= 63u8 && r.is_write && r.code != 0u8 && r.code != 0x80u8 {
+        if below <= 63u8 && r.is_write && r.exact {
+            lemma_agree_or(e, m1.2, m2.2, below, below);
+        } else if below <= 63u8 && r.is_write && r.code != 0u8 && r.code != 0x80u8 {
             lemma_kholders_keep(e, x, below);
             lemma_agree_or(e, m1.2, m2.2, kholders(x, below), kholders(e, below));
         } else if below <= 63u8 && r.is_write {

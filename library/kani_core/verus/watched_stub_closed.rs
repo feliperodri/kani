@@ -221,7 +221,7 @@ pub open spec fn pinv(s: PState, args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>
         ==> pallowed(p, args, mem0, ga, n0, s.next)
 }
 
-proof fn lemma_pinit(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: spec_fn(nat) -> nat,
+pub proof fn lemma_pinit(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: spec_fn(nat) -> nat,
     n0: nat)
     ensures
         pinv(pinit(args, mem0, n0), args, mem0, ga, n0),
@@ -294,7 +294,7 @@ proof fn lemma_pstep(s: PState, st: PStmt, args: Seq<ISet<nat>>, mem0: IMap<Loc,
 }
 
 /// A run keeps the invariant.
-proof fn lemma_prun(s: PState, ss: Seq<PStmt>, args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>,
+pub proof fn lemma_prun(s: PState, ss: Seq<PStmt>, args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>,
     ga: spec_fn(nat) -> nat, n0: nat)
     requires
         pinv(s, args, mem0, ga, n0),
@@ -460,7 +460,7 @@ pub open spec fn pdead_ok(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: 
     &&& forall|a: nat| #[trigger] dead.contains(a) ==> a < n0
 }
 
-proof fn lemma_plive_init(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: spec_fn(nat) -> nat,
+pub proof fn lemma_plive_init(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: spec_fn(nat) -> nat,
     n0: nat, dead: ISet<nat>)
     requires
         pdead_ok(args, mem0, ga, n0, dead),
@@ -482,7 +482,7 @@ proof fn lemma_plive_init(args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>, ga: 
 
 /// Every statement keeps the run out of reach of `dead`: a load or a store goes through a pointer
 /// that names its location's allocation, which is not one of them.
-proof fn lemma_plive_step(s: PState, st: PStmt, ga: spec_fn(nat) -> nat, dead: ISet<nat>)
+pub proof fn lemma_plive_step(s: PState, st: PStmt, ga: spec_fn(nat) -> nat, dead: ISet<nat>)
     requires
         plive(s, dead),
         forall|a: nat| #[trigger] dead.contains(a) ==> a < s.next,
@@ -538,7 +538,7 @@ proof fn lemma_plive_step(s: PState, st: PStmt, ga: spec_fn(nat) -> nat, dead: I
     }
 }
 
-proof fn lemma_plive_run(s: PState, ss: Seq<PStmt>, ga: spec_fn(nat) -> nat, dead: ISet<nat>)
+pub proof fn lemma_plive_run(s: PState, ss: Seq<PStmt>, ga: spec_fn(nat) -> nat, dead: ISet<nat>)
     requires
         plive(s, dead),
         forall|a: nat| #[trigger] dead.contains(a) ==> a < s.next,
@@ -916,7 +916,7 @@ pub open spec fn hinv(h: HState, ga: spec_fn(nat) -> nat, x: nat) -> bool {
     &&& h.esc || (hdead_ok(h, ga) && hv1(h, x))
 }
 
-proof fn lemma_hcode(h: HState, st: PStmt, ga: spec_fn(nat) -> nat, x: nat)
+pub proof fn lemma_hcode(h: HState, st: PStmt, ga: spec_fn(nat) -> nat, x: nat)
     requires
         hinv(h, ga, x),
         hcode(h, st, ga, x) is Some,
@@ -976,7 +976,7 @@ proof fn lemma_hcode(h: HState, st: PStmt, ga: spec_fn(nat) -> nat, x: nat)
 }
 
 /// Every allocation a state of the body names exists.
-proof fn lemma_pallowed_exists(p: Prov, args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>,
+pub proof fn lemma_pallowed_exists(p: Prov, args: Seq<ISet<nat>>, mem0: IMap<Loc, ISet<nat>>,
     ga: spec_fn(nat) -> nat, n0: nat, next: nat)
     requires
         pctx_ok(args, mem0, ga, n0, ISet::empty()),
@@ -987,7 +987,7 @@ proof fn lemma_pallowed_exists(p: Prov, args: Seq<ISet<nat>>, mem0: IMap<Loc, IS
 {
 }
 
-proof fn lemma_hcall(h: HState, args: Seq<nat>, body: Seq<PStmt>, res: nat, dst: nat, tb: nat,
+pub proof fn lemma_hcall(h: HState, args: Seq<nat>, body: Seq<PStmt>, res: nat, dst: nat, tb: nat,
     ga: spec_fn(nat) -> nat, x: nat)
     requires
         hinv(h, ga, x),

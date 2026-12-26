@@ -3102,6 +3102,7 @@ pub proof fn lemma_ccase6_latch(evs: Seq<TEv>, d0: XDrv, ls: Seq<nat>, y: Option
     hide(cgstep);
     hide(cgcode);
     hide(klatch);
+    hide(krim);
     hide(crel6);
     hide(cctx);
     let kk = (evs.len() - 1) as nat;

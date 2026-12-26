@@ -1,6 +1,6 @@
 --- a/library/kani_core/src/aliasing_footprint_monitor.rs
 +++ b/library/kani_core/src/aliasing_footprint_monitor.rs
-@@ -44,6 +44,8 @@
+@@ -49,6 +49,8 @@
          /// (`watched_loop_head`), which would otherwise fail the proof of a footprint around any
          /// such loop.
          #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_dom"))]
@@ -9,7 +9,7 @@
          pub fn watched_dom_slots(new: &WatchedState, old: &WatchedState, m: u8) -> bool {
              let a_d = !new.valid;
              let a_f = new.valid & new.frozen;
-@@ -127,6 +129,8 @@
+@@ -132,6 +134,8 @@
          /// kept.
          #[allow(clippy::too_many_arguments)]
          #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_havoc"))]
@@ -18,7 +18,7 @@
          pub fn watched_fp_havoc(
              s: &mut WatchedState,
              pick: u8,
-@@ -194,6 +198,8 @@
+@@ -199,6 +203,8 @@
              not(verus_keep_ghost),
              unsafe(export_name = "__VERIFIER_kani_watchedfp_havoc_tag_m")
          )]
@@ -27,7 +27,7 @@
          pub fn watched_fp_havoc_tag(s: &WatchedState, raw: u8) -> (u8, bool) {
              let below = raw & s.chosen;
              let closed = ((below & 1 == 0) | (s.anc_w & !below == 0))
-@@ -216,6 +222,8 @@
+@@ -221,6 +227,8 @@
              not(verus_keep_ghost),
              unsafe(export_name = "__VERIFIER_kani_watchedfp_violation")
          )]
@@ -36,3 +36,119 @@
          pub fn watched_fp_violation(s: &WatchedState, tag: u8, is_write: bool) -> bool {
              let main = (tag <= 0xE0) & ((s.tree_count == 0) | (watched_tree_of(s, tag) == 0));
              let below = if tag < WATCHED_TREE_TAG { tag & WATCHED_ALL_SLOTS } else { 0 };
+@@ -397,6 +405,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_own_tag")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fown_tag_fn(*s, tag),))]
+         pub fn watched_fp_own_tag(s: &WatchedState, tag: u8) -> bool {
+             if tag < WATCHED_TREE_TAG {
+                 (s.tree_count == 0) | (watched_tree_of(s, tag) == 0)
+@@ -407,6 +417,8 @@
+ 
+         /// Whether the slots in `below` contain the ancestors of each of their slots, with `anc_w`
+         /// as `W`'s ancestors.
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fclosed_w_fn(*s, below, anc_w),))]
+         fn watched_fp_closed_w(s: &WatchedState, below: u8, anc_w: u8) -> bool {
+             ((below & 1 == 0) | (anc_w & !below == 0))
+                 & ((below & 2 == 0) | (s.anc_t & !below == 0))
+@@ -417,6 +429,8 @@
+         }
+ 
+         /// The slots of the allocation's own tree.
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fmain_slots_fn(*s),))]
+         fn watched_fp_main_slots(s: &WatchedState) -> u8 {
+             if s.tree_count == 0 { s.chosen } else { watched_tree_slots(s, 0) }
+         }
+@@ -427,6 +441,8 @@
+         /// filled at `e`, which must be closed under their ancestors. Returns whether `W` is
+         /// filled, its ancestors and whether the choice is consistent, which the caller assumes.
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_w"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == floop_w_fn(*e, fill, raw),))]
+         pub fn watched_fp_loop_w(e: &WatchedState, fill: bool, raw: u8) -> (bool, u8, bool) {
+             let fill = fill & (e.chosen & 1 == 0);
+             let anc = raw & watched_fp_main_slots(e) & !1;
+@@ -446,6 +462,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_tag")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == floop_tag_fn(*e, fill, anc, raw),))]
+         pub fn watched_fp_loop_tag(e: &WatchedState, fill: bool, anc: u8, raw: u8) -> (u8, bool) {
+             let slots = watched_fp_main_slots(e) | (fill as u8);
+             let below = raw & WATCHED_ALL_SLOTS & slots;
+@@ -474,6 +492,8 @@
+         /// head. Returns whether the bits describe such a node, which the caller assumes.
+         #[allow(clippy::too_many_arguments)]
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_fill_w"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *final(s) == ffill_fn(*old(s), anc, valid, active, frozen, interior, initialized), r == ffill_ok(valid, active, frozen, interior, initialized),))]
+         pub fn watched_fp_loop_fill(
+             s: &mut WatchedState,
+             anc: u8,
+@@ -513,6 +533,8 @@
+         /// and `T`, not the exposure slots, which the proof's model of a loop does not have: the
+         /// head assumes no more than the latches check.
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_usable"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fusable_fn(*s, tag, is_write),))]
+         pub fn watched_fp_usable(s: &WatchedState, tag: u8, is_write: bool) -> bool {
+             let below = watched_below(tag) & s.chosen & 3;
+             let wm: u8 = if is_write { 0xFF } else { 0 };
+@@ -529,6 +551,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_on_path")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fonpath_fn(*s, tag),))]
+         pub fn watched_fp_on_path(s: &WatchedState, tag: u8) -> bool {
+             s.chosen & s.valid & !watched_below(tag) & 3 == 0
+         }
+@@ -537,6 +561,8 @@
+         /// pointer tagged `a` is above the pointer tagged `b`, a tag of the same tree. Like the
+         /// other clauses of a loop it reads only `W` and `T` (`watched_fp_usable`).
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_above"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fabove_fn(*s, a, b),))]
+         pub fn watched_fp_above(s: &WatchedState, a: u8, b: u8) -> bool {
+             watched_below(a) & s.chosen & !watched_below(b) & 3 == 0
+         }
+@@ -549,6 +575,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_key_m")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fkey_fn(*s, tag, in_tracked),))]
+         pub fn watched_fp_loop_key(s: &WatchedState, tag: u8, in_tracked: bool) -> u8 {
+             if in_tracked & watched_fp_own_tag(s, tag) {
+                 watched_below(tag)
+@@ -559,6 +587,7 @@
+ 
+         /// The key of a pointer outside the tracked object, or whose tag is outside the
+         /// allocation's own tree (`watched_fp_loop_key`): it is in every relation.
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
+         pub const WATCHED_FP_KEY_NONE: u8 = 0x40;
+ 
+         /// Loops: whether the relation between two pointers of a loop with keys `a` and `b` holds:
+@@ -567,6 +596,8 @@
+         /// outside the tracked object, or whose tag is outside the allocation's own tree, is in
+         /// every relation.
+         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_rel"))]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == frel_fn(*e, a, b, with_w),))]
+         pub fn fp_loop_rel(e: &WatchedState, a: u8, b: u8, with_w: bool) -> bool {
+             let m = (e.chosen & 3) | (with_w as u8);
+             (a >= WATCHED_FP_KEY_NONE) | (b >= WATCHED_FP_KEY_NONE) | (a & !b & m == 0)
+@@ -589,6 +620,8 @@
+             not(verus_keep_ghost),
+             unsafe(export_name = "__VERIFIER_kani_watchedfp_consistent")
+         )]
++        #[cfg_attr(verus_keep_ghost, verus_verify)]
++        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fcons_fn(*s, *e, common, writers, actives, tag, is_write, exact),))]
+         pub fn fp_loop_consistent(
+             s: &WatchedState,
+             e: &WatchedState,

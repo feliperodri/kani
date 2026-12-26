@@ -834,6 +834,13 @@ pub open spec fn kcovers(s: KState, obj: usize, offset: usize, size: usize) -> b
 // Loops with a contract
 // =============================================================================================
 
+/// An interior-mutable Reserved slot of the snapshot that no write of the loop is local to
+/// (outside `may_activate`): no foreign access changes it, and only a local write makes it
+/// Active, so it stays valid at every head; the latch checks that each iteration kept it so.
+pub open spec fn krim(x: WatchedSlot, may_activate: bool) -> bool {
+    x.interior && !x.active && !x.frozen && !may_activate
+}
+
 /// `watched_slot_loop_head` for one slot `x` of the snapshot, with the slot's bits of the
 /// roots and of the nondeterministic choices.
 pub open spec fn khead_slot(x: WatchedSlot, common: bool, writers: bool, may_activate: bool,
@@ -841,7 +848,7 @@ pub open spec fn khead_slot(x: WatchedSlot, common: bool, writers: bool, may_act
     v_initialized: bool) -> WatchedSlot {
     let keep = x.chosen;
     WatchedSlot {
-        valid: keep && x.valid && (v_valid || writers || common),
+        valid: keep && x.valid && (v_valid || writers || common || krim(x, may_activate)),
         active: keep && (x.active || (v_active && may_activate)),
         frozen: keep && (x.frozen || (v_frozen && !common)),
         conflicted: keep && (x.conflicted || (v_conflicted && x.protected && !common)),
@@ -902,7 +909,7 @@ pub open spec fn klatch_slot(x: WatchedSlot, e: WatchedSlot, common: bool, write
     let keep = (!e.valid && !x.valid) || (e.valid && e.frozen && x.valid && x.frozen) || (e.valid
         && !e.frozen && e.active && x_active) || (e.valid && !e.frozen && !e.active && (
     x_same_reserved || (!e.conflicted && x_active)));
-    let lost = writers && e.valid && !x.valid;
+    let lost = (writers || krim(e, may_activate)) && e.valid && !x.valid;
     let activated = !may_activate && e.valid && !e.frozen && !e.active && x.valid && (x.frozen
         || x.active);
     let inited = !init_ok && e.protected && !e.initialized && x.initialized;

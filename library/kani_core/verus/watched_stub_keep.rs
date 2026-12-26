@@ -100,6 +100,33 @@ pub open spec fn kbelow_w(c: Cfg, v: nat) -> bool {
     get(c.env, v) matches SPtr::Tag { w: true, .. }
 }
 
+/// A keep of the source's own pointer (`same(src)`): the stub's statement is the `Cell` keep's
+/// (`kst` with `cell`: the source's tag, no node, no slot), and the proof checks that the kept
+/// pointer's tag at the return is the source's at the snapshot.
+pub open spec fn same_ok(k: Call, it: KItem, c1: Cfg, c2: Cfg) -> bool {
+    let kp = get(c2.env, it.kv);
+    let sp = get(c1.env, k.av[it.src as int]);
+    &&& sp is Tag
+    &&& kp is Tag
+    &&& kp->Tag_w == sp->Tag_w
+    &&& kp->Tag_t == sp->Tag_t
+}
+
+/// A `same(src)` keep's check gives `keep_ok` for its `Cell`-keep statement: a pointer older than a
+/// `W` the body filled is not below it. So `theorem_stub_sound_k` covers such a keep, with `cell`.
+pub proof fn lemma_same_src_keep(k: Call, it: KItem, c1: Cfg, c2: Cfg)
+    requires
+        cinv(c1),
+        it.cell,
+        same_ok(k, it, c1, c2),
+    ensures
+        keep_ok(k, it, c1, c2),
+{
+    let v = k.av[it.src as int];
+    assert(c1.env.dom().contains(v));
+    assert(ptr_ok(c1.m, c1.env[v]));
+}
+
 /// One instance of the proof with keeps: the stub theorem's, and the keeps' checks at the return.
 pub open spec fn proof_inst_ok_k(k: Call, body: Seq<Stmt>, ks: Seq<KItem>, fresh: bool, c0: Cfg,
     che: Seq<Ch>, chb: Seq<Ch>) -> bool {

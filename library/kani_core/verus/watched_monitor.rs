@@ -234,6 +234,22 @@ pub mod watched_stub_rec;
 #[path = "watched_stub_keep.rs"]
 pub mod watched_stub_keep;
 
+/// `same(ret...)` keeps in the stub theorem (`theorem_stub_sound_s`).
+#[path = "watched_stub_same.rs"]
+pub mod watched_stub_same;
+
+/// Static sources in the stub theorem (`theorem_stub_sound_r`).
+#[path = "watched_stub_static.rs"]
+pub mod watched_stub_static;
+
+/// `same(ret...)` keeps with static sources (`theorem_stub_sound_s_r`).
+#[path = "watched_stub_same_r.rs"]
+pub mod watched_stub_same_r;
+
+/// Keeps with `frees` items (`theorem_stub_sound_k_d`).
+#[path = "watched_stub_keep_d.rs"]
+pub mod watched_stub_keep_d;
+
 /// `frees` items in the stub theorem.
 #[path = "watched_stub_frees.rs"]
 pub mod watched_stub_frees;
@@ -246,9 +262,39 @@ pub mod watched_stub_entry;
 #[path = "watched_stub_head.rs"]
 pub mod watched_stub_head;
 
+/// The clauses a loop head assumes besides the roots relation and `known`, carried from the latch
+/// to the head's view of the real state.
+#[path = "watched_stub_head_clauses.rs"]
+pub mod watched_stub_head_clauses;
+
+/// A footprint proof's end check after a loop with a contract in the body.
+#[path = "watched_stub_loop_end.rs"]
+pub mod watched_stub_loop_end;
+
+/// `kani::alias::on_path` in loop invariants: the head's choice without a `W` no pointer of the view
+/// reaches.
+#[path = "watched_stub_on_path.rs"]
+pub mod watched_stub_on_path;
+
+/// Footprint proofs at a tracked byte in read-only memory: the caller with no tracked borrow.
+#[path = "watched_stub_ro.rs"]
+pub mod watched_stub_ro;
+
+/// `kani::alias` predicates in loop invariants: the head's assumption keeps the real run.
+#[path = "watched_stub_alias.rs"]
+pub mod watched_stub_alias;
+
 /// The proof's harness after any number of top-level calls; recursion: any inner calls per frame.
 #[path = "watched_stub_n.rs"]
 pub mod watched_stub_n;
+
+/// Keeps with recursion: an inner stub with keeps replaced by its body inside the outer proof.
+#[path = "watched_stub_rec_k.rs"]
+pub mod watched_stub_rec_k;
+
+/// Static sources with recursion: each frame's obligation over the runs with the static's root.
+#[path = "watched_stub_rec_r.rs"]
+pub mod watched_stub_rec_r;
 
 /// Several footprint stubs in one harness, replaced in program order.
 #[path = "watched_stub_multi.rs"]
@@ -263,6 +309,11 @@ pub mod watched_stub_extent;
 #[path = "watched_stub_closed.rs"]
 pub mod watched_stub_closed;
 
+/// What the body can observe at a call inside a footprint proof: the proof's own frames' locals,
+/// which hold the call's arguments, are out of its reach.
+#[path = "watched_stub_closed_m.rs"]
+pub mod watched_stub_closed_m;
+
 /// The global case of what the body can observe: a body that reaches the tracked byte through
 /// its allocation's root, as a static's name gives it, fails its proof.
 #[path = "watched_stub_root.rs"]
@@ -276,6 +327,10 @@ pub mod watched_stub_kcode;
 #[path = "watched_stub_kkeep.rs"]
 pub mod watched_stub_kkeep;
 
+/// The slots' ancestors are closed under ancestors in every state of the `k`-slot code's run.
+#[path = "watched_stub_anc.rs"]
+pub mod watched_stub_anc;
+
 /// That theorem for the mask code Kani runs: its events are the `k`-slot monitor's on the view.
 /// Needs the mask code's annotations (`--cfg watched_annot`).
 #[cfg(watched_annot)]
@@ -288,6 +343,18 @@ pub mod watched_stub_mcode;
 #[cfg(all(watched_annot, fp_annot))]
 #[path = "watched_stub_code.rs"]
 pub mod watched_stub_code;
+
+/// The footprint part of a loop head against the model's head: its three functions produce every
+/// choice the model allows. Needs `--cfg watched_annot` and `--cfg fp_annot`.
+#[cfg(all(watched_annot, fp_annot))]
+#[path = "watched_stub_head_code.rs"]
+pub mod watched_stub_head_code;
+
+/// The code's clauses of a loop that carries pointers against the model's. Needs
+/// `--cfg watched_annot` and `--cfg fp_annot`.
+#[cfg(all(watched_annot, fp_annot))]
+#[path = "watched_stub_clause_code.rs"]
+pub mod watched_stub_clause_code;
 
 /// Theorem 19 for the mask code (`theorem_mcomplete`), with `--cfg watched_annot`.
 #[cfg(watched_annot)]
