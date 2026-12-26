@@ -1,0 +1,4 @@
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ungated_loop_ungated_write_after_loop_reports_ub.rs", line 42, in caller
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

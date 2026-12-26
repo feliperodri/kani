@@ -1,0 +1,4 @@
+Status: FAILURE\
+Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ub_loop_contract_reserved_cell_slot_lost_after_loop.rs:31:23 in function ub_loop_contract_reserved_cell_slot_lost_after_loop
+VERIFICATION:- FAILED

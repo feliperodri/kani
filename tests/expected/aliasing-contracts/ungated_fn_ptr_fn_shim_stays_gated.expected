@@ -1,0 +1,4 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the ungated mode does not lift the gate of a footprint with recursion or a call that the checks cannot follow (through a function pointer or `dyn`), whose stubs are not proved sound yet (the footprint gate)
+** GATED: the only failed checks are footprint gate checks
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

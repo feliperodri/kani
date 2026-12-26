@@ -1,0 +1,4 @@
+Failed Checks: Undefined Behavior: memory written while a function runs in a way that invalidates a reference passed to that function, or written through such a reference after a conflicting read (aliasing checks)\
+in consume::{closure#0}
+Verification failed for - caller
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

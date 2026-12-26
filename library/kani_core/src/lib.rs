@@ -183,7 +183,9 @@ macro_rules! kani_lib {
         /// (every watched borrow that `r` is derived from allows a read, a write), `on_path(&r)`
         /// (every watched borrow that is not disabled is one `r` is derived from), `above(&p, &q)`
         /// (every watched borrow that `p` is derived from is one `q` is derived from), and
-        /// `known(&r)` (the checks know which borrow `r` comes from). The checks check each
+        /// `known(&r)` (the checks know which borrow `r` comes from). The watched borrows are those
+        /// of the checks' two main slots: a borrow that only their exposure slots watch, such as a
+        /// shared reference to a `Cell`, is none of them. The checks check each
         /// predicate that the invariant evaluates as a clause of its own, where the loop starts
         /// and where each iteration ends, and assume it at the head (`known` excepted); the
         /// predicates themselves evaluate to true. So an invariant that negates a predicate, or

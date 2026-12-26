@@ -74,6 +74,15 @@ pub(crate) struct FootprintProofRecord {
     /// case rests on the harness's own allocations, whose executions neither check removes (the
     /// separate cover asks for their extents).
     placed: std::collections::BTreeMap<String, u64>,
+    /// The instantiations whose covers of an execution that keeps two or more new borrows below a
+    /// reference the body created (`FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX`) exist and are all
+    /// unsatisfiable or unreachable: the stub theorem's bound of one such keep per instance holds.
+    below_one: std::collections::BTreeSet<String>,
+    /// Whether the proof gave every static the program may write any value at the top-level call
+    /// of its target (`kani_metadata::FOOTPRINT_PROOF_STATIC_HAVOC_COVER` satisfied): the values a
+    /// caller can leave there, whatever the harness wrote before the call. Every proof that returns
+    /// from that call satisfies it in the ungated mode; the record counts no proof without it.
+    static_havoc: bool,
 }
 
 /// The size and the instantiation (by symbol name, and its text for messages) in the covers of
@@ -654,6 +663,14 @@ impl<'pr> HarnessRunner<'_, 'pr> {
                         ),
                         generated: generated_sizes(&result.result, None),
                         placed: generated_sizes(&result.result, Some(&placements)),
+                        below_one: footprint_covers_never_satisfied(
+                            &result.result,
+                            kani_metadata::FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX,
+                        ),
+                        static_havoc: footprint_cover_satisfied(
+                            &result.result,
+                            kani_metadata::FOOTPRINT_PROOF_STATIC_HAVOC_COVER,
+                        ),
                     },
                 );
             }
@@ -823,6 +840,9 @@ impl KaniSession {
         let mut panicking: Vec<&FootprintProof> = vec![];
         let mut uncovered: Vec<String> = vec![];
         let mut ungenerated: Vec<String> = vec![];
+        // Instantiations whose proof would cover the call but for the keeps' bound: an execution
+        // of the proof kept two or more new borrows below one reference the body created.
+        let mut below_more: Vec<String> = vec![];
         let mut weakened: Option<String> = None;
         let mut user_stubbed = false;
         if let Some(known) = proof_results
@@ -853,6 +873,8 @@ impl KaniSession {
                     known.get(&proof.mangled_name).is_some_and(|record| {
                         record.status == VerificationStatus::Success
                             && !record.should_panic
+                            && record.static_havoc
+                            && record.below_one.contains(&instance)
                             && record.generated.contains_key(&instance)
                             && record.returned.contains_key(&instance)
                             && record.separate.contains_key(&instance)
@@ -860,6 +882,22 @@ impl KaniSession {
                     })
                 });
                 if !covered {
+                    // The same proof but for the keeps' bound: the record's own reason, with its
+                    // own message (`FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX`).
+                    let below = harness.footprint_proofs.iter().any(|proof| {
+                        known.get(&proof.mangled_name).is_some_and(|record| {
+                            record.all_separate.contains(&instance)
+                                && record.separate.contains_key(&instance)
+                                && record.returned.contains_key(&instance)
+                                && record.generated.contains_key(&instance)
+                                && record.status == VerificationStatus::Success
+                                && !record.should_panic
+                                && record.static_havoc
+                        })
+                    });
+                    if below {
+                        below_more.push(text.clone());
+                    }
                     uncovered.push(text);
                 }
             }
@@ -874,10 +912,23 @@ impl KaniSession {
                     known.get(&proof.mangled_name).is_some_and(|record| {
                         record.status == VerificationStatus::Success
                             && !record.should_panic
+                            && record.static_havoc
+                            && record.below_one.contains(&instance)
                             && record.placed.get(&instance).is_some_and(|n| *n >= size)
                     })
                 });
                 if !covered {
+                    let below = harness.footprint_proofs.iter().any(|proof| {
+                        known.get(&proof.mangled_name).is_some_and(|record| {
+                            record.status == VerificationStatus::Success
+                                && !record.should_panic
+                                && record.static_havoc
+                                && record.placed.get(&instance).is_some_and(|n| *n >= size)
+                        })
+                    });
+                    if below {
+                        below_more.push(format!("{text} ({size} bytes)"));
+                    }
                     ungenerated.push(format!("{text} ({size} bytes)"));
                 }
             }
@@ -930,6 +981,9 @@ impl KaniSession {
                  see\n"
             );
         }
+        // The instantiations that only the keeps' bound gates have their own message, below.
+        ungenerated.retain(|text| !below_more.contains(text));
+        uncovered.retain(|text| !below_more.contains(text));
         if !ungenerated.is_empty() && !self.args.common_args.quiet {
             println!(
                 "** GATED: the harness relies on footprint stubs whose placement only a generated \
@@ -950,6 +1004,14 @@ impl KaniSession {
                  which every execution with the harness's own pointers that returned had each of \
                  them so, with a pointee that is not empty and not in a global: {}\n",
                 uncovered.join(", ")
+            );
+        }
+        if !below_more.is_empty() && !self.args.common_args.quiet {
+            println!(
+                "** GATED: the harness relies on footprint stubs of instantiations whose proof \
+                 has an execution that keeps two or more new borrows below one reference the \
+                 function created, which the stub soundness proof does not cover: {}\n",
+                below_more.join(", ")
             );
         }
         self.gen_and_add_concrete_playback(project, harness, &mut result)?;

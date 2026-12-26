@@ -3,11 +3,11 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z loop-contracts -Z function-contracts -Z stubbing -Z unstable-options --cbmc-args --object-bits 12
 
 //! A raw-pointer argument read in a loop with a contract, with its true footprint `rd(p)`. The
-//! loop's root for the pointer counts for the pointer's whole allocation, so the head may
-//! initialize the caller's protected node at a byte that no iteration reads, which the footprint
-//! rightly does not do there. The proof fails (a precision limit, as for a pointer made before the
-//! loop; Miri: no undefined behavior). The same reads through a shared reference, or without the
-//! loop, verify.
+//! loop reads the pointer from the argument in each iteration and only accesses its pointee, so
+//! the loop's root for the pointer counts only there: the head leaves the caller's nodes at the
+//! other bytes of the allocation as they are, and the proof verifies (Miri: no undefined behavior),
+//! as the same reads through a shared reference, or without the loop, do. A pointer made before
+//! the loop and read at offsets stays a precision limit (`fp_loop_contract_hoisted_ptr`).
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

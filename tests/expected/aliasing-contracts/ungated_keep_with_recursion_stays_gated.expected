@@ -1,0 +1,3 @@
+Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and the ungated mode does not lift the gate of a footprint with keeps (`returns`, `stores`) in a function with recursion (in its body or a function it calls), whose stubs are not proved sound yet (the footprint gate)
+** GATED: the only failed checks are footprint gate checks
+Verification failed for - caller

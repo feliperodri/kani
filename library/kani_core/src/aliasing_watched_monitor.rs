@@ -1177,8 +1177,9 @@ macro_rules! kani_aliasing_watched_monitor {
         /// the loop is local to the slot, so it stays valid, Frozen only if it was, conflicted
         /// only if it was. `writer`: every write of the loop is local to it, so it stays valid.
         /// `may_activate`: a write of the loop may be local to it; otherwise it does not become
-        /// Active. The `v_*` are the nondeterministic choices. Returns whether they give a
-        /// permission of the tag-table monitor's form, which the caller assumes.
+        /// Active, and if it is a Reserved slot with interior mutability it stays valid too (no
+        /// foreign access changes it). The `v_*` are the nondeterministic choices. Returns whether
+        /// they give a permission of the tag-table monitor's form, which the caller assumes.
         ///
         /// A slot that was not filled where the loop started is not filled at the head either,
         /// even if an earlier iteration filled it: a tag an iteration creates is unreachable at
@@ -1206,7 +1207,12 @@ macro_rules! kani_aliasing_watched_monitor {
             v_initialized: bool,
         ) -> bool {
             let keep = e.chosen;
-            let valid = keep & e.valid & (v_valid | writer | local);
+            // A Reserved slot with interior mutability that no write of the loop is local to
+            // (`rim`, read from `e` only) stays valid: a foreign write leaves it as it is, and only
+            // a local write, which makes it Active, lets a later foreign write disable it.
+            // `watched_slot_loop_latch` fails an iteration that disables it.
+            let rim = e.interior & !e.active & !e.frozen & !may_activate;
+            let valid = keep & e.valid & (v_valid | writer | local | rim);
             let active = keep & (e.active | (v_active & may_activate));
             let frozen = keep & (e.frozen | (v_frozen & !local));
             let conflicted = keep & (e.conflicted | (v_conflicted & e.protected & !local));
@@ -1337,8 +1343,9 @@ macro_rules! kani_aliasing_watched_monitor {
         /// where the loop started, kept what `watched_slot_loop_head` assumed of it (the tag-table
         /// monitor's `monitor_loop_latch`, `monitor_loop_valid` and `monitor_loop_reserved` for
         /// one tag): if `local`, its permission in `e`, or Active from a Reserved that was not
-        /// conflicted; if `writer`, valid if it was; if not `may_activate`, Reserved or Disabled
-        /// if it was Reserved. A slot not filled in `e` is not checked.
+        /// conflicted; if `writer`, or a Reserved slot with interior mutability that is not
+        /// `may_activate`, valid if it was; if not `may_activate`, Reserved or Disabled if it was
+        /// Reserved. A slot not filled in `e` is not checked.
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[cfg_attr(
             not(verus_keep_ghost),
@@ -1362,7 +1369,10 @@ macro_rules! kani_aliasing_watched_monitor {
                 | (e.valid & e.frozen & x.valid & x.frozen)
                 | (e.valid & !e.frozen & e.active & x_active)
                 | (e.valid & !e.frozen & !e.active & (x_same_reserved | (!e.conflicted & x_active)));
-            let lost = writer & e.valid & !x.valid;
+            // The head kept valid the writers and the Reserved slots with interior mutability that no
+            // write of the loop is local to (`rim`, from `e` only, as `watched_slot_loop_head`).
+            let rim = e.interior & !e.active & !e.frozen & !may_activate;
+            let lost = (writer | rim) & e.valid & !x.valid;
             let activated =
                 !may_activate & e.valid & !e.frozen & !e.active & x.valid & (x.frozen | x.active);
             // A protected slot no access of the loop at the tracked byte is local to does not

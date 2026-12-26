@@ -1,0 +1,5 @@
+Failed Checks: Kani's aliasing checks cannot check this loop with a contract: a pointer that it carries from one iteration to the next is no longer derived from the borrows that the state at the loop head assumed only the loop's own accesses reach
+Failed Checks: Kani's aliasing checks cannot check this loop with a contract: an iteration changed the permission of a reference or pointer that the state at the loop head assumed only the loop's own accesses reach
+VERIFICATION:- FAILED
+Verification failed for - harness
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

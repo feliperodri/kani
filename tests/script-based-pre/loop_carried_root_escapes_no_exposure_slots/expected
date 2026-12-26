@@ -1,0 +1,4 @@
+exit status 1
+Failed Checks: Kani's aliasing checks cannot check this loop with a contract: a pointer that it carries from one iteration to the next is no longer derived from the borrows that the state at the loop head assumed only the loop's own accesses reach
+VERIFICATION:- FAILED
+failed checks: 1

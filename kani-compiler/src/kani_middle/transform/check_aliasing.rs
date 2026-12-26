@@ -584,10 +584,12 @@ const MSG_FP_GATE_UNGATED: &str = "Footprint stub used: the aliasing checks rely
 /// The ungated mode's exclusion list (`kani_macros`' `Footprint::ungated_exclusions`, whose
 /// `EXCLUDE_*` bits these are, in its order): what keeps a footprint's stubs gated in the ungated
 /// mode, for the gate's message there. The last reasons are the checks' own, which the macros
-/// never set: a function that may call itself (`FP_EXCLUDE_RECURSIVE`,
-/// `FpStub::owner_recursive`), and one that may run a loop with a contract (`FP_EXCLUDE_LOOP`,
-/// `FpStub::owner_loops`).
-const FP_EXCLUSIONS: [(u16, &str); 8] = [
+/// never set: a function that may call itself, or that, or a function it may call, makes a call
+/// that the checks cannot follow, which may call it again (`FP_EXCLUDE_RECURSIVE`,
+/// `FpStub::owner_recursive`). A function that may run a loop with a contract is not on the list:
+/// the loop theorems carry the proof's checks through the loop's abstraction to the real body
+/// (the site checks of `check_loop_sites.py` pin their premises).
+const FP_EXCLUSIONS: [(u16, &str); 7] = [
     (1, "a static source"),
     (2, "a `frees` item"),
     (4, "keeps (`returns`, `stores`)"),
@@ -598,20 +600,16 @@ const FP_EXCLUSIONS: [(u16, &str); 8] = [
     ),
     (16, "a `same(src)` keep"),
     (32, "a `same(ret...)` keep"),
-    (FP_EXCLUDE_RECURSIVE, "recursion"),
     (
-        FP_EXCLUDE_LOOP,
-        "a loop with a contract (`#[kani::loop_invariant]`) in its function or a function it calls",
+        FP_EXCLUDE_RECURSIVE,
+        "recursion or a call that the checks cannot follow (through a function pointer or `dyn`)",
     ),
 ];
 /// The exclusion list's reason for the stub of a recursive function, whose gate the ungated mode
 /// never lifts: inside the proof of its footprint the stub is the induction's hypothesis, and the
-/// stub soundness proof covers no other call of it.
+/// stub soundness proof covers no other call of it. A call that the checks cannot follow counts as
+/// recursion (`fp_call_unresolved`).
 const FP_EXCLUDE_RECURSIVE: u16 = 64;
-/// The exclusion list's reason for the stub of a function that may run a loop with a contract:
-/// its proof's obligations pass through the loop's abstraction, the havoc of a state that the stub
-/// soundness proof does not cover (what it assumes a footprint proof checked has no loop).
-const FP_EXCLUDE_LOOP: u16 = 256;
 /// The mode `REPLACE` of `kani::internal::contract_check_mode` (`kani::internal::REPLACE`): a
 /// re-entry of the function under contract verification that its replacement runs.
 const CONTRACT_MODE_REPLACE: u128 = 3;
@@ -646,6 +644,10 @@ fn fp_excluded_gate_msg(reasons: u16) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => "an item the ungated mode does not cover".to_string(),
     };
+    // The macros put a footprint on the list only for items of two classes or more (static
+    // sources, `frees` items, keeps), which the message names as a combination.
+    let classes = [1, 2, 4 | 8 | 16 | 32].iter().filter(|class| reasons & **class != 0).count();
+    let list = if classes >= 2 { format!("{list} together") } else { list };
     format!(
         "Footprint stub used: the aliasing checks rely on a function's footprint here, and the \
          ungated mode does not lift the gate of a footprint with {list}, whose stubs are not \
@@ -1541,15 +1543,21 @@ struct FpStub {
     /// The function may call itself (`reenters`, with the unit's stubs): its proof relies on its
     /// own stub at its inner calls, which the stub soundness proof does not cover, so the ungated
     /// mode never passes the gate (`FP_EXCLUDE_RECURSIVE`). Passing it needs the recursion of the
-    /// proofs' own units, whose stubs may differ.
+    /// proofs' own units, whose stubs may differ. So may a function that, or a function it may
+    /// call, makes a call that the checks cannot follow (`fp_call_unresolved`).
     owner_recursive: bool,
-    /// The function, or a function it may call, runs a loop with a contract
-    /// (`may_run_loop_contract`): the ungated mode never passes the gate (`FP_EXCLUDE_LOOP`).
-    owner_loops: bool,
     /// The function's name, and the value its stub's start records in `WATCHED_ALARM_LABEL`
     /// (`alarm_stub_labels`, 2 if it has none), for the labels of the reports after it.
     owner_name: String,
     alarm_label: u8,
+    /// The kinds of the items of the ungated mode's lifted classes that the stub has
+    /// (`fp_lifted_kinds`, as the bits of the exclusion list's names), set when the actions of
+    /// its body are known.
+    lifted_kinds: u16,
+    /// What the function, or a function it may call, has that no stub theorem covers together
+    /// with those items (`fp_combined_features`): a loop with a contract or a `kani::alias`
+    /// predicate (recursion is `owner_recursive`).
+    owner_combined: u8,
 }
 
 impl AliasingPass {
@@ -1748,16 +1756,18 @@ impl AliasingPass {
                 havoc_complete: false,
                 clause_assumes: true,
                 instance_id: fp_owner_instance_id(tcx, owner, instance),
-                owner_recursive: fp_owner_instance(tcx, owner, instance)
-                    .is_none_or(|owner| self.reenters(tcx, owner)),
-                owner_loops: fp_owner_instance(tcx, owner, instance)
-                    .is_none_or(|owner| may_run_loop_contract(tcx, owner)),
+                owner_recursive: fp_owner_instance(tcx, owner, instance).is_none_or(|owner| {
+                    self.reenters(tcx, owner) || fp_call_unresolved(tcx, owner)
+                }),
                 owner_name: tcx.def_path_str(owner),
                 alarm_label: self
                     .alarm_stub_labels
                     .iter()
                     .find(|(_, def_id, _)| *def_id == owner)
                     .map_or(2, |(value, _, _)| *value),
+                lifted_kinds: 0,
+                owner_combined: fp_owner_instance(tcx, owner, instance)
+                    .map_or(FP_COMBINED_UNKNOWN, |owner| fp_combined_features(tcx, owner)),
             });
         }
         fp
@@ -2745,6 +2755,9 @@ enum Action {
         /// pointer harness places. Any other unprotected source (a field of an argument, a static,
         /// an argument of another type) voids the placement check's exception for that harness.
         generated: bool,
+        /// The source is a static (`static PATH`, bit 0 of the item's flags): the stub's extent
+        /// check does not count its range (`watched_fp_extent_item`'s `counted`).
+        static_source: bool,
     },
     /// A step of a footprint without a source (`kani::internal::footprint_mark`).
     FpMark { phase: u8 },
@@ -2876,6 +2889,9 @@ enum Action {
         ptr: Option<Place>,
         is_write: bool,
         check: bool,
+        /// Whether every use of the root is exact: the flag the same element of the roots has,
+        /// which narrows what its writes may activate in the roots and in the clause alike.
+        exact: bool,
     },
     /// Where the binding of a loop modifies clause is built: record each target in its ghost
     /// local, as a byte pointer, for the head, which then forgets only the targets' tags.
@@ -3788,7 +3804,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             .collect();
         // The roots of each loop are known once the instrumentation of all its blocks is.
         let mut next_latches = vec![];
-        let mut entry_roots: HashMap<Local, (Action, Local)> = HashMap::new();
+        let mut entry_roots: HashMap<Local, (Action, Local, Vec<Action>)> = HashMap::new();
         for (head, latch, snapshot, common, resets, in_loop, usable, carried, forget, written) in
             loops
         {
@@ -3931,7 +3947,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             // from one head to the next, while the check where an iteration ends (`LoopLatch`) only
             // establishes what a head with the same roots assumes. Each carried pointer that is a
             // root then gets the clause that its accesses are ones those roots allow
-            // (`FpLoopConsistent`), assumed at the head and checked where each iteration ends.
+            // (`FpLoopConsistent`), assumed at the head and checked where the loop starts and where
+            // each iteration ends.
             let mut head_consistent = vec![];
             let entry_masks = if carried.is_some() {
                 let u64_ty = Ty::unsigned_ty(UintTy::U64);
@@ -3941,12 +3958,12 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     span,
                     Mutability::Mut,
                 );
-                let carried_roots: Vec<(Local, bool, Option<Place>)> = match &roots {
+                let carried_roots: Vec<(Local, bool, Option<Place>, bool)> = match &roots {
                     Action::LoopRoots { tags, .. } => tags
                         .iter()
-                        .filter_map(|(tag, is_write, ptr, ..)| match tag {
+                        .filter_map(|(tag, is_write, ptr, exact, _)| match tag {
                             TagValue::Local(local) if carried_tags.contains(local) => {
-                                Some((*local, *is_write, ptr.clone()))
+                                Some((*local, *is_write, ptr.clone(), *exact))
                             }
                             _ => None,
                         })
@@ -3956,13 +3973,14 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 let consistent = |check: bool| -> Vec<Action> {
                     carried_roots
                         .iter()
-                        .map(|(tag_local, is_write, ptr)| Action::FpLoopConsistent {
+                        .map(|(tag_local, is_write, ptr, exact)| Action::FpLoopConsistent {
                             snapshot,
                             masks,
                             tag_local: *tag_local,
                             ptr: ptr.clone(),
                             is_write: *is_write,
                             check,
+                            exact: *exact,
                         })
                         .collect()
                 };
@@ -3972,7 +3990,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     vec![],
                 ));
                 head_consistent = consistent(false);
-                entry_roots.insert(snapshot, (roots.clone(), masks));
+                entry_roots.insert(snapshot, (roots.clone(), masks, consistent(true)));
                 Some(masks)
             } else {
                 None
@@ -4025,10 +4043,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             if let Some(carried) = carried {
                 actions.push(Action::FpLoop { at: FpLoopAt::Entry, snapshot, carried });
             }
-            // The roots of a loop that carries pointers, evaluated where it starts, for every head.
-            if let Some((roots, masks)) = entry_roots.get(&snapshot) {
+            // The roots of a loop that carries pointers, evaluated where it starts, for every head,
+            // and each carried root's clause checked against them there. The clause holds there when
+            // the roots and the clause take the same flags; the head assumes it for the state where
+            // the loop starts too (its havoc may keep that state), so a clause that failed there
+            // would remove that execution instead of failing the loop.
+            if let Some((roots, masks, consistent)) = entry_roots.get(&snapshot) {
                 actions.push(roots.clone());
                 actions.push(Action::FpLoopMasks { common: *masks });
+                actions.extend(consistent.iter().cloned());
             }
             if let Some((closure, state, registers)) = invariants.get(&snapshot) {
                 actions.extend(registers.clone());
@@ -4068,6 +4091,13 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ) || matches!(action, Action::FpItem { unit: 4, .. })
                 },
             );
+        // The stub's items of the ungated mode's lifted classes, for the gate's check of their
+        // combinations (`fp_combination`).
+        if let Some(stub) = self.fp.stub.as_mut() {
+            stub.lifted_kinds = fp_lifted_kinds(
+                work.iter().flat_map(|(_, before, after)| before.iter().chain(after)),
+            );
+        }
         // Insert from the last instruction to the first (see above).
         work.sort_by_key(|(source, _, _)| match source {
             SourceInstruction::Statement { idx, bb } => (*bb, *idx),
@@ -4913,6 +4943,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
             freeze,
             psize,
             align,
+            static_source: flags & 1 != 0,
             source: source as u8,
             generated,
         };
@@ -10151,6 +10182,11 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         })
                     };
                     let is_write = bool_operand(is_write);
+                    // Whether every use of the root is exact (false for a pointer the loop carries,
+                    // see `loop_roots`): the watched-tag monitor then lets its writes activate only
+                    // the slots above it, and so does the carried roots' clause
+                    // (`Action::FpLoopConsistent`, which gets the same flag).
+                    let exact_operand = bool_operand(exact);
                     let ret = unit_place(body, span);
                     match (ptr, parts) {
                         // The root counts only at the parts of the pointee the loop uses: one range
@@ -10179,6 +10215,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                         tag.clone(),
                                         Operand::Move(Place::from(raw)),
                                         bool_operand(part.is_write),
+                                        exact_operand.clone(),
                                     ],
                                     ret,
                                 );
@@ -10209,13 +10246,17 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 &model,
                                 source,
                                 position,
-                                vec![tag, ptr, is_write],
+                                vec![tag, ptr, is_write, exact_operand],
                                 ret,
                             );
                         }
-                        (None, _) => {
-                            body.insert_call(&root_tag, source, position, vec![tag, is_write], ret)
-                        }
+                        (None, _) => body.insert_call(
+                            &root_tag,
+                            source,
+                            position,
+                            vec![tag, is_write, exact_operand],
+                            ret,
+                        ),
                     }
                 }
                 // A global allocation that a callee accesses directly is an object accessed through
@@ -10815,6 +10856,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 align,
                 source: source_id,
                 generated,
+                static_source,
             } => {
                 let raw_ty = Ty::new_ptr(pointee, Mutability::Not);
                 let raw = body.insert_assignment(
@@ -10844,7 +10886,10 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     }
                     1 => {
                         // The range inside its source's allocation (a failed safety check if
-                        // not), and the extent check.
+                        // not), and the extent check, which counts every range but those of a
+                        // static source: the proof runs on the caller's own static, whose
+                        // allocation is the same in both, while the extent check is about the
+                        // allocations the proof's harness places the call's arguments in.
                         let extent = self.model(KaniModel::WatchedFpExtentItem, vec![pointee]);
                         let extent_args = vec![
                             Operand::Copy(Place::from(raw)),
@@ -10854,6 +10899,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             body.new_uint_operand(unit as u128, UintTy::U8, span),
                             body.new_uint_operand(psize as u128, UintTy::Usize, span),
                             body.new_uint_operand(align as u128, UintTy::Usize, span),
+                            bool_operand(!static_source, span),
                         ];
                         let ret = unit_place(body, span);
                         body.insert_call(&extent, source, position, extent_args, ret);
@@ -11223,6 +11269,29 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                                 position,
                             );
                         }
+                        // Items of the lifted classes (static sources, `frees` items, keeps) in a
+                        // function with a loop with a contract, a `kani::alias` predicate or
+                        // recursion, in its body or a function it calls: no stub theorem covers
+                        // them together, so the stub keeps its gate whatever its other conditions,
+                        // with a check of its own (`fp_combination`).
+                        let combined = fp_combination(&stub);
+                        if self.pass.footprints_ungated && combined != 0 {
+                            let never = body.insert_assignment(
+                                Rvalue::Use(
+                                    bool_operand(false, span),
+                                    rustc_public::mir::WithRetag::No,
+                                ),
+                                source,
+                                position,
+                            );
+                            body.insert_check(
+                                &self.pass.footprint_gate,
+                                source,
+                                position,
+                                Some(never),
+                                &fp_combined_gate_msg(stub.lifted_kinds, combined),
+                            );
+                        }
                         // Phase 5, or `FP_MARK_GATE_EXCLUDED` with its reasons. The gate, and the
                         // conditional check of a stub whose proof used `#[kani::stub]`: failing
                         // checks of their own class that do not stop the execution, except while a
@@ -11245,8 +11314,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                             && phase == 5
                             && stub.havoc_complete
                             && !stub.clause_assumes
-                            && !stub.owner_recursive
-                            && !stub.owner_loops;
+                            && !stub.owner_recursive;
                         let gate_ok = body.new_local(Ty::bool_ty(), span, Mutability::Not);
                         let model = self.model(KaniModel::WatchedFpGateOk, vec![]);
                         body.insert_call(
@@ -11261,9 +11329,8 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                         } else {
                             0
                         };
-                        let excluded = marked
-                            | if stub.owner_recursive { FP_EXCLUDE_RECURSIVE } else { 0 }
-                            | if stub.owner_loops { FP_EXCLUDE_LOOP } else { 0 };
+                        let excluded =
+                            marked | if stub.owner_recursive { FP_EXCLUDE_RECURSIVE } else { 0 };
                         let msg = if self.pass.footprints_ungated && excluded != 0 {
                             fp_excluded_gate_msg(excluded)
                         } else if self.pass.footprints_ungated {
@@ -11662,6 +11729,27 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     source,
                     position,
                 );
+                // An execution of the top-level call that returns with two or more kept new
+                // borrows below a `W` the body filled (`watched_fp_keeps_end`'s count), whatever
+                // `W`'s permission: the stub theorem covers at most one per instance, so the record
+                // can lift the keeps' bound only where none returns.
+                let below_model = self.model(KaniModel::WatchedFpKeptBelowOne, vec![]);
+                let below = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                body.insert_call(&below_model, source, position, vec![], Place::from(below));
+                let below = body.insert_binary_op(
+                    BinOp::BitAnd,
+                    Operand::Copy(Place::from(below)),
+                    Operand::Copy(Place::from(top)),
+                    source,
+                    position,
+                );
+                self.insert_cover(
+                    body,
+                    Operand::Copy(Place::from(below)),
+                    &format!("{}{id}", kani_metadata::FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX),
+                    source,
+                    position,
+                );
             }
             Action::FpLeave => {
                 let status = Operand::Copy(Place::from(self.fp_status.unwrap()));
@@ -11767,7 +11855,15 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                     ret,
                 );
             }
-            Action::FpLoopConsistent { snapshot, masks, tag_local, ptr, is_write, check } => {
+            Action::FpLoopConsistent {
+                snapshot,
+                masks,
+                tag_local,
+                ptr,
+                is_write,
+                check,
+                exact,
+            } => {
                 let snap = body.insert_assignment(
                     Rvalue::AddressOf(RawPtrKind::Const, Place::from(snapshot)),
                     source,
@@ -11804,6 +11900,7 @@ impl<'a, 'tcx> Instrumenter<'a, 'tcx> {
                 };
                 args.push(bool_operand(is_write, span));
                 args.push(bool_operand(check, span));
+                args.push(bool_operand(exact, span));
                 let ok = body.new_local(Ty::bool_ty(), span, Mutability::Mut);
                 body.insert_call(&model, source, position, args, Place::from(ok));
                 if check {
@@ -13874,15 +13971,20 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// each iteration calls) then names the local's object, not the root tag of every allocation.
 ///
 /// In the modifies wrapper of a function's contract, which runs the function's body in its proof,
-/// the body reaches an argument through the shared reference to it that the wrapper's environment
-/// holds (`arg_captures`, see `whole_argument_captures`): the argument's local belongs to the
-/// enclosing frame, which does not run while the wrapper does. A tag loaded from it through that
-/// reference is a root as one loaded from the argument's own local is in the function itself: the
-/// reference lets no code write the local, a write through any other pointer to it is a write
-/// root that names the local's object, whose stored tags the head then forgets (or a write through
-/// an unknown tag, after which it forgets every stored tag), and the check where each iteration
-/// ends covers the rest. A mutable capture (an argument the body assigns) is no such field, and a
-/// tag loaded through it keeps the unknown roots.
+/// the body reaches an argument through the reference to it that the wrapper's environment holds
+/// (`arg_captures`, see `whole_argument_captures`), a shared one or, for an argument of
+/// reference type that the body writes through, a unique one: the argument's local belongs to
+/// the enclosing frame, which does not run while the wrapper does. A tag loaded from it through
+/// that reference is a root as one loaded from the argument's own local is in the function itself:
+/// no code of the wrapper writes the local (`capture_writes`, which leaves out the fields through
+/// which code may), a write through any other pointer to it is a write root that names the
+/// local's object, whose stored tags the head then forgets (or a write through an unknown tag,
+/// after which it forgets every stored tag), and the check where each iteration ends covers the
+/// rest. A mutable capture (an argument the body assigns) is no such field, and a tag loaded
+/// through it keeps the unknown roots. A pointer that the body loads from the argument through
+/// the reference, without a cast or an offset (`ArgCaptures::loads`), is the argument's own
+/// pointer with the value the head reads: a use of its pointee is an exact use of the root (see
+/// below), as a use through the argument's local is in the function itself.
 ///
 /// The tag of a pointer that the loop carries (`carried`, with footprints) is also a root
 /// with the value the head gives it: a use in an iteration may see that value, or one the
@@ -13902,8 +14004,9 @@ fn source_block(source: &SourceInstruction) -> usize {
 /// descendants, which Tree Borrows allows, fail the latch check, and two disjoint halves of one
 /// array, written in one loop, keep each other's slots. So does a raw pointer's root if every use
 /// of it is exact: an access to a place inside the pointee, through the pointer itself or through
-/// reborrows of such places. A use through a pointer that a copy, a cast, an offset or a call
-/// derives from it, a drop of a place (whose glue gets a mutable reference to it, through which a
+/// reborrows of such places. A use through a pointer that a copy (but a load of an argument's
+/// pointer in the modifies wrapper, above), a cast, an offset or a call derives from it, a drop of
+/// a place (whose glue gets a mutable reference to it, through which a
 /// `Drop` implementation may reach past it), or a use without a place (a call's argument, a copy
 /// of a number of values, a deallocation, a store), may reach other bytes of the allocation, and
 /// the root counts for the whole object, as before: a loop that writes `*p.add(i)` would
@@ -13991,11 +14094,15 @@ fn loop_roots<'w>(
                 // borrow of a local's own memory (`&raw mut z`), which has the root tag of its
                 // allocation (`raw_places`): without the place, a write through the pointer would
                 // make the root tag a write root that every tag may see.
+                // So does a pointer loaded from an argument through the modifies wrapper's
+                // reference to it (`capture_load`): its uses are those of the argument's pointer.
                 Action::SetTag { tag_local, value } => {
-                    let place = through.get(tag_local).or_else(|| raw_places.get(tag_local));
-                    defs.entry(*tag_local)
-                        .or_default()
-                        .push(Def::Tag(value.clone(), place.cloned()));
+                    let place = through
+                        .get(tag_local)
+                        .or_else(|| raw_places.get(tag_local))
+                        .cloned()
+                        .or_else(|| capture_load(*tag_local, value, root_ptrs, arg_captures));
+                    defs.entry(*tag_local).or_default().push(Def::Tag(value.clone(), place));
                 }
                 Action::SetTags { assignments } => {
                     for (tag_local, value) in assignments {
@@ -14257,6 +14364,29 @@ fn loop_roots<'w>(
     let mut carried: Vec<Local> = carried.iter().copied().collect();
     carried.sort();
     (Action::LoopRoots { all, tags, objects, globals, globals_write, carried }, forget)
+}
+
+/// For `loop_roots`: if `tag_local` is the tag of a local that copies a pointer from an argument
+/// through the modifies wrapper's reference to it (`ArgCaptures::loads`, by the pointer that has
+/// the tag, `root_ptrs`), and `value`, the tag the copy gives it, is the one loaded from that same
+/// place: the pointee of the argument's pointer, as the environment names it. The local then
+/// holds the argument's pointer, with its tag, and points where it does at the loop's head, where
+/// the root is evaluated: no code of the wrapper writes the argument (`capture_writes`).
+fn capture_load(
+    tag_local: Local,
+    value: &TagValue,
+    root_ptrs: &HashMap<Local, Place>,
+    captures: &ArgCaptures,
+) -> Option<Place> {
+    let ptr = root_ptrs.get(&tag_local).filter(|ptr| ptr.projection.is_empty())?;
+    let loaded = captures.loads.get(&ptr.local)?;
+    let TagValue::Load(place) = value else { return None };
+    if through_arg_capture(place, captures, &HashSet::new()).as_ref() != Some(loaded) {
+        return None;
+    }
+    let mut pointee = loaded.clone();
+    pointee.projection.push(ProjectionElem::Deref);
+    Some(pointee)
 }
 
 /// A use of the root tag by a loop (`loop_roots`): the root tag is a root, written if any of its
@@ -16424,29 +16554,35 @@ fn is_modifies_wrapper(tcx: TyCtxt, instance: Instance) -> bool {
 }
 
 /// If `instance` is the modifies wrapper of a function's contract (`is_modifies_wrapper`), the
-/// fields of its environment that hold a shared reference to a whole argument of the function: in
-/// the proof of a footprint, the contract macros make the wrapper capture each argument itself,
-/// through a reference to the local that holds it. A field counts if rustc's capture analysis
-/// records it as an immutable borrow, with no projection, of a parameter binding of the function
-/// whose contract it is (`typeck_root_def_id`); the field's index is the capture's
-/// (`closure_captures`, in the order of the environment's fields). Recognized by construction,
-/// not by a name: the closure and its binding come from the macros' expansion, and the binding
-/// that a field captures is a parameter of the function itself.
-fn whole_argument_captures(tcx: TyCtxt, instance: Instance) -> HashSet<usize> {
+/// fields of its environment that hold a reference to a whole argument of the function, each with
+/// whether the reference is unique: in the proof of a footprint, the contract macros make the
+/// wrapper capture each argument itself, through a reference to the local that holds it. A field
+/// counts if rustc's capture analysis records it as a borrow, with no projection, of a parameter
+/// binding of the function whose contract it is (`typeck_root_def_id`), and the borrow is an
+/// immutable one (a shared reference) or a unique immutable one: the reference that rustc builds
+/// for a closure that writes through an argument of reference type without assigning the
+/// argument, whose binding is not `mut`. A mutable borrow (of a `mut` binding that the closure
+/// assigns or borrows mutably) does not count, nor does a capture by value. The field's index is
+/// the capture's (`closure_captures`, in the order of the environment's fields). Recognized by
+/// construction, not by a name: the closure and its binding come from the macros' expansion, and
+/// the binding that a field captures is a parameter of the function itself. Whether the
+/// wrapper's body writes an argument through its field is checked on the body
+/// (`capture_writes`), not taken from the borrow's kind.
+fn whole_argument_captures(tcx: TyCtxt, instance: Instance) -> HashMap<usize, bool> {
     use rustc_hir::PatKind;
     use rustc_middle::hir::place::PlaceBase;
     use rustc_middle::ty::{BorrowKind, UpvarCapture};
     if !is_modifies_wrapper(tcx, instance) {
-        return HashSet::new();
+        return HashMap::new();
     }
     let TyKind::RigidTy(RigidTy::Closure(closure, _)) = instance.ty().kind() else {
-        return HashSet::new();
+        return HashMap::new();
     };
     let closure = rustc_internal::internal(tcx, closure.def_id());
     let (Some(closure), Some(item)) =
         (closure.as_local(), tcx.typeck_root_def_id(closure).as_local())
     else {
-        return HashSet::new();
+        return HashMap::new();
     };
     let params: HashSet<rustc_hir::HirId> = tcx
         .hir_body_owned_by(item)
@@ -16461,32 +16597,43 @@ fn whole_argument_captures(tcx: TyCtxt, instance: Instance) -> HashSet<usize> {
         .iter()
         .enumerate()
         .filter(|(_, capture)| {
-            matches!(capture.info.capture_kind, UpvarCapture::ByRef(BorrowKind::Immutable))
-                && capture.place.projections.is_empty()
+            capture.place.projections.is_empty()
                 && matches!(capture.place.base, PlaceBase::Upvar(_))
                 && params.contains(&capture.get_root_variable())
         })
-        .map(|(field, _)| field)
+        .filter_map(|(field, capture)| match capture.info.capture_kind {
+            UpvarCapture::ByRef(BorrowKind::Immutable) => Some((field, false)),
+            UpvarCapture::ByRef(BorrowKind::UniqueImmutable) => Some((field, true)),
+            _ => None,
+        })
         .collect()
 }
 
-/// The places of a contract's modifies wrapper that hold a shared reference to a whole argument of
-/// the function (`arg_capture_places`).
+/// The places of a contract's modifies wrapper that hold a reference to a whole argument of the
+/// function (`arg_capture_places`).
 #[derive(Clone, Default)]
 struct ArgCaptures {
     /// The fields of the wrapper's environment, its first argument (by value), that hold one
-    /// (`whole_argument_captures`).
+    /// (`whole_argument_captures`) and through which no code of the wrapper writes the argument
+    /// (`capture_writes`).
     fields: HashSet<usize>,
     /// Each local whose every assignment is a copy of one of those fields, with the field's place.
     copies: HashMap<Local, Place>,
+    /// Each local whose every assignment copies a value from an argument through one of those
+    /// fields or their copies, with the place as the environment names it
+    /// (`through_arg_capture`): a pointer the body loads from an argument, without a cast or an
+    /// offset. A use of its pointee is a use of the argument's (see `loop_roots`).
+    loads: HashMap<Local, Place>,
 }
 
 /// The `ArgCaptures` of the modifies wrapper's `body`, from the fields of its environment that
-/// hold a shared reference to a whole argument of the function (`fields`, see
-/// `whole_argument_captures`): those fields, and each local whose every assignment copies one of
-/// them (`deref_copy`, which MIR uses to dereference a capture, or a plain copy) and whose own
-/// memory is never borrowed.
-fn arg_capture_places(body: &MutableBody, fields: HashSet<usize>) -> ArgCaptures {
+/// hold a reference to a whole argument of the function (`fields`, each with whether the
+/// reference is unique, see `whole_argument_captures`): those fields through which no code of
+/// the body writes the argument (`capture_writes`), each local whose every assignment copies one
+/// of them (`deref_copy`, which MIR uses to dereference a capture, or a plain copy) and whose own
+/// memory is never borrowed, and each such local that copies a value from an argument through
+/// them (`ArgCaptures::loads`).
+fn arg_capture_places(body: &MutableBody, fields: HashMap<usize, bool>) -> ArgCaptures {
     if fields.is_empty() {
         return ArgCaptures::default();
     }
@@ -16495,14 +16642,80 @@ fn arg_capture_places(body: &MutableBody, fields: HashSet<usize>) -> ArgCaptures
         place.local == env
             && matches!(
                 place.projection.as_slice(),
-                [ProjectionElem::Field(field, _)] if fields.contains(field)
+                [ProjectionElem::Field(field, _)] if fields.contains_key(field)
             )
     };
-    // For each local written, the capture field it copies, or `None` once some write or borrow
-    // makes it anything else.
+    // A write to the environment, or through it, or a borrow of its own memory (which a
+    // closure's body does not make) rules out its fields.
+    if env_written(body) {
+        return ArgCaptures::default();
+    }
+    let copies = local_copies(body, |place| is_capture(place).then(|| place.clone()));
+    let copies: HashMap<Local, Place> =
+        copies.into_iter().filter_map(|(local, copy)| Some((local, copy?))).collect();
+    let written = capture_writes(body, &fields, &copies);
+    let kept = |place: &Place| {
+        matches!(
+            place.projection.as_slice(),
+            [ProjectionElem::Field(field, _)] if !written.contains(field)
+        )
+    };
+    let copies: HashMap<Local, Place> =
+        copies.into_iter().filter(|(_, place)| kept(place)).collect();
+    let fields: HashSet<usize> =
+        fields.into_keys().filter(|field| !written.contains(field)).collect();
+    let mut captures = ArgCaptures { fields, copies, loads: HashMap::new() };
+    let no_mutated = HashSet::new();
+    captures.loads = local_copies(body, |place| through_arg_capture(place, &captures, &no_mutated))
+        .into_iter()
+        .filter_map(|(local, load)| Some((local, load?)))
+        .collect();
+    captures
+}
+
+/// Whether a statement of the closure body `body` writes a place of its environment (its first
+/// argument), or one that a field of it points to, or borrows the environment's own memory: an
+/// assignment, a call's destination, an output of inline assembly, a `SetDiscriminant`, a
+/// reference or a raw pointer to it.
+fn env_written(body: &MutableBody) -> bool {
+    let env: Local = 1;
+    body.blocks().iter().any(|block| {
+        block.statements.iter().any(|stmt| match &stmt.kind {
+            StatementKind::Assign(lhs, rvalue) => {
+                lhs.local == env
+                    || matches!(rvalue, Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place)
+                        if place.local == env
+                            && !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref)))
+            }
+            StatementKind::SetDiscriminant { place, .. } => place.local == env,
+            _ => false,
+        }) || match &block.terminator.kind {
+            TerminatorKind::Call { destination, .. } => destination.local == env,
+            TerminatorKind::InlineAsm { operands, .. } => operands
+                .iter()
+                .any(|operand| operand.out_place.as_ref().is_some_and(|place| place.local == env)),
+            _ => false,
+        }
+    })
+}
+
+/// For each local of `body` that some statement writes or whose own memory some statement
+/// borrows: the place that `source` gives for what every assignment to the whole local copies
+/// (`deref_copy`, which MIR uses to dereference, or a plain copy), if it gives one, the same one
+/// for every assignment; `None` once some other write of the local's own memory or a borrow of it
+/// makes it anything else: another assignment, an assignment to a projection of it, a call's
+/// destination, an output of inline assembly or a `SetDiscriminant`. A write through a pointer
+/// the local holds (a place with a dereference) does not change the local.
+fn local_copies(
+    body: &MutableBody,
+    source: impl Fn(&Place) -> Option<Place>,
+) -> HashMap<Local, Option<Place>> {
     let mut copies: HashMap<Local, Option<Place>> = HashMap::new();
-    let other = |local: Local, copies: &mut HashMap<Local, Option<Place>>| {
-        copies.insert(local, None);
+    let own = |place: &Place| !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref));
+    let other = |place: &Place, copies: &mut HashMap<Local, Option<Place>>| {
+        if own(place) {
+            copies.insert(place.local, None);
+        }
     };
     for block in body.blocks() {
         for stmt in &block.statements {
@@ -16510,9 +16723,9 @@ fn arg_capture_places(body: &MutableBody, fields: HashSet<usize>) -> ArgCaptures
                 StatementKind::Assign(lhs, rvalue) => {
                     let copied = match rvalue {
                         Rvalue::CopyForDeref(place) | Rvalue::Use(Operand::Copy(place), _)
-                            if lhs.projection.is_empty() && is_capture(place) =>
+                            if lhs.projection.is_empty() =>
                         {
-                            Some(place.clone())
+                            source(place)
                         }
                         _ => None,
                     };
@@ -16521,43 +16734,221 @@ fn arg_capture_places(body: &MutableBody, fields: HashSet<usize>) -> ArgCaptures
                             copies.insert(lhs.local, Some(place));
                         }
                         (Some(place), Some(Some(known))) if *known == place => {}
-                        _ => other(lhs.local, &mut copies),
+                        _ => other(lhs, &mut copies),
                     }
                     // A borrow of a local's own memory (not of what it points to).
-                    if let Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place) = rvalue
-                        && !place.projection.iter().any(|e| matches!(e, ProjectionElem::Deref))
-                    {
-                        other(place.local, &mut copies);
+                    if let Rvalue::Ref(_, _, place) | Rvalue::AddressOf(_, place) = rvalue {
+                        other(place, &mut copies);
                     }
                 }
-                StatementKind::SetDiscriminant { place, .. } => other(place.local, &mut copies),
+                StatementKind::SetDiscriminant { place, .. } => other(place, &mut copies),
                 _ => {}
             }
         }
         match &block.terminator.kind {
-            TerminatorKind::Call { destination, .. } => other(destination.local, &mut copies),
+            TerminatorKind::Call { destination, .. } => other(destination, &mut copies),
             TerminatorKind::InlineAsm { operands, .. } => {
                 for operand in operands {
                     if let Some(place) = &operand.out_place {
-                        other(place.local, &mut copies);
+                        other(place, &mut copies);
                     }
                 }
             }
             _ => {}
         }
     }
-    // A write or borrow of the environment's own memory (which a closure's body does not make)
-    // rules out its fields.
-    if copies.contains_key(&env) {
-        return ArgCaptures::default();
+    copies
+}
+
+/// What a place of the modifies wrapper is, relative to a field of its environment that holds a
+/// reference to a whole argument (`capture_place`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CapturePlace {
+    /// The field itself, or a local that copies it.
+    Reference,
+    /// The argument's own memory: the reference's pointee, with no dereference below it.
+    Argument,
+    /// Memory that a pointer in the argument points to.
+    Below,
+}
+
+/// The field of the wrapper's environment that `place` reaches an argument through, directly
+/// or through one of its `copies`, with what `place` is relative to it (`CapturePlace`).
+fn capture_place(place: &Place, copies: &HashMap<Local, Place>) -> Option<(usize, CapturePlace)> {
+    let env: Local = 1;
+    let (field, rest) = match place.projection.as_slice() {
+        [ProjectionElem::Field(field, _), rest @ ..] if place.local == env => (*field, rest),
+        rest if place.local != env => match copies.get(&place.local)?.projection.as_slice() {
+            [ProjectionElem::Field(field, _)] => (*field, rest),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let kind = match rest {
+        [ProjectionElem::Deref, below @ ..] => {
+            if below.iter().any(|e| matches!(e, ProjectionElem::Deref)) {
+                CapturePlace::Below
+            } else {
+                CapturePlace::Argument
+            }
+        }
+        _ => CapturePlace::Reference,
+    };
+    Some((field, kind))
+}
+
+/// The fields among `fields` (the modifies wrapper's references to whole arguments, each with
+/// whether it is unique, `whole_argument_captures`) through which the wrapper's `body` may write
+/// the argument, which `arg_capture_places` leaves out. A loop's roots read an argument through
+/// its field as the value that the argument has at the loop's head (`loop_roots`), which needs
+/// that no code of the loop writes it. Through a shared reference, no code writes the argument
+/// without undefined behavior, which the checks report; through a unique one, any pointer
+/// derived from the reference may. So a field is left out if the argument's own memory, through
+/// the field or one of its `copies`, is written, mutably borrowed or moved anywhere in the body;
+/// and, for a unique reference, if the argument's memory is borrowed raw (but where nothing reads
+/// the pointer: the macros' `let _ = &raw const x;`, see `capture_whole_arguments`), or if the
+/// field or a local that copies it is used other than by those copies (`copies`, whose every
+/// assignment copies the field) and through a dereference: a move or a copy of the reference
+/// itself, which other code could write the argument through. Shared reborrows and reads of the
+/// argument stay: no code writes through a shared reference without undefined behavior.
+fn capture_writes(
+    body: &MutableBody,
+    fields: &HashMap<usize, bool>,
+    copies: &HashMap<Local, Place>,
+) -> HashSet<usize> {
+    struct Mentions(HashMap<Local, usize>);
+    impl MirVisitor for Mentions {
+        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+            if !matches!(stmt.kind, StatementKind::StorageLive(_) | StatementKind::StorageDead(_)) {
+                self.super_statement(stmt, location);
+            }
+        }
+        fn visit_var_debug_info(&mut self, _: &rustc_public::mir::VarDebugInfo) {}
+        fn visit_local(&mut self, local: &Local, _: PlaceContext, _: Location) {
+            *self.0.entry(*local).or_default() += 1;
+        }
     }
-    let copies = copies.into_iter().filter_map(|(local, copy)| Some((local, copy?))).collect();
-    ArgCaptures { fields, copies }
+    struct Scan<'a> {
+        fields: &'a HashMap<usize, bool>,
+        copies: &'a HashMap<Local, Place>,
+        mentions: HashMap<Local, usize>,
+        /// Whether the statement being visited is the assignment of one of the copies.
+        copy_stmt: bool,
+        /// The local that the statement being visited assigns as a whole, if any.
+        dest: Option<Local>,
+        written: HashSet<usize>,
+    }
+    impl Scan<'_> {
+        /// The field of `place` if it is one of `kinds` relative to it (`capture_place`).
+        fn field(&self, place: &Place, kinds: &[CapturePlace]) -> Option<usize> {
+            capture_place(place, self.copies)
+                .filter(|(field, kind)| self.fields.contains_key(field) && kinds.contains(kind))
+                .map(|(field, _)| field)
+        }
+        fn unique(&self, field: usize) -> bool {
+            self.fields.get(&field) == Some(&true)
+        }
+    }
+    impl MirVisitor for Scan<'_> {
+        fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+            (self.copy_stmt, self.dest) = match &stmt.kind {
+                StatementKind::Assign(lhs, rvalue) if lhs.projection.is_empty() => (
+                    matches!(
+                        rvalue,
+                        Rvalue::CopyForDeref(place) | Rvalue::Use(Operand::Copy(place), _)
+                            if self.copies.get(&lhs.local) == Some(place)
+                    ),
+                    Some(lhs.local),
+                ),
+                _ => (false, None),
+            };
+            self.super_statement(stmt, location);
+            (self.copy_stmt, self.dest) = (false, None);
+        }
+        fn visit_terminator(&mut self, term: &Terminator, location: Location) {
+            (self.copy_stmt, self.dest) = (false, None);
+            self.super_terminator(term, location);
+        }
+        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+            match rvalue {
+                // A raw pointer to the argument (or to the reference): through a unique
+                // reference, code may write the argument through it, unless nothing reads it.
+                Rvalue::AddressOf(kind, place) => {
+                    let unread = *kind == RawPtrKind::Const
+                        && self.dest.is_some_and(|dest| self.mentions.get(&dest) == Some(&1));
+                    if let Some(field) =
+                        self.field(place, &[CapturePlace::Argument, CapturePlace::Reference])
+                        && self.unique(field)
+                        && !unread
+                    {
+                        self.written.insert(field);
+                    }
+                }
+                // A copy of a unique reference that is not one of the copies.
+                Rvalue::CopyForDeref(place) => {
+                    if let Some(field) = self.field(place, &[CapturePlace::Reference])
+                        && self.unique(field)
+                        && !self.copy_stmt
+                    {
+                        self.written.insert(field);
+                    }
+                }
+                _ => {}
+            }
+            self.super_rvalue(rvalue, location);
+        }
+        fn visit_operand(&mut self, operand: &Operand, location: Location) {
+            match operand {
+                Operand::Copy(place) | Operand::Move(place) => {
+                    // A move of the argument.
+                    if matches!(operand, Operand::Move(_))
+                        && let Some(field) = self.field(place, &[CapturePlace::Argument])
+                    {
+                        self.written.insert(field);
+                    }
+                    // A move or copy of a unique reference, but by one of the copies.
+                    if let Some(field) = self.field(place, &[CapturePlace::Reference])
+                        && self.unique(field)
+                        && !self.copy_stmt
+                    {
+                        self.written.insert(field);
+                    }
+                }
+                _ => {}
+            }
+            self.super_operand(operand, location);
+        }
+        fn visit_place(&mut self, place: &Place, ptx: PlaceContext, _: Location) {
+            // A write or a mutable borrow of the argument: an assignment, a call's destination,
+            // an output of inline assembly, a `SetDiscriminant`, a drop, `&mut` or `&raw mut`.
+            if ptx.is_mutating()
+                && let Some(field) = self.field(place, &[CapturePlace::Argument])
+            {
+                self.written.insert(field);
+            }
+        }
+    }
+    let mut mentions = Mentions(HashMap::new());
+    for block in body.blocks() {
+        mentions.visit_basic_block(block);
+    }
+    let mut scan = Scan {
+        fields,
+        copies,
+        mentions: mentions.0,
+        copy_stmt: false,
+        dest: None,
+        written: HashSet::new(),
+    };
+    for block in body.blocks() {
+        scan.visit_basic_block(block);
+    }
+    scan.written
 }
 
 /// If `ptr`, a place a tag is loaded from, is in an argument of a function that a loop of the
-/// function's modifies wrapper reaches through the wrapper's shared reference to it
-/// (`ArgCaptures`): the place as the environment names it, which the loop's head can evaluate. That
+/// function's modifies wrapper reaches through the wrapper's reference to it (`ArgCaptures`):
+/// the place as the environment names it, which the loop's head can evaluate. That
 /// is a capture field of the environment, or a copy of one, dereferenced once, and below it no
 /// dereference, enum variant or index; the loop does not change the environment directly (see
 /// `loop_roots`).
@@ -17124,6 +17515,193 @@ fn stub_havoc_complete(tcx: TyCtxt, body: &Body, checks: ValueChecks) -> bool {
     })
 }
 
+/// Whether a call of `def` with the type argument `ty` is the release of a `frees` argument that
+/// a footprint stub's tail makes (`::core::mem::drop` of the saved `Box`): `core::mem::drop` of a
+/// `Box<T>` of the global allocator whose `T` is sized and needs no drop, the sources the lowering
+/// of `frees` items accepts (`footprint_actions`), whose drop glue only deallocates.
+fn is_frees_release(tcx: TyCtxt, def: FnDef, ty: Option<Ty>) -> bool {
+    let Some(ty) = ty else { return false };
+    if !matches!(def.name().as_str(), "core::mem::drop" | "std::mem::drop") {
+        return false;
+    }
+    let kind = ty.kind();
+    let Some(RigidTy::Adt(adt, args)) = kind.rigid() else { return false };
+    if !adt.is_box() {
+        return false;
+    }
+    let Some(pointee) = args.0.first().and_then(|arg| arg.ty()) else { return false };
+    let internal = rustc_internal::internal(tcx, ty);
+    let pointee = rustc_internal::internal(tcx, *pointee);
+    let env = TypingEnv::fully_monomorphized();
+    internal.is_box_global(tcx) && pointee.is_sized(tcx, env) && !pointee.needs_drop(tcx, env)
+}
+
+/// What a footprint function has, in its body or a function it may call, that no stub theorem
+/// covers together with the items of the ungated mode's lifted classes (`fp_combination`).
+const FP_COMBINED_LOOP: u8 = 1;
+const FP_COMBINED_ALIAS: u8 = 2;
+const FP_COMBINED_RECURSION: u8 = 4;
+/// A call that the scan cannot follow, which may reach any of them.
+const FP_COMBINED_UNKNOWN: u8 = 8;
+/// Their names, for the gate's message (`fp_combined_gate_msg`).
+const FP_COMBINED_NAMES: [(u8, &str); 4] = [
+    (FP_COMBINED_LOOP, "a loop with a contract"),
+    (FP_COMBINED_ALIAS, "a `kani::alias` predicate"),
+    (FP_COMBINED_RECURSION, "recursion"),
+    (FP_COMBINED_UNKNOWN, "a call that the checks cannot follow, such as one through a pointer"),
+];
+/// The most bodies `fp_combined_features` reads before it answers that it found everything.
+const MAX_COMBINED_SCAN_BODIES: usize = 4096;
+/// The unit of a `frees` item (`FP_UNIT_FREE` of the library) and the kinds of a stub's keep that
+/// keep the tag of another pointer (`KIND_SAME_SRC` and `KIND_SAME_RET` of the macros).
+const FP_ITEM_UNIT_FREE: u8 = 4;
+const FP_KEEP_KIND_SAME_SRC: u8 = 2;
+const FP_KEEP_KIND_SAME_RET: u8 = 3;
+
+/// Whether `start`, the function of a footprint, or a function it may call, has a loop with a
+/// contract (the registration of its invariant, `FP_COMBINED_LOOP`) or calls a `kani::alias`
+/// predicate (`FP_COMBINED_ALIAS`), including in the invariants, which are closures that the
+/// registration of each loop takes. A call that the scan cannot follow (through a function pointer
+/// or a `dyn` method, or that does not resolve), an explicit tail call, and a scan of more than
+/// `MAX_COMBINED_SCAN_BODIES` bodies may reach any of them (`FP_COMBINED_UNKNOWN`).
+fn fp_combined_features(tcx: TyCtxt, start: Instance) -> u8 {
+    let mut found = 0;
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let mut work = vec![start];
+    while let Some(instance) = work.pop() {
+        if !seen.insert(instance) {
+            continue;
+        }
+        if seen.len() > MAX_COMBINED_SCAN_BODIES {
+            return found | FP_COMBINED_UNKNOWN;
+        }
+        if is_loop_contract_register_fn(instance) {
+            found |= FP_COMBINED_LOOP;
+            work.extend(instance.args().0.iter().filter_map(
+                |arg| match arg.ty()?.kind().rigid()? {
+                    RigidTy::Closure(def, args) => {
+                        Instance::resolve_closure(*def, args, ClosureKind::Fn).ok()
+                    }
+                    _ => None,
+                },
+            ));
+            continue;
+        }
+        match KaniFunction::try_from(instance) {
+            Ok(KaniFunction::Model(KaniModel::AliasUsableRd | KaniModel::AliasUsableWr)) => {
+                found |= FP_COMBINED_ALIAS;
+                continue;
+            }
+            Ok(KaniFunction::Hook(_) | KaniFunction::Intrinsic(_)) => continue,
+            _ => {}
+        }
+        if instance.is_foreign_item() {
+            continue;
+        }
+        if !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
+            || has_explicit_tail_call(tcx, instance)
+        {
+            return found | FP_COMBINED_UNKNOWN;
+        }
+        let Some(body) = instance.body() else { continue };
+        for block in &body.blocks {
+            match &block.terminator.kind {
+                TerminatorKind::Call { func, .. } => {
+                    match func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned()) {
+                        Some(RigidTy::FnDef(def, _)) if def.as_intrinsic().is_some() => {}
+                        Some(RigidTy::FnDef(def, args)) => match Instance::resolve(def, &args) {
+                            Ok(callee) => work.push(callee),
+                            Err(_) => return found | FP_COMBINED_UNKNOWN,
+                        },
+                        _ => return found | FP_COMBINED_UNKNOWN,
+                    }
+                }
+                TerminatorKind::Drop { place, .. } => match place.ty(body.locals()) {
+                    Ok(ty) => work.push(Instance::resolve_drop_in_place(ty)),
+                    Err(_) => return found | FP_COMBINED_UNKNOWN,
+                },
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Whether `owner`, the function of a footprint, or a function it may call or drop, makes a call
+/// that the checks cannot follow (`FP_COMBINED_UNKNOWN` of `fp_combined_features`): through a
+/// function pointer, also inside the shims of `<fn(..) as Fn*>`, of a `dyn` method or the drop of
+/// a trait object, an explicit tail call, or one past the scan's limit. The search for recursion
+/// (`find_reentry_path`) adds no edge for such a call, which may reach the function again, and the
+/// function's proof covers no caller whose call makes it: Kani's harnesses cannot generate a
+/// function pointer, so a proof verifies only with runs that never call through one. Such a stub
+/// counts as one of a function that may call itself (`FpStub::owner_recursive`).
+fn fp_call_unresolved(tcx: TyCtxt, owner: Instance) -> bool {
+    fp_combined_features(tcx, owner) & FP_COMBINED_UNKNOWN != 0
+}
+
+/// The kinds of the items of the ungated mode's lifted classes among a stub's actions, as the bits
+/// of the exclusion list's names (`FP_EXCLUSIONS`): a static source (1), a `frees` item (2), and
+/// keeps (4), with a `same(src)` keep (16) or a `same(ret...)` keep (32) by the stub keep's kind.
+fn fp_lifted_kinds<'a>(actions: impl Iterator<Item = &'a Action>) -> u16 {
+    actions.fold(0, |kinds, action| {
+        kinds
+            | match action {
+                Action::FpItem { static_source, unit, .. } => {
+                    (if *static_source { 1 } else { 0 })
+                        | (if *unit == FP_ITEM_UNIT_FREE { 2 } else { 0 })
+                }
+                Action::FpKeep { kind, .. } => {
+                    4 | match *kind {
+                        FP_KEEP_KIND_SAME_SRC => 16,
+                        FP_KEEP_KIND_SAME_RET => 32,
+                        _ => 0,
+                    }
+                }
+                _ => 0,
+            }
+    })
+}
+
+/// What `stub`'s function has that no stub theorem covers together with its items of the lifted
+/// classes (`FP_COMBINED_*`), or 0 if it has no such item: the stub then keeps its gate.
+fn fp_combination(stub: &FpStub) -> u8 {
+    if stub.lifted_kinds == 0 {
+        return 0;
+    }
+    // A call that the checks cannot follow also makes the stub's function count as recursive
+    // (`fp_call_unresolved`): the message then names that call, not recursion.
+    let recursive = stub.owner_recursive && stub.owner_combined & FP_COMBINED_UNKNOWN == 0;
+    stub.owner_combined | if recursive { FP_COMBINED_RECURSION } else { 0 }
+}
+
+/// The gate's message for a stub whose items of the lifted classes (`kinds`, the bits of
+/// `FP_EXCLUSIONS`) meet what no stub theorem covers together with them (`features`).
+fn fp_combined_gate_msg(kinds: u16, features: u8) -> String {
+    fn list(names: Vec<&str>) -> String {
+        match names.split_last() {
+            Some((last, [])) => last.to_string(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => "an item the ungated mode lifted".to_string(),
+        }
+    }
+    let kinds = list(
+        FP_EXCLUSIONS.iter().filter(|(bit, _)| kinds & bit != 0).map(|(_, name)| *name).collect(),
+    );
+    let features = list(
+        FP_COMBINED_NAMES
+            .iter()
+            .filter(|(bit, _)| features & bit != 0)
+            .map(|(_, name)| *name)
+            .collect(),
+    );
+    format!(
+        "Footprint stub used: the aliasing checks rely on a function's footprint here, and the \
+         ungated mode does not lift the gate of a footprint with {kinds} in a function with \
+         {features} (in its body or a function it calls), whose stubs are not proved sound yet \
+         (the footprint gate)"
+    )
+}
+
 /// Whether the clauses of a contract's replacement `body` (a footprint stub) may cut or change
 /// the caller's executions, which the real program, which never runs them, would not see: its
 /// preconditions, postconditions, and everything they call or drop, transitively, may
@@ -17219,6 +17797,17 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                     }
                     let ty = fn_args.0.first().and_then(|arg| arg.ty()).copied();
                     let span = block.terminator.source_info.span;
+                    // The stub's release of a `frees` argument, which the contract macros wrote in
+                    // the replacement itself (`stub_tail`: `drop` of the saved `Box`): no clause,
+                    // but the deallocation the footprint declares, which the stub's replay of the
+                    // item checks (`theorem_stub_sound_d`'s release). Its drop glue frees the
+                    // allocation of a `Box` of the global allocator whose pointee is sized and
+                    // needs no drop (the only `frees` source the lowering accepts), through
+                    // `__rust_dealloc` alone, Kani's C model, whose only assumptions follow the
+                    // assertions of the same conditions: a failure is reported, not a silent cut.
+                    if root && from_kani_macros(tcx, span) && is_frees_release(tcx, def, ty) {
+                        continue;
+                    }
                     match KaniFunction::try_from(def) {
                         Ok(KaniFunction::Hook(KaniHook::Assume)) => return true,
                         // The stub's own assumption of its postconditions, and nothing that user
@@ -17248,6 +17837,16 @@ fn stub_clause_effects(tcx: TyCtxt, body: &Body) -> bool {
                                 && from_kani_macros(tcx, span)
                                 && ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0))
                             {
+                                continue;
+                            }
+                            return true;
+                        }
+                        // The replacement's own havoc of a target of thin raw pointers
+                        // (`write_any_raw`, every bit pattern of the pointers, as `AnyRaw` gives a
+                        // result), which a `stores` place needs: only where the contract macros
+                        // wrote it.
+                        Ok(KaniFunction::Model(KaniModel::WriteAnyRaw)) => {
+                            if root && from_kani_macros(tcx, span) {
                                 continue;
                             }
                             return true;
@@ -17965,7 +18564,8 @@ fn clause_hook_pure(hook: KaniHook) -> bool {
         | KaniHook::SliceValidityAssume
         | KaniHook::InitContracts
         | KaniHook::AliasingShadowDecl
-        | KaniHook::AliasingShadowSet => false,
+        | KaniHook::AliasingShadowSet
+        | KaniHook::HavocStatics => false,
     }
 }
 
@@ -18163,61 +18763,6 @@ fn fp_owner_instance(
     .map(rustc_internal::stable)
 }
 
-/// Whether running `start` may run a loop with a contract (for `FP_EXCLUDE_LOOP`): `start`, or a
-/// function it may call or drop, registers a loop's contract. It reads the bodies as rustc gives
-/// them, and answers yes beyond `MAX_LOOP_SCAN_BODIES` of them. Calls it cannot resolve (through a
-/// function pointer or `dyn`) are not followed: in the proof of a footprint they fail as undecided
-/// (the harness chose the callee), so the proof that the ungated mode requires does not verify.
-/// Functions without a body (foreign ones, Kani's hooks and intrinsics) register no loop contract.
-fn may_run_loop_contract(tcx: TyCtxt, start: Instance) -> bool {
-    let mut seen: HashSet<Instance> = HashSet::new();
-    let mut work = vec![start];
-    while let Some(instance) = work.pop() {
-        if !seen.insert(instance) {
-            continue;
-        }
-        if seen.len() > MAX_LOOP_SCAN_BODIES || is_loop_contract_register_fn(instance) {
-            return true;
-        }
-        if matches!(
-            KaniFunction::try_from(instance),
-            Ok(KaniFunction::Hook(_) | KaniFunction::Intrinsic(_))
-        ) || instance.is_foreign_item()
-            || !matches!(instance.kind, InstanceKind::Item | InstanceKind::Shim)
-        {
-            continue;
-        }
-        // A body that rustc_public cannot convert (an explicit tail call) may: codegen reports it.
-        if has_explicit_tail_call(tcx, instance) {
-            return true;
-        }
-        let Some(body) = instance.body() else { continue };
-        for block in &body.blocks {
-            match &block.terminator.kind {
-                TerminatorKind::Call { func, .. } => {
-                    if let Some(RigidTy::FnDef(def, args)) =
-                        func.ty(body.locals()).ok().and_then(|ty| ty.kind().rigid().cloned())
-                        && def.as_intrinsic().is_none()
-                        && let Ok(callee) = Instance::resolve(def, &args)
-                    {
-                        work.push(callee);
-                    }
-                }
-                TerminatorKind::Drop { place, .. } => {
-                    if let Ok(ty) = place.ty(body.locals()) {
-                        work.push(Instance::resolve_drop_in_place(ty));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
-/// The most bodies `may_run_loop_contract` reads before it answers yes.
-const MAX_LOOP_SCAN_BODIES: usize = 4096;
-
 /// Whether Kani's `Arbitrary` value of `ty` (or of its elements, for a slice) can be every value
 /// of the type: Kani's own implementations for scalars, and arrays, slices, tuples, `Option` and
 /// `Result` of such. User implementations, derived ones included, are not known to be. With
@@ -18267,9 +18812,11 @@ enum ValueCheck {
 /// The check of values of type `ty` (sized) that a footprint stub's gate can rely on (`ValueCheck`).
 /// With `lengths`, a slice reference counts as exact: the check of an argument's value comes with
 /// the check of the length of each of its slice references, at their own paths (`FpArgLenValid`).
+/// A value that holds a function pointer is unknown (`holds_fn_pointer`).
 fn value_check(tcx: TyCtxt, ty: Ty, lengths: bool) -> ValueCheck {
     if !ty.layout().is_ok_and(|layout| layout.shape().is_sized())
         || !validity_exact(tcx, ty, 0, lengths)
+        || holds_fn_pointer(tcx, ty, 0)
     {
         return ValueCheck::Unknown;
     }
@@ -18282,6 +18829,43 @@ fn value_check(tcx: TyCtxt, ty: Ty, lengths: bool) -> ValueCheck {
         Ok(reqs) if reqs.is_empty() => ValueCheck::None,
         Ok(_) => ValueCheck::Exact,
         Err(_) => ValueCheck::Unknown,
+    }
+}
+
+/// Whether a value of `ty` holds a function pointer: in a field of a struct, an enum's variant or
+/// a union, an element, or a closure's capture, not behind a pointer (the gate checks a pointee's
+/// value at its own type). No harness can generate a function pointer (Kani has no
+/// `kani::Arbitrary` for one), so a footprint's proof covers none of the function pointers that a
+/// caller may pass: a body that reads one, to call it or only to test it, may then do what none of
+/// the proof's runs did. The gate takes such a value as unknown (`value_check`), and the stub
+/// stays gated. Past a depth of 16 it answers yes.
+fn holds_fn_pointer<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty, depth: usize) -> bool {
+    use rustc_middle::ty::TyKind as K;
+    if depth > 16 {
+        return true;
+    }
+    let internal = rustc_internal::internal(tcx, ty);
+    let typing_env = TypingEnv::fully_monomorphized();
+    let stable = |field_ty: Unnormalized<'tcx, rustc_middle::ty::Ty<'tcx>>| {
+        rustc_internal::stable(tcx.normalize_erasing_regions(typing_env, field_ty))
+    };
+    match internal.kind() {
+        K::FnPtr(..) => true,
+        K::Array(elem, _) | K::Slice(elem) | K::Pat(elem, _) => {
+            holds_fn_pointer(tcx, stable(Unnormalized::new(elem)), depth + 1)
+        }
+        K::Tuple(fields) => fields
+            .iter()
+            .any(|field| holds_fn_pointer(tcx, stable(Unnormalized::new(field)), depth + 1)),
+        K::Closure(_, args) => args
+            .as_closure()
+            .upvar_tys()
+            .iter()
+            .any(|field| holds_fn_pointer(tcx, stable(Unnormalized::new(field)), depth + 1)),
+        K::Adt(def, args) => def
+            .all_fields()
+            .any(|field| holds_fn_pointer(tcx, stable(field.ty(tcx, args)), depth + 1)),
+        _ => false,
     }
 }
 

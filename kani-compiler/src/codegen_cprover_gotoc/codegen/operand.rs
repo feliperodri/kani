@@ -517,6 +517,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
 
     /// Generate a goto expression for a pointer to a static or thread-local variable.
     fn codegen_instance_pointer(&mut self, instance: Instance, is_thread_local: bool) -> Expr {
+        // Where the symbol comes from: a static of the program (`reserved_name_statics`).
+        self.static_instances.insert(instance.mangled_name().into(), instance);
         let sym = self.ensure(instance.mangled_name(), |ctx, name| {
             // Rust has a notion of "extern static" variables. These are in an "extern" block,
             // and so aren't initialized in the current codegen unit. For example (from std):

@@ -1,0 +1,5 @@
+Failed Checks: Kani's aliasing checks cannot check this proof of a footprint: the static `__CPROVER_user_flag` is exported under a name the verifier reserves (`__CPROVER`), which no havoc of the statics gives the values a caller may leave in it
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_peek`
+Verification failed for - caller
+Verification failed for - check_peek
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

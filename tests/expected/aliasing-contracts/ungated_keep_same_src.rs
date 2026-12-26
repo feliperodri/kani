@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options -Z aliasing-footprints-ungated --cbmc-args --object-bits 12
 
-//! The ungated mode's exclusion list: a `same(src)` keep, which the stub soundness proof does not
-//! have (its keeps are new borrows).
+//! A `same(src)` keep, off the ungated mode's exclusion list: the stub passes its
+//! gate, and the driver's record keeps the caller GATED, because the proof's harness is not the
+//! generated pointer harness (`ungated_keep_same_src_verified` has one).
 
 #[kani::footprint(returns(same(p)))]
 #[kani::ensures(|q: &*mut u8| *q == p)]

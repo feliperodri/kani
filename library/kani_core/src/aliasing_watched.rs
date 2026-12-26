@@ -1159,23 +1159,32 @@ macro_rules! kani_aliasing_watched {
         /// does not change, and may write through them if `is_write` (see
         /// `aliasing_loop_root_tag`). Its accesses are local to the slots of its `below`, and
         /// foreign to the others; a write through a descendant may be local to the descendants
-        /// of those slots. An access through the unknown tag stops the execution, and one through
-        /// a reference into another allocation never reaches the tracked byte, so they add
-        /// nothing; one through a pointer created from an integer, or a reference of a wildcard
-        /// tree, may be foreign to any slot.
+        /// of those slots, but only to the slots of `below` if every use of the root is exact
+        /// (`exact`: an access inside the pointee through the pointer itself or through reborrows
+        /// of such places, which the compiler's `loop_roots` computes). An access through the
+        /// unknown tag stops the execution, and one through a reference into another allocation
+        /// never reaches the tracked byte, so they add nothing; one through a pointer created
+        /// from an integer, or a reference of a wildcard tree, may be foreign to any slot.
         #[kanitool::fn_marker = "WatchedLoopRootTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watched_aliasing_loop_root_tag")]
-        fn watched_aliasing_loop_root_tag(tag: u8, is_write: bool) {
+        fn watched_aliasing_loop_root_tag(tag: u8, is_write: bool, exact: bool) {
             let (below, every, actives) = wrun!(m, s, {
                 if tag == m::WATCHED_UNKNOWN_TAG || tag == m::WATCHED_OTHER_TAG {
                     return;
                 }
                 let below = m::watched_loop_root_below(s, tag);
-                // A write through the root tag (direct accesses, and the statics a callee may
-                // access) may be local to any tag in the tag-table monitor, which this follows; so
-                // may one through a `Cell` of the root (`WATCHED_ROOT_CELL_TAG`), whose alias
-                // there is the root.
-                let actives = if tag == m::WATCHED_ROOT_TAG || tag == m::WATCHED_ROOT_CELL_TAG {
+                // A write through the root's pointer, or through a tag the loop creates from it,
+                // is a local access exactly for the slots above it (`below`) and for the tags
+                // created from it, which the next head drops; a slot filled before the loop and
+                // below the root is written locally only through a pointer of its own, which is
+                // then a root of its own. So an exact root may activate only `below` (nothing for
+                // the root tag). Otherwise a write through the root tag (direct accesses, and the
+                // statics a callee may access) may be local to any tag in the tag-table monitor,
+                // which this follows; so may one through a `Cell` of the root
+                // (`WATCHED_ROOT_CELL_TAG`), whose alias there is the root.
+                let actives = if exact {
+                    below
+                } else if tag == m::WATCHED_ROOT_TAG || tag == m::WATCHED_ROOT_CELL_TAG {
                     m::WATCHED_ALL_SLOTS
                 } else {
                     m::watched_holders(s, below)
@@ -1205,11 +1214,16 @@ macro_rules! kani_aliasing_watched {
         /// byte, and the root adds nothing.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedLoopRootPtrModel"]
-        fn watched_aliasing_loop_root_ptr<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+        fn watched_aliasing_loop_root_ptr<T: MetaSized>(
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            exact: bool,
+        ) {
             let obj = super::mem::pointer_object(ptr as *const u8);
             let tracked = wrun!(m, s, { s.tracked_object_id });
             if obj == tracked {
-                watched_aliasing_loop_root_tag(tag, is_write);
+                watched_aliasing_loop_root_tag(tag, is_write, exact);
             }
         }
 
@@ -1219,7 +1233,12 @@ macro_rules! kani_aliasing_watched {
         /// iteration ends covers the rest).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedLoopRootRangeModel"]
-        fn watched_aliasing_loop_root_range<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+        fn watched_aliasing_loop_root_range<T: MetaSized>(
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            exact: bool,
+        ) {
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);
             let covers = match super::mem::checked_size_of_raw(ptr) {
@@ -1230,7 +1249,7 @@ macro_rules! kani_aliasing_watched {
                 None => obj == wrun!(m, s, { s.tracked_object_id }),
             };
             if covers {
-                watched_aliasing_loop_root_tag(tag, is_write);
+                watched_aliasing_loop_root_tag(tag, is_write, exact);
             }
         }
 

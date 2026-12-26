@@ -1044,7 +1044,10 @@ macro_rules! kani_aliasing_watched_monitor_m {
             v_unknown_exposed: bool,
         ) -> bool {
             let keep = e.chosen;
-            let valid = keep & e.valid & (v_valid | writers | common);
+            // A Reserved slot with interior mutability that no write of the loop is local to
+            // (`rim_kept`, read from `e` only) stays valid, as in `watched_slot_loop_head`.
+            let rim_kept = e.interior & !e.active & !e.frozen & !may_activate;
+            let valid = keep & e.valid & (v_valid | writers | common | rim_kept);
             let active = keep & (e.active | (v_active & may_activate));
             let frozen = keep & (e.frozen | (v_frozen & !common));
             let conflicted = keep & (e.conflicted | (v_conflicted & e.protected & !common));
@@ -1089,7 +1092,9 @@ macro_rules! kani_aliasing_watched_monitor_m {
                 | (e.valid & e.frozen & s.valid & s.frozen)
                 | (e.valid & !e.frozen & e.active & x_active)
                 | (e.valid & !e.frozen & !e.active & (x_same_reserved | (!e.conflicted & x_active)));
-            let lost = writers & e.valid & !s.valid;
+            // The head kept valid the writers and `rim_kept` (`watched_loop_head`).
+            let rim_kept = e.interior & !e.active & !e.frozen & !may_activate;
+            let lost = (writers | rim_kept) & e.valid & !s.valid;
             let activated =
                 !may_activate & e.valid & !e.frozen & !e.active & s.valid & (s.frozen | s.active);
             // A protected slot no access of the loop at the tracked byte is local to does not

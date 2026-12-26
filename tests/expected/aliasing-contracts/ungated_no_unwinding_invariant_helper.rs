@@ -5,7 +5,8 @@
 //! With `--no-unwinding-checks`, a loop invariant of the footprint function calls a helper whose
 //! loop (no contract) runs past the unwind bound where `v > 3`: the bound cuts those executions, in
 //! which the body has undefined behavior (Miri: UB in `main`, which passes `7`). The caller of the
-//! stub does not verify: its gate checks fail (GATED).
+//! stub does not verify: the run turned off unwinding checks, so the ungated mode counts no footprint
+//! proof from it (GATED), although the loop with a contract alone would not keep the gate closed.
 
 #![cfg_attr(kani, feature(stmt_expr_attributes, proc_macro_hygiene))]
 #![allow(unused)]

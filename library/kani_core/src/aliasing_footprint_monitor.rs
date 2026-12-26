@@ -506,18 +506,118 @@ macro_rules! kani_aliasing_footprint_monitor {
             (a & !n) | (i & f & !a) | (i & !v & !a) == 0
         }
 
-        /// Loops (`usable`): whether every filled slot above the pointer tagged `tag` allows a
-        /// local access (a write if `is_write`): not Disabled, and for a write not Frozen and not
-        /// protected and conflicted. Tags outside the allocation's own tree have no slot above
-        /// them that the checks know: true.
+        /// Loops (`usable`): whether every filled slot `W` or `T` above the pointer tagged `tag`
+        /// allows a local access (a write if `is_write`): not Disabled, and for a write not Frozen
+        /// and not protected and conflicted. Tags outside the allocation's own tree have no slot
+        /// above them that the checks know: true. Like every clause of a loop, it reads only `W`
+        /// and `T`, not the exposure slots, which the proof's model of a loop does not have: the
+        /// head assumes no more than the latches check.
         #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_usable"))]
         pub fn watched_fp_usable(s: &WatchedState, tag: u8, is_write: bool) -> bool {
-            let below = watched_below(tag) & s.chosen;
+            let below = watched_below(tag) & s.chosen & 3;
             let wm: u8 = if is_write { 0xFF } else { 0 };
             let bad = (below & !s.valid)
                 | (wm & below & s.valid & s.frozen)
                 | (wm & below & s.protected & s.conflicted);
             !watched_fp_own_tag(s, tag) | (bad == 0)
+        }
+
+        /// `kani::alias::on_path` (`fp_alias_value`): whether every filled slot `W` or `T` that is
+        /// not Disabled is above the pointer tagged `tag`. Like the other clauses of a loop it
+        /// reads only `W` and `T`, not the exposure slots (`watched_fp_usable`).
+        #[cfg_attr(
+            not(verus_keep_ghost),
+            unsafe(export_name = "__VERIFIER_kani_watchedfp_on_path")
+        )]
+        pub fn watched_fp_on_path(s: &WatchedState, tag: u8) -> bool {
+            s.chosen & s.valid & !watched_below(tag) & 3 == 0
+        }
+
+        /// `kani::alias::above` (`fp_alias_value`): whether every filled slot `W` or `T` above the
+        /// pointer tagged `a` is above the pointer tagged `b`, a tag of the same tree. Like the
+        /// other clauses of a loop it reads only `W` and `T` (`watched_fp_usable`).
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_above"))]
+        pub fn watched_fp_above(s: &WatchedState, a: u8, b: u8) -> bool {
+            watched_below(a) & s.chosen & !watched_below(b) & 3 == 0
+        }
+
+        /// Loops: the key of a pointer that the relations between a loop's pointers compare
+        /// (`fp_loop_rel`), for a pointer tagged `tag` in the state `s` (`in_tracked`: it points
+        /// into the tracked object): the slots above it if it points into the tracked object with
+        /// a tag of the allocation's own tree, `WATCHED_FP_KEY_NONE` otherwise.
+        #[cfg_attr(
+            not(verus_keep_ghost),
+            unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_key_m")
+        )]
+        pub fn watched_fp_loop_key(s: &WatchedState, tag: u8, in_tracked: bool) -> u8 {
+            if in_tracked & watched_fp_own_tag(s, tag) {
+                watched_below(tag)
+            } else {
+                WATCHED_FP_KEY_NONE
+            }
+        }
+
+        /// The key of a pointer outside the tracked object, or whose tag is outside the
+        /// allocation's own tree (`watched_fp_loop_key`): it is in every relation.
+        pub const WATCHED_FP_KEY_NONE: u8 = 0x40;
+
+        /// Loops: whether the relation between two pointers of a loop with keys `a` and `b` holds:
+        /// the slots `W` and `T` above `a` among those filled where the loop started (`e`), and
+        /// `W` if `with_w`, are above `b` (only `W` and `T`, as `watched_fp_usable`). A pointer
+        /// outside the tracked object, or whose tag is outside the allocation's own tree, is in
+        /// every relation.
+        #[cfg_attr(not(verus_keep_ghost), unsafe(export_name = "__VERIFIER_kani_watchedfp_rel"))]
+        pub fn fp_loop_rel(e: &WatchedState, a: u8, b: u8, with_w: bool) -> bool {
+            let m = (e.chosen & 3) | (with_w as u8);
+            (a >= WATCHED_FP_KEY_NONE) | (b >= WATCHED_FP_KEY_NONE) | (a & !b & m == 0)
+        }
+
+        /// Loops: whether a carried root of a loop, tagged `tag` in the state `s`, makes only
+        /// accesses that the roots recorded where the loop started (`common`, `writers`,
+        /// `actives`, with the state `e` there) allow, at the slots `W` and `T` (only those, as
+        /// `watched_fp_usable`): its tag is below every such slot filled there that only the
+        /// loop's own accesses reach, and if the loop may write through it (`is_write`), below
+        /// every such slot that only sees local writes, and its writes are local only to slots
+        /// the roots let become active (every slot for the root tag, as
+        /// `watched_aliasing_loop_root_tag` has it), among the holders of `W` and `T`, or, for a
+        /// root whose every use is exact (`exact`, the same flag the roots get), only the slots
+        /// above it, as the roots narrow it too. The unknown tag stops an execution and
+        /// `WATCHED_OTHER_TAG` never reaches the tracked byte; a tag outside the allocation's own
+        /// tree fails.
+        #[allow(clippy::too_many_arguments)]
+        #[cfg_attr(
+            not(verus_keep_ghost),
+            unsafe(export_name = "__VERIFIER_kani_watchedfp_consistent")
+        )]
+        pub fn fp_loop_consistent(
+            s: &WatchedState,
+            e: &WatchedState,
+            common: u64,
+            writers: u64,
+            actives: u64,
+            tag: u8,
+            is_write: bool,
+            exact: bool,
+        ) -> bool {
+            if (tag == WATCHED_UNKNOWN_TAG) | (tag == WATCHED_OTHER_TAG) {
+                return true;
+            }
+            if !watched_fp_own_tag(s, tag) {
+                return false;
+            }
+            let below = watched_below(tag);
+            let filled = e.chosen & 3;
+            let act = if exact {
+                below & 3
+            } else if tag == WATCHED_ROOT_TAG {
+                WATCHED_ALL_SLOTS
+            } else {
+                watched_holders(e, below & 3)
+            };
+            ((common as u8) & !below & filled == 0)
+                & (!is_write
+                    | (((writers as u8) & !below & filled == 0)
+                        & (act & !(actives as u8) & filled == 0)))
         }
 
         /// Whether an access through `tag` is a wildcard access: through a pointer created from

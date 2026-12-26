@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options -Z aliasing-footprints-ungated --cbmc-args --object-bits 12
 
-//! The ungated mode's exclusion list: a keep. The stub soundness proof's keep is a new borrow
-//! without access, which the stub's keep matches by reading only: the stub stays GATED in the
-//! ungated mode.
+//! A keep, off the ungated mode's exclusion list: the stub passes its gate, and the
+//! driver's record keeps the caller GATED, because the proof's harness is not the generated pointer
+//! harness, which the ungated mode requires of every proof it counts (`ungated_keep_verified` has one).
 
 #[kani::footprint(returns(keep_mut(p)))]
 #[kani::ensures(|q: &*mut u8| *q == p)]

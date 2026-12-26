@@ -80,6 +80,23 @@ pub const FOOTPRINT_PROOF_RETURN_COVER_PREFIX: &str =
     "aliasing footprints: the proof returns from the call of ";
 pub const FOOTPRINT_PROOF_SEPARATE_COVER_PREFIX: &str = "aliasing footprints: the proof returns \
      from a call with each pointer argument alone in its allocation of ";
+
+/// The start of the description of the cover, at the return of a footprint proof's top-level
+/// call, of an execution whose keeps' check counted two or more kept new borrows below a reference
+/// the body created (`watched_fp_kept_below_one`), whatever that reference's permission; followed
+/// by the instantiation as in the covers above. The stub theorem covers at most one such keep per
+/// instance: the record counts the instantiation as below-one only where this cover is
+/// unsatisfiable or unreachable.
+pub const FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX: &str = "aliasing footprints: the proof \
+     returns from a call whose keeps put two or more new borrows below one reference the body \
+     created, of ";
+
+/// The cover that a footprint's proof reaches where it gave every static the program may write any
+/// value at the top-level call of its target (`kani::mem::havoc_statics`, in the ungated mode). The
+/// record counts a proof with a `static` source only where this cover is satisfied.
+pub const FOOTPRINT_PROOF_STATIC_HAVOC_COVER: &str =
+    "aliasing footprints: the proof gave every writable static any value at the top-level call";
+
 /// The start of the description of the cover, at the same return, of an execution with the
 /// harness's own pointers (none that the generated pointer harness put in its buffer) that the
 /// separate cover's condition does not hold for: a pointer argument shares its allocation, does

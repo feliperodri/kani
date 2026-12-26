@@ -197,37 +197,38 @@ pub const MARK_KEPT: u8 = 9;
 pub const MARK_GATE_EXCLUDED: u8 = 0x80;
 
 /// The ungated mode's exclusion list: the footprints whose stubs keep the gate in the ungated mode,
-/// because the stub soundness proof does not cover them. Each is a bit of `MARK_GATE_EXCLUDED`'s
-/// mark, which the aliasing checks name in the gate's message (`check_aliasing.rs`,
-/// `FP_EXCLUSIONS`, which lists them in this order). A footprint can be on the list for several
-/// reasons, and leaves it only when the proof covers every one: lifting one reason lifts no other.
+/// because the stub soundness proof does not cover them. Each reason is a bit of
+/// `MARK_GATE_EXCLUDED`'s mark, which the aliasing checks name in the gate's message
+/// (`check_aliasing.rs`, `FP_EXCLUSIONS`, which lists them in this order).
 ///
-/// - A static source (`static PATH`): the proof has no static, whose root the footprint
-///   accesses, and the placement check counts it without the generated harness's exception.
+/// The bits are the kinds of a footprint's items, and each of three classes is
+/// covered alone: static sources (the proof's top-level call gives every writable static every byte
+/// pattern, and the static items' sites are pinned); `frees` items (the proof covers the
+/// deallocation at a caller's call, a `frees` stub inside the proof of another footprint fails
+/// closed, and the code that replays the item is pinned); and keeps of any kind (the proof covers
+/// keeps at a caller's call, two or more new borrows below one reference the body created only
+/// where the driver's record finds no execution with them, and the code around the keeps is
+/// pinned). `check_item_kind_sites.py` pins those sites. Of the footprints that combine two
+/// classes or more, an allowlist leaves the list: the pairs a theorem covers, keeps other than
+/// `same(ret...)` with a static source (`theorem_stub_sound_k_r`) and `frees` with a static source
+/// (`theorem_stub_sound_d_r`). Every other combination stays on it, named by all the kinds the
+/// footprint has (`ungated_exclusions`):
+/// - a static source (`static PATH`);
 pub const EXCLUDE_STATIC: u8 = 1;
-/// - A `frees` item: the proof covers the deallocation at a caller's call, and a `frees` stub
-///   inside the proof of another footprint fails closed (its mark), but the code that replays the
-///   item (its arguments, the check that the memory it frees is the footprint's, the layout check)
-///   is checked by reading only.
+/// - a `frees` item;
 pub const EXCLUDE_FREES: u8 = 2;
-/// - Any keep (`returns`, `stores`): the proof covers one kept new borrow at a caller's call, and
-///   the keep's logic and verdict are verified, but the code around it (the keeps' snapshot, the
-///   `where` clauses, the keep check's tests) is checked by reading only.
+/// - any keep (`returns`, `stores`);
 pub const EXCLUDE_KEEP: u8 = 4;
-/// - Two or more new borrows kept (`keep_mut`, `keep_shr`, counted over both branches of every
-///   condition): the end check accepts two kept pointers below one reference the body created
-///   unless it is Reserved with interior mutability, and the proof covers at most one there (the
-///   stub's keeps are siblings where the body's pointers are below one node; the proof for that
-///   case is not done yet, nor are keep groups).
-pub const EXCLUDE_KEEPS_BELOW_ONE: u8 = 8;
-/// - A `same(src)` keep: the proof's keep is a new borrow, never the source's own pointer.
+// - 8 no longer a kind: two or more new borrows kept below one reference the body created are
+//   the driver's record's to check (the proof's below-one cover must be unsatisfiable or
+//   unreachable);
+/// - a `same(src)` keep;
 pub const EXCLUDE_SAME_SRC: u8 = 16;
-/// - A `same(ret.path)` keep: the proof has no keep that copies another keep's tag.
+/// - a `same(ret.path)` keep.
 pub const EXCLUDE_SAME_RET: u8 = 32;
 // - Bit 64 is the aliasing checks' own reason, which no footprint item sets: a function that
 //   may call itself, whose stub is the induction's hypothesis inside its own proof and is
-//   covered at no other call (`FP_EXCLUDE_RECURSIVE` of `check_aliasing.rs`). So is a function
-//   that may run a loop with a contract (`FP_EXCLUDE_LOOP`, outside the byte of the phase).
+//   covered at no other call (`FP_EXCLUDE_RECURSIVE` of `check_aliasing.rs`).
 
 // Not on the list because footprints cannot declare them yet: declared nodes (keep groups, and
 // `Cell` keeps as members of a node, which act through it). The proof covers a `Cell` keep that
@@ -708,7 +709,7 @@ fn number_keeps(items: &mut [FpItem], next: &mut usize) {
                 number_keeps(then, next);
                 number_keeps(els, next);
             }
-            _ => {}
+            FpItem::Access { .. } | FpItem::Free { .. } => {}
         }
     }
 }
@@ -732,7 +733,8 @@ fn item_srcs(item: &mut FpItem) -> Vec<(&mut FpSrc, Option<&mut u8>)> {
         }
         FpItem::Keep { kept: Kept::New { src, source, .. }, .. }
         | FpItem::Keep { kept: Kept::SameSrc { src, source }, .. } => vec![(src, Some(source))],
-        _ => vec![],
+        // A `same(ret...)` keep has no source of its own; the callers walk a condition's items.
+        FpItem::Keep { kept: Kept::SameRet { .. }, .. } | FpItem::Cond { .. } => vec![],
     }
 }
 
@@ -795,7 +797,7 @@ fn collect_rets(items: &[FpItem], out: &mut Vec<(Vec<RetStep>, u8)>) {
                 collect_rets(then, out);
                 collect_rets(els, out);
             }
-            _ => {}
+            FpItem::Keep { .. } | FpItem::Access { .. } | FpItem::Free { .. } => {}
         }
     }
 }
@@ -820,7 +822,7 @@ fn resolve_same_rets(items: &mut [FpItem], rets: &[(Vec<RetStep>, u8)]) -> syn::
                 resolve_same_rets(then, rets)?;
                 resolve_same_rets(els, rets)?;
             }
-            _ => {}
+            FpItem::Keep { .. } | FpItem::Access { .. } | FpItem::Free { .. } => {}
         }
     }
     Ok(())
@@ -1019,33 +1021,39 @@ impl Footprint {
     /// the others), 0 if none: its stubs stay gated in the ungated mode, whose stub soundness proof
     /// does not cover them.
     pub fn ungated_exclusions(&self) -> u8 {
-        fn walk(items: &[FpItem], reasons: &mut u8, new_keeps: &mut usize) {
-            for item in items {
-                match item {
-                    FpItem::Access { .. } => {}
-                    FpItem::Free { .. } => *reasons |= EXCLUDE_FREES,
-                    FpItem::Cond { then, els, .. } => {
-                        walk(then, reasons, new_keeps);
-                        walk(els, reasons, new_keeps);
-                    }
-                    FpItem::Keep { kept, .. } => {
-                        *reasons |= EXCLUDE_KEEP;
-                        match kept {
-                            Kept::New { .. } => *new_keeps += 1,
-                            Kept::SameSrc { .. } => *reasons |= EXCLUDE_SAME_SRC,
-                            Kept::SameRet { .. } => *reasons |= EXCLUDE_SAME_RET,
+        // The kinds of the footprint's items, by their bits: an exhaustive match over the kinds of
+        // items and keeps, so that a new kind has to choose its bits here.
+        fn walk(items: &[FpItem]) -> u8 {
+            items.iter().fold(0, |kinds, item| {
+                kinds
+                    | match item {
+                        FpItem::Access { .. } => 0,
+                        FpItem::Free { .. } => EXCLUDE_FREES,
+                        FpItem::Cond { then, els, .. } => walk(then) | walk(els),
+                        FpItem::Keep { kept, .. } => {
+                            EXCLUDE_KEEP
+                                | match kept {
+                                    Kept::New { .. } => 0,
+                                    Kept::SameSrc { .. } => EXCLUDE_SAME_SRC,
+                                    Kept::SameRet { .. } => EXCLUDE_SAME_RET,
+                                }
                         }
                     }
-                }
-            }
+            })
         }
-        let mut reasons = if self.statics.is_empty() { 0 } else { EXCLUDE_STATIC };
-        let mut new_keeps = 0;
-        walk(&self.items, &mut reasons, &mut new_keeps);
-        if new_keeps >= 2 {
-            reasons |= EXCLUDE_KEEPS_BELOW_ONE;
-        }
-        reasons
+        let kinds = walk(&self.items) | if self.statics.is_empty() { 0 } else { EXCLUDE_STATIC };
+        // Each class alone is covered: static sources, `frees` items and keeps (every
+        // keep sets `EXCLUDE_KEEP`, whatever its kind). Of the combinations, an allowlist: the two
+        // pairs a theorem covers, a static source with keeps none of which is `same(ret...)`
+        // (`theorem_stub_sound_k_r`, for new borrows, `Cell` and `same(src)` keeps) or with `frees`
+        // items (`theorem_stub_sound_d_r`). Every other footprint with items of two classes or
+        // more keeps its stub on the list, named by every kind it has: keeps with `frees`, a
+        // `same(ret...)` keep with a static source or `frees`, and the three classes together.
+        let classes = [EXCLUDE_STATIC, EXCLUDE_FREES, EXCLUDE_KEEP];
+        let count = classes.iter().filter(|class| kinds & **class != 0).count();
+        let covered_pair =
+            count == 2 && kinds & EXCLUDE_STATIC != 0 && kinds & EXCLUDE_SAME_RET == 0;
+        if count < 2 || covered_pair { 0 } else { kinds }
     }
 
     /// The mark that ends the footprint of a stub (the gate): `MARK_GATE`, or, for a footprint on
@@ -1085,14 +1093,15 @@ impl Footprint {
         fn walk(items: &[FpItem], out: &mut Vec<String>) {
             for item in items {
                 match item {
-                    FpItem::Free { src: FpSrc { root: SrcRoot::Arg(root), .. }, .. } => {
-                        out.push(root.to_string())
-                    }
+                    FpItem::Free { src, .. } => match &src.root {
+                        SrcRoot::Arg(root) => out.push(root.to_string()),
+                        SrcRoot::Static(..) => unreachable!("`frees` takes an argument"),
+                    },
                     FpItem::Cond { then, els, .. } => {
                         walk(then, out);
                         walk(els, out);
                     }
-                    _ => {}
+                    FpItem::Access { .. } | FpItem::Keep { .. } => {}
                 }
             }
         }
@@ -1136,7 +1145,7 @@ impl Footprint {
             items.iter().any(|item| match item {
                 FpItem::Keep { target: KeepTarget::Ret(_), .. } => true,
                 FpItem::Cond { then, els, .. } => walk(then) || walk(els),
-                _ => false,
+                FpItem::Keep { .. } | FpItem::Access { .. } | FpItem::Free { .. } => false,
             })
         }
         walk(&self.items)
@@ -1157,7 +1166,7 @@ impl Footprint {
                         walk(then, out);
                         walk(els, out);
                     }
-                    _ => {}
+                    FpItem::Keep { .. } | FpItem::Access { .. } | FpItem::Free { .. } => {}
                 }
             }
         }
@@ -1489,7 +1498,7 @@ impl Footprint {
                         let els = emit(els);
                         out.extend(quote!(if #ident { #then } else { #els }));
                     }
-                    _ => {}
+                    FpItem::Access { .. } | FpItem::Free { .. } => {}
                 }
             }
             out
@@ -1522,7 +1531,7 @@ impl Footprint {
                         let els = emit(els);
                         out.extend(quote!(if #ident { #then } else { #els }));
                     }
-                    _ => {}
+                    FpItem::Access { .. } | FpItem::Free { .. } => {}
                 }
             }
             out
@@ -1569,7 +1578,7 @@ impl Footprint {
                         let els = emit(els, same_rets);
                         out.extend(quote!(if #ident { #then } else { #els }));
                     }
-                    _ => {}
+                    FpItem::Access { .. } | FpItem::Free { .. } => {}
                 }
             }
             out

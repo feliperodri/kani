@@ -334,6 +334,8 @@ pub enum KaniModel {
     WatchedFpKeepsDone,
     #[strum(serialize = "WatchedFpKeepsEndModel")]
     WatchedFpKeepsEnd,
+    #[strum(serialize = "WatchedFpKeptBelowOneModel")]
+    WatchedFpKeptBelowOne,
     #[strum(serialize = "WatchedFpKeptModel")]
     WatchedFpKept,
     #[strum(serialize = "WatchedFpLeaveModel")]
@@ -633,6 +635,8 @@ pub enum KaniHook {
     IsEnforcedContractInstance,
     #[strum(serialize = "GlobalObjectHook")]
     GlobalObject,
+    #[strum(serialize = "HavocStaticsHook")]
+    HavocStatics,
     #[strum(serialize = "IdataPointsIntoHook")]
     IdataPointsInto,
     #[strum(serialize = "InertObjectHook")]

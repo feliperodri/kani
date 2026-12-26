@@ -619,6 +619,12 @@ macro_rules! kani_aliasing_footprint {
                 f.depth = core::intrinsics::wrapping_add(f.depth, 1);
                 return 2;
             }
+            // In the ungated mode, every static the program may write gets any value, whatever
+            // the harness left there: the values a caller can have at its call. Before the bits
+            // stored in memory are forgotten, so that the pointers it leaves have no known tag.
+            if f.ungated {
+                super::mem::havoc_statics();
+            }
             // Every bit stored in memory before this call is forgotten: it was computed for the
             // harness's own choice of slots (`aliasing_forget_all`).
             aliasing_forget_all();
@@ -1642,7 +1648,9 @@ macro_rules! kani_aliasing_footprint {
         /// the allocation that `ptr` points into, as the function's own access must (a failed
         /// safety check if not: the footprint's precondition, which its proof assumes). In the
         /// extent check, the range and the source's pointee count where they are in the tracked
-        /// object.
+        /// object, unless the source is a static (`counted` false): the extent check is about the
+        /// allocations the proof's harness places the call's arguments in, and the proof runs on
+        /// the caller's own static, the same allocation in both.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedFpExtentItemModel"]
         #[allow(clippy::too_many_arguments)]
@@ -1654,11 +1662,15 @@ macro_rules! kani_aliasing_footprint {
             unit: u8,
             psize: usize,
             align: usize,
+            counted: bool,
         ) {
             if wfp_calls!(spec) != 0 {
                 return;
             }
             super::safety_check_no_assume(fp_range_in(ptr, lo, hi, elem, unit), MSG_FP_RANGE_OUTSIDE);
+            if !counted {
+                return;
+            }
             let f = wfp!();
             if !f.e_begun {
                 return;
@@ -2491,7 +2503,8 @@ macro_rules! kani_aliasing_footprint {
                 } else if kind == FP_SAME_RET {
                     (f.pk_seen & (1u8 << other) != 0) && (tag == f.pk_tag[other as usize])
                 } else {
-                    (below ^ watched_m::watched_below(src)) & m == 0
+                    // A kind the macros do not make: the check fails.
+                    false
                 };
                 // Where the body filled `W` and the kept pointer is below it: `same(src)` has the
                 // source's tag, which no tag the body created is above.
@@ -2520,6 +2533,17 @@ macro_rules! kani_aliasing_footprint {
                 );
             }
             f.pk_ok
+        }
+
+        /// Whether the proof's keeps' check counted two or more kept new borrows below a `W` the
+        /// body filled (`pk_below_w`, from `watched_fp_keep_verdict`'s third result): the stub
+        /// theorem covers at most one per instance. The compiler covers it at the return of the
+        /// proof's top-level call (`FOOTPRINT_PROOF_KEPT_BELOW_ONE_COVER_PREFIX`), whatever `W`'s
+        /// permission; the record can lift the keeps' bound only where no execution satisfies it.
+        #[kanitool::fn_marker = "WatchedFpKeptBelowOneModel"]
+        #[unsafe(export_name = "__VERIFIER_kani_watchedfp_kept_below_one")]
+        fn watched_fp_kept_below_one() -> bool {
+            wfp!().pk_below_w >= 2
         }
 
         /// The start of a footprint stub's keeps (mark 7). A stub in specification mode keeps
@@ -2585,8 +2609,11 @@ macro_rules! kani_aliasing_footprint {
                 } else {
                     watched_m::WATCHED_UNKNOWN_TAG
                 }
-            } else {
+            } else if (kind == FP_KEEP_MUT) | (kind == FP_KEEP_SHR) {
                 fp_keep_new(src, ptr, kind, perm, f.sk_where[k], cell_mask, freeze)
+            } else {
+                // A kind the macros do not make: a tag the checks do not know.
+                watched_m::WATCHED_UNKNOWN_TAG
             };
             f.sk_tag[k] = tag;
             f.sk_seen = f.sk_seen | (1u8 << keep);
@@ -2763,22 +2790,17 @@ macro_rules! kani_aliasing_footprint {
         // then the head's roots and `LoopHead`; then that `W`'s node (`watched_fp_loop_fill`), and
         // the clauses below, assumed. Where the loop starts and where each iteration ends, the
         // clauses are checked, failing as undecided: each carried pointer has a tag the havoc can
-        // choose (`known`) and every filled slot above it allows the strongest access the program
-        // may make through it (`usable`, `watched_fp_loop_clause`); and the relations between the
-        // slots above the loop's pointers that held where the loop started still hold
-        // (`watched_fp_loop_rel_clause`): each tag is havocked on its own, and without them a
-        // carried pointer could lose a slot that another pointer, carried or not, keeps, which
-        // would make their accesses foreign to each other.
-
-        /// The key of the pointer `ptr`, tagged `tag`, in the relations between the pointers of a
-        /// loop: the slots above it if it points into the tracked object with a tag of the
-        /// allocation's own tree, `FP_KEY_NONE` otherwise (it is in every relation).
-        const FP_KEY_NONE: u8 = 0x40;
+        // choose (`known`) and every filled slot `W` or `T` above it allows the strongest access
+        // the program may make through it (`usable`, `watched_fp_loop_clause`); and the relations
+        // between the slots `W` and `T` above the loop's pointers that held where the loop started
+        // still hold (`watched_fp_loop_rel_clause`): each tag is havocked on its own, and without
+        // them a carried pointer could lose a slot that another pointer, carried or not, keeps,
+        // which would make their accesses foreign to each other. The clauses read only `W` and
+        // `T`, not the exposure slots (`watched_m::watched_fp_usable`).
 
         const MSG_FP_LOOP_UNGATED: &str = "Kani's aliasing checks cannot check this loop in the \
             ungated mode of footprints: the stub soundness proof covers no loop that carries \
-            pointers from one iteration to the next inside the proof of a footprint or after a \
-            footprint stub";
+            pointers from one iteration to the next after a footprint stub";
 
         /// The head of a loop that carries pointers starts, after CBMC havocked the loop's write
         /// set: whether `W`, free where the loop started (`snapshot`), holds a node that an earlier
@@ -2791,9 +2813,12 @@ macro_rules! kani_aliasing_footprint {
                 return;
             }
             let f = wfp!();
-            // Not in the ungated mode inside a proof or after a stub: the theorem of the ungated
-            // mode is about a program's events, which a loop head's abstraction is not.
-            if f.ungated & ((f.depth != 0) | f.stubbed) {
+            // Not in the ungated mode after a stub: the theorem of the ungated mode is about a
+            // program's events, which a loop head's abstraction is not. Inside the proof of a
+            // footprint, before any stub, the head is the loop theorems' (the latch's checks
+            // transfer from the head's view to every real iteration, and the end check after the
+            // loop to the real body's), so the proof's end check covers the real body.
+            if f.ungated & f.stubbed {
                 super::unsupported(MSG_FP_LOOP_UNGATED);
             }
             // SAFETY: the compiler passes the ghost local that `watched_aliasing_loop_entry`
@@ -2859,7 +2884,7 @@ macro_rules! kani_aliasing_footprint {
 
         /// The clauses of the carried pointer `ptr`, tagged `tag`: `known`, its tag is one
         /// the head's havoc can choose (of the allocation's own tree if it points into the
-        /// tracked object), and `usable`, every filled slot above it allows a local
+        /// tracked object), and `usable`, every filled slot `W` or `T` above it allows a local
         /// access of the strongest kind the program may make through it or a pointer derived
         /// from it (a write if `is_write`). Where the loop starts and where an iteration ends
         /// (`check`), returns 0 if both hold, 1 if `known` fails and 2 if `usable` does; at the
@@ -2894,19 +2919,15 @@ macro_rules! kani_aliasing_footprint {
             }
         }
 
-        /// The key of the pointer `ptr`, tagged `tag`, in the relations of a loop (see
-        /// `FP_KEY_NONE`).
+        /// The key of the pointer `ptr`, tagged `tag`, in the relations of a loop
+        /// (`watched_m::watched_fp_loop_key`).
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedFpLoopKeyModel"]
         fn watched_fp_loop_key<T: MetaSized>(tag: u8, ptr: *const T) -> u8 {
             let s = wfp_m!();
             let obj = super::mem::pointer_object(ptr as *const u8);
             let in_tracked = (obj != 0) & (obj == s.tracked_object_id);
-            if in_tracked & watched_m::watched_fp_own_tag(s, tag) {
-                watched_m::watched_below(tag)
-            } else {
-                FP_KEY_NONE
-            }
+            watched_m::watched_fp_loop_key(s, tag, in_tracked)
         }
 
         /// The key of a pointer that the compiler cannot give, from its tag alone (as if it
@@ -2914,11 +2935,7 @@ macro_rules! kani_aliasing_footprint {
         #[kanitool::fn_marker = "WatchedFpLoopKeyTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_key_tag")]
         fn watched_fp_loop_key_tag(tag: u8) -> u8 {
-            if watched_m::watched_fp_own_tag(wfp_m!(), tag) {
-                watched_m::watched_below(tag)
-            } else {
-                FP_KEY_NONE
-            }
+            watched_m::watched_fp_loop_key(wfp_m!(), tag, true)
         }
 
         /// Where a loop that carries pointers starts, after the compiler evaluated the loop's roots
@@ -3049,47 +3066,11 @@ macro_rules! kani_aliasing_footprint {
             wfp_calls!(loop_inits = inits);
         }
 
-        /// Whether a carried root of a loop, tagged `tag`, makes only accesses that the roots
-        /// recorded where the loop started (`common`, `writers`, `actives`, with the state
-        /// `snapshot` there) allow: its tag is below every slot filled there that only
-        /// the loop's own accesses reach, and if the loop may write through it (`is_write`),
-        /// below every such slot that only sees local writes, and its writes are local only to
-        /// slots the roots let become active (every slot for the root tag, as
-        /// `watched_aliasing_loop_root_tag` has it). The unknown tag stops an execution and
-        /// `WATCHED_OTHER_TAG` never reaches the tracked byte; a tag outside the allocation's own
-        /// tree fails.
-        fn fp_loop_consistent(
-            snapshot: *const WatchedStates,
-            common: u64,
-            writers: u64,
-            actives: u64,
-            tag: u8,
-            is_write: bool,
-        ) -> bool {
-            if (tag == watched_m::WATCHED_UNKNOWN_TAG) | (tag == watched_m::WATCHED_OTHER_TAG) {
-                return true;
-            }
-            if !watched_m::watched_fp_own_tag(wfp_m!(), tag) {
-                return false;
-            }
-            // SAFETY: as for `watched_fp_loop_begin`.
-            let e = unsafe { &(*snapshot).m };
-            let below = watched_m::watched_below(tag);
-            let filled = e.chosen;
-            let act = if tag == watched_m::WATCHED_ROOT_TAG {
-                watched_m::WATCHED_ALL_SLOTS
-            } else {
-                watched_m::watched_holders(e, below)
-            };
-            ((common as u8) & !below & filled == 0)
-                & (!is_write
-                    | (((writers as u8) & !below & filled == 0)
-                        & (act & !(actives as u8) & filled == 0)))
-        }
-
-        /// The clause of `fp_loop_consistent` for the carried root tagged `tag` that `ptr` points
-        /// with: at the head (`check` false) assumed, where an iteration ends returned. A pointer
-        /// outside the tracked object never reaches the tracked byte.
+        /// The clause of `watched_m::fp_loop_consistent` for the carried root tagged `tag` that
+        /// `ptr` points with, with the state `snapshot` where the loop started and the root's
+        /// `exact`, the flag the roots got: at the head (`check` false) assumed, where an
+        /// iteration ends returned. A pointer outside the tracked object never reaches the
+        /// tracked byte.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "WatchedFpLoopConsistentModel"]
         #[allow(clippy::too_many_arguments)]
@@ -3102,14 +3083,26 @@ macro_rules! kani_aliasing_footprint {
             ptr: *const T,
             is_write: bool,
             check: bool,
+            exact: bool,
         ) -> bool {
             if wfp_calls!(spec) != 0 {
                 return true;
             }
             let obj = super::mem::pointer_object(ptr as *const u8);
             let in_tracked = (obj != 0) & (obj == wfp_m!().tracked_object_id);
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
             let ok = !in_tracked
-                | fp_loop_consistent(snapshot, common, writers, actives, tag, is_write);
+                | watched_m::fp_loop_consistent(
+                    wfp_m!(),
+                    e,
+                    common,
+                    writers,
+                    actives,
+                    tag,
+                    is_write,
+                    exact,
+                );
             if !check {
                 super::assume(ok);
             }
@@ -3128,38 +3121,43 @@ macro_rules! kani_aliasing_footprint {
             tag: u8,
             is_write: bool,
             check: bool,
+            exact: bool,
         ) -> bool {
             if wfp_calls!(spec) != 0 {
                 return true;
             }
-            let ok = fp_loop_consistent(snapshot, common, writers, actives, tag, is_write);
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            let ok = watched_m::fp_loop_consistent(
+                wfp_m!(),
+                e,
+                common,
+                writers,
+                actives,
+                tag,
+                is_write,
+                exact,
+            );
             if !check {
                 super::assume(ok);
             }
             ok
         }
 
-        /// Whether the relation between two pointers of a loop with keys `a` and `b` holds: the
-        /// slots above `a` among those filled where the loop started (`snapshot`), and `W` if
-        /// `with_w`, are above `b`. A pointer outside the tracked object, or whose tag is outside
-        /// the allocation's own tree, is in every relation.
-        fn fp_loop_rel(snapshot: *const WatchedStates, a: u8, b: u8, with_w: bool) -> bool {
-            // SAFETY: as for `watched_fp_loop_begin`.
-            let e = unsafe { &(*snapshot).m };
-            let m = e.chosen | (with_w as u8);
-            (a >= FP_KEY_NONE) | (b >= FP_KEY_NONE) | (a & !b & m == 0)
-        }
-
-        /// Where a loop that carries pointers starts: whether the relation between two of its
-        /// pointers, with keys `a` and `b`, holds there (`fp_loop_rel`).
+        /// Where a loop that carries pointers starts, with its state there (`snapshot`): whether
+        /// the relation between two of its pointers, with keys `a` and `b`, holds there
+        /// (`watched_m::fp_loop_rel`).
         #[kanitool::fn_marker = "WatchedFpLoopRelModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_rel")]
         fn watched_fp_loop_rel(snapshot: *const WatchedStates, a: u8, b: u8, with_w: bool) -> bool {
-            fp_loop_rel(snapshot, a, b, with_w)
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            watched_m::fp_loop_rel(e, a, b, with_w)
         }
 
         /// Where an iteration ends (`check`): whether a relation that held where the loop started
-        /// (`held`) still holds for the keys `a` and `b`; at the head, assume that it does.
+        /// (`held`, with the state `snapshot` there) still holds for the keys `a` and `b`; at the
+        /// head, assume that it does.
         #[kanitool::fn_marker = "WatchedFpLoopRelClauseModel"]
         #[unsafe(export_name = "__VERIFIER_kani_watchedfp_loop_rel_clause")]
         fn watched_fp_loop_rel_clause(
@@ -3173,7 +3171,9 @@ macro_rules! kani_aliasing_footprint {
             if wfp_calls!(spec) != 0 {
                 return true;
             }
-            let ok = !held | fp_loop_rel(snapshot, a, b, with_w);
+            // SAFETY: as for `watched_fp_loop_begin`.
+            let e = unsafe { &(*snapshot).m };
+            let ok = !held | watched_m::fp_loop_rel(e, a, b, with_w);
             if !check {
                 super::assume(ok);
             }
@@ -3209,6 +3209,8 @@ macro_rules! kani_aliasing_footprint {
         const MSG_ALIAS_OUTSIDE: &str = "Kani's aliasing checks cannot check this `kani::alias` \
             predicate: they evaluate the predicates only in a loop invariant, with \
             `-Z aliasing-footprints` and `-Z loop-contracts`";
+        const MSG_ALIAS_CONTEXT: &str = "Kani's aliasing checks cannot evaluate this `kani::alias` \
+            predicate: its evaluation is neither a check nor the head's assumption";
 
         /// The supertrait that seals `AliasPointer`: only Kani's library implements it, so a user
         /// type cannot give a predicate a range that describes no byte, which would turn it into a
@@ -3356,11 +3358,11 @@ macro_rules! kani_aliasing_footprint {
             if !own {
                 return ALIAS_UNDECIDED;
             }
-            let below = watched_m::watched_below(tag);
+            // The slots are read by the monitor's functions alone, which read only `W` and `T`.
             let value = match kind {
                 ALIAS_USABLE_RD => watched_m::watched_fp_usable(s, tag, false),
                 ALIAS_USABLE_WR => watched_m::watched_fp_usable(s, tag, true),
-                ALIAS_ON_PATH => s.chosen & s.valid & !below == 0,
+                ALIAS_ON_PATH => watched_m::watched_fp_on_path(s, tag),
                 _ => {
                     // The relation is the tree's, the same at every byte of the object.
                     let (tag_q, in_q) = fp_alias_tag(q, usize::MAX);
@@ -3368,7 +3370,7 @@ macro_rules! kani_aliasing_footprint {
                         return ALIAS_UNDECIDED;
                     }
                     // A pointer into another object is above no tag of this one's tree.
-                    in_q & (below & s.chosen & !watched_m::watched_below(tag_q) == 0)
+                    in_q & watched_m::watched_fp_above(s, tag, tag_q)
                 }
             };
             value as u8
@@ -3390,36 +3392,43 @@ macro_rules! kani_aliasing_footprint {
                 let f = wfp!();
                 f.alias_fail |= value == ALIAS_FALSE;
                 f.alias_undecided |= value == ALIAS_UNDECIDED;
-            } else if kind != ALIAS_KNOWN {
-                super::assume(value != ALIAS_FALSE);
+            } else if ctx == ALIAS_CTX_ASSUME {
+                if kind != ALIAS_KNOWN {
+                    super::assume(value != ALIAS_FALSE);
+                }
+            } else {
+                // No other context assumes a clause.
+                super::unsupported(MSG_ALIAS_CONTEXT);
             }
             true
         }
 
-        /// `kani::alias::usable_rd`: every filled slot above the pointer `*p` is not Disabled.
+        /// `kani::alias::usable_rd`: every filled slot `W` or `T` above the pointer `*p` is not
+        /// Disabled (`watched_fp_usable`).
         #[kanitool::fn_marker = "AliasUsableRdModel"]
         pub fn alias_usable_rd<P: AliasPointer>(p: &P) -> bool {
             let p_ptr = p as *const P as *const u8;
             fp_alias(ALIAS_USABLE_RD, p_ptr, fp_alias_range(p), p_ptr)
         }
 
-        /// `kani::alias::usable_wr`: every filled slot above the pointer `*p` is not Disabled,
-        /// not Frozen, and not protected and conflicted.
+        /// `kani::alias::usable_wr`: every filled slot `W` or `T` above the pointer `*p` is not
+        /// Disabled, not Frozen, and not protected and conflicted (`watched_fp_usable`).
         #[kanitool::fn_marker = "AliasUsableWrModel"]
         pub fn alias_usable_wr<P: AliasPointer>(p: &P) -> bool {
             let p_ptr = p as *const P as *const u8;
             fp_alias(ALIAS_USABLE_WR, p_ptr, fp_alias_range(p), p_ptr)
         }
 
-        /// `kani::alias::on_path`: every filled slot that is not Disabled is above the pointer
-        /// `*p`.
+        /// `kani::alias::on_path`: every filled slot `W` or `T` that is not Disabled is above the
+        /// pointer `*p` (`watched_fp_on_path`).
         #[kanitool::fn_marker = "AliasOnPathModel"]
         pub fn alias_on_path<P: AliasPointer>(p: &P) -> bool {
             let p_ptr = p as *const P as *const u8;
             fp_alias(ALIAS_ON_PATH, p_ptr, fp_alias_range(p), p_ptr)
         }
 
-        /// `kani::alias::above`: the filled slots above the pointer `*p` are above `*q`.
+        /// `kani::alias::above`: the filled slots `W` and `T` above the pointer `*p` are above `*q`
+        /// (`watched_fp_above`).
         #[kanitool::fn_marker = "AliasAboveModel"]
         pub fn alias_above<P: AliasPointer, Q: AliasPointer>(p: &P, q: &Q) -> bool {
             fp_alias(ALIAS_ABOVE, p as *const P as *const u8, fp_alias_range(p), q as *const Q as *const u8)

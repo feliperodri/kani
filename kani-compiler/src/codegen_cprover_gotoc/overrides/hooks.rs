@@ -20,7 +20,7 @@ use cbmc::goto_program::Symbol as GotoSymbol;
 use cbmc::goto_program::{BuiltinFn, Expr, Location, Stmt, StmtBody, SymbolValues, Type};
 use cbmc::{InternedString, goto_program::ExprValue};
 use rustc_middle::ty::TyCtxt;
-use rustc_public::mir::mono::Instance;
+use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
@@ -29,7 +29,7 @@ use rustc_public::ty::RigidTy;
 use rustc_public::ty::TyKind;
 use rustc_public::{CrateDef, ty::Span};
 use rustc_span::def_id::DefId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
 
@@ -1158,6 +1158,59 @@ impl GotocHook for IsAllocated {
     }
 }
 
+/// The goto function of `kani::mem::havoc_statics`. goto-instrument's `--dfcc` instruments no
+/// function whose name starts with `__VERIFIER`, so the havoc's writes are not checked against the
+/// write set of the contract under check, as those of the aliasing checks' own models are not: they
+/// stand for what a caller wrote before the call.
+pub const HAVOC_STATICS_FN: &str = "__VERIFIER_kani_havoc_statics";
+
+/// The markers of the statics that hold the state of Kani's own checks, which the havoc of the
+/// program's statics leaves alone (`kani::mem::havoc_statics`): the aliasing checks' (the
+/// contract's `checks_state`), and the memory-initialization and validity checks' (a havoc of
+/// those would make the checks fail spuriously, not hide a failure).
+pub const CHECKS_STATE_MARKERS: [&str; 5] = [
+    "KaniAliasingState",
+    "KaniAliasingCallState",
+    "KaniAliasingWatchedState",
+    "KaniMemoryInitializationState",
+    "KaniUntypedWriteState",
+];
+
+/// The havoc of every static the program may write (`kani::mem::havoc_statics`): a call of the
+/// goto function `HAVOC_STATICS_FN`, which `GotocCtx::codegen_havoc_statics_fn` defines once the
+/// whole harness is codegened, when every static has its symbol.
+struct HavocStatics;
+impl GotocHook for HavocStatics {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert!(fargs.is_empty());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let function = gcx.declare_havoc_statics_fn(loc);
+        Stmt::block(
+            vec![function.call(vec![]).as_stmt(loc), Stmt::goto(bb_label(target), loc)],
+            loc,
+        )
+    }
+}
+
 /// The goto function that answers `kani::mem::is_global_object`.
 pub const GLOBAL_OBJECT_FN: &str = "__kani_global_object";
 
@@ -1580,6 +1633,151 @@ impl GotocCtx<'_, '_> {
         stmts.push(Stmt::ret(Some(Expr::c_false()), loc));
         self.symbol_table
             .update_fn_declaration_with_definition(IDATA_POINTS_INTO_FN, Stmt::block(stmts, loc));
+    }
+
+    /// The goto function `HAVOC_STATICS_FN`, declared without a body: the body comes once the
+    /// whole harness is codegened (`codegen_havoc_statics_fn`).
+    fn declare_havoc_statics_fn(&mut self, loc: Location) -> Expr {
+        self.uses_havoc_statics = true;
+        let symbol = self.ensure(HAVOC_STATICS_FN, |_, name| {
+            GotoSymbol::function(name, Type::code(vec![], Type::empty()), None, name, loc)
+        });
+        Expr::symbol_expression(symbol.name, symbol.typ.clone()).with_location(loc)
+    }
+
+    /// The body of `HAVOC_STATICS_FN`, if the harness calls it: any value for every symbol of
+    /// static lifetime that is a variable of the program, from every crate, thread-locals and
+    /// `extern` statics included, except the constants (`is_static_const`: an immutable static
+    /// without interior mutability, a literal, a vtable), the verifier's own symbols (`__CPROVER`
+    /// names, among them those of Kani's contract machinery) and `excluded`, the statics of Kani's
+    /// checks (`CHECKS_STATE_MARKERS`). These are the statics that goto-instrument's `--dfcc`
+    /// makes nondeterministic at a contract harness's start. A static whose type the havoc cannot
+    /// write (an incomplete or empty type) fails as unsupported. Then the cover that tells the
+    /// driver's record the havoc ran (`FOOTPRINT_PROOF_STATIC_HAVOC_COVER`).
+    pub fn codegen_havoc_statics_fn(
+        &mut self,
+        excluded: &HashSet<InternedString>,
+        reserved: &[InternedString],
+    ) {
+        if !self.uses_havoc_statics {
+            return;
+        }
+        let symbol = self.symbol_table.lookup(HAVOC_STATICS_FN).unwrap().clone();
+        let loc = symbol.location;
+        let targets: Vec<(InternedString, Type)> = self
+            .symbol_table
+            .iter()
+            .filter(|(name, sym)| {
+                sym.is_static_lifetime
+                    && !sym.is_type
+                    && !sym.is_macro
+                    && !sym.is_parameter
+                    && !sym.typ.is_code()
+                    && !sym.is_static_const
+                    && !name.starts_with("__CPROVER")
+                    && !excluded.contains(*name)
+            })
+            .map(|(name, sym)| (*name, sym.typ.clone()))
+            .collect();
+        let mut stmts: Vec<Stmt> = targets
+            .into_iter()
+            .map(|(name, typ)| {
+                if self.havoc_writable(&typ) {
+                    let var = Expr::symbol_expression(name, typ.clone()).with_location(loc);
+                    var.assign(Expr::nondet(typ), loc)
+                } else {
+                    self.codegen_assert_assume_false(
+                        PropertyClass::UnsupportedConstruct,
+                        &format!(
+                            "Kani's aliasing checks cannot check this proof of a footprint: they \
+                             cannot give the static `{name}` the values a caller may leave in it"
+                        ),
+                        loc,
+                    )
+                }
+            })
+            .collect();
+        // A static of the program exported under a name the verifier reserves (`__CPROVER`): the
+        // filter above leaves it out with the verifier's own symbols, as DFCC's havoc at the
+        // harness's start does, so no havoc gives it the values a caller may leave in it. The proof
+        // fails closed.
+        for name in reserved {
+            stmts.push(self.codegen_assert_assume_false(
+                PropertyClass::UnsupportedConstruct,
+                &format!(
+                    "Kani's aliasing checks cannot check this proof of a footprint: the static \
+                     `{name}` is exported under a name the verifier reserves (`__CPROVER`), which \
+                     no havoc of the statics gives the values a caller may leave in it"
+                ),
+                loc,
+            ));
+        }
+        stmts.push(self.codegen_assert(
+            Expr::bool_false(),
+            PropertyClass::AliasingFootprintCover,
+            kani_metadata::FOOTPRINT_PROOF_STATIC_HAVOC_COVER,
+            loc,
+        ));
+        self.symbol_table
+            .update_fn_declaration_with_definition(HAVOC_STATICS_FN, Stmt::block(stmts, loc));
+    }
+
+    /// Whether the havoc of the statics can give a variable of type `typ` any value: not where
+    /// its type is empty, incomplete (an `extern type`) or a flexible array.
+    fn havoc_writable(&self, typ: &Type) -> bool {
+        match typ.unwrap_typedef() {
+            Type::Empty
+            | Type::IncompleteStruct { .. }
+            | Type::IncompleteUnion { .. }
+            | Type::FlexibleArray { .. } => false,
+            tagged @ (Type::StructTag(_) | Type::UnionTag(_)) => tagged
+                .type_name()
+                .and_then(|name| self.symbol_table.lookup(name))
+                .is_some_and(|def| {
+                    !matches!(def.typ, Type::IncompleteStruct { .. } | Type::IncompleteUnion { .. })
+                }),
+            _ => true,
+        }
+    }
+
+    /// The symbols of the statics among `items` that hold the state of Kani's checks: those with
+    /// one of the `CHECKS_STATE_MARKERS`, by marker, never by name.
+    pub fn checks_state_statics(&self, items: &[MonoItem]) -> HashSet<InternedString> {
+        items
+            .iter()
+            .filter_map(|item| {
+                let MonoItem::Static(def) = item else { return None };
+                let marker = attributes::fn_marker(*def)?;
+                CHECKS_STATE_MARKERS
+                    .contains(&marker.as_str())
+                    .then(|| Instance::from(*def).mangled_name().into())
+            })
+            .collect()
+    }
+
+    /// The symbols of the program's statics, local (`items`) or `extern` (those codegen made a
+    /// symbol for, `static_instances`), that the program, not Kani, names with a prefix the
+    /// verifier reserves (`__CPROVER`, through `#[no_mangle]`, `#[export_name]` or an `extern`
+    /// block): the havoc of the statics leaves such a name out with the verifier's own symbols, as
+    /// DFCC's havoc at the harness's start does, so the proof fails closed where the program has one
+    /// (`codegen_havoc_statics_fn`). A static is Kani's own by where it is defined
+    /// (`kani_defined`), never by its name; the verifier's own symbols are no Rust statics.
+    pub fn reserved_name_statics(&self, items: &[MonoItem]) -> Vec<InternedString> {
+        let local = items.iter().filter_map(|item| match item {
+            MonoItem::Static(def) => Some(Instance::from(*def)),
+            _ => None,
+        });
+        local
+            .chain(self.static_instances.values().copied())
+            .filter(|instance| {
+                let internal = rustc_internal::internal(self.tcx, instance.def.def_id());
+                instance.mangled_name().starts_with("__CPROVER")
+                    && !attributes::kani_defined(self.tcx, internal)
+            })
+            .map(|instance| instance.mangled_name().into())
+            .collect::<BTreeSet<InternedString>>()
+            .into_iter()
+            .collect()
     }
 
     /// The goto function `GLOBAL_OBJECT_FN`, declared without a body: the body comes once the
@@ -3267,6 +3465,7 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         (KaniHook::AliasingShadowSet, Rc::new(AliasingShadowField { is_set: true })),
         (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),
         (KaniHook::GlobalObject, Rc::new(GlobalObject)),
+        (KaniHook::HavocStatics, Rc::new(HavocStatics)),
         (KaniHook::IdataPointsInto, Rc::new(IdataPointsInto)),
         (KaniHook::InertObject, Rc::new(InertObject)),
         (KaniHook::ReadOnlyObject, Rc::new(ReadOnlyObject)),

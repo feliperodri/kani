@@ -1,0 +1,2 @@
+Failed Checks: Kani's aliasing checks cannot check this loop in the ungated mode of footprints: the stub soundness proof covers no loop that carries pointers from one iteration to the next after a footprint stub
+Verification failed for - check_last_after_set

@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z loop-contracts -Z unstable-options --cbmc-args --object-bits 12
 
-//! A shared reference to a `Cell` carried across iterations, written through in each.
+//! A shared reference to a `Cell` carried across iterations, written through in each. Kani cannot
+//! check this loop yet: in an execution that follows an older reference to the `Cell` (`m`, from
+//! which the carried one derives) in an exposure slot, the loop head relates the carried
+//! reference only to the watched and protected slots, so an iteration's access can change that
+//! older reference, and the checks fail closed at the end of the iteration. Miri: no undefined
+//! behavior.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

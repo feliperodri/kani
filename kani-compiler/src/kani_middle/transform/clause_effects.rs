@@ -1077,6 +1077,7 @@ fn skip_body(kani: &KaniLibrary, instance: Instance) -> bool {
             | KaniModel::WatchedFpKeepsDone
             | KaniModel::WatchedFpKeepsEnd
             | KaniModel::WatchedFpKept
+            | KaniModel::WatchedFpKeptBelowOne
             | KaniModel::WatchedFpLeave
             | KaniModel::WatchedFpLoopBegin
             | KaniModel::WatchedFpLoopClause

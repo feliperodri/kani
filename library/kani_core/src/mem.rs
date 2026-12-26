@@ -332,6 +332,22 @@ macro_rules! kani_mem {
             kani_intrinsic()
         }
 
+        /// Give every static that the program may write any value: each static of static
+        /// lifetime that is not a constant (an immutable static without interior mutability),
+        /// thread-locals and `extern` statics included, other than the state of Kani's own checks
+        /// (by marker) and the verifier's (`__CPROVER` symbols). A footprint's proof calls it at
+        /// the top-level call of its target, after everything its harness ran, so that the call
+        /// sees every value a caller can leave in them (`watched_fp_enter`). Kani generates its
+        /// body from the symbol table once the whole harness is codegened; a static it cannot
+        /// write fails as unsupported there.
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "HavocStaticsHook"]
+        #[inline(never)]
+        pub(crate) fn havoc_statics() {
+            kani_intrinsic()
+        }
+
         /// Whether `obj` is the object ID of a global whose memory is read-only: the memory of a
         /// constant, a promoted value or a literal, of a static without interior mutability that
         /// is no thread-local, and the memory such a global's initial data points to (every

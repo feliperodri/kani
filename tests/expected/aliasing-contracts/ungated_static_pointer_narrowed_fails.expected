@@ -1,0 +1,5 @@
+Failed Checks: Footprint check failed: in some state of the caller, the body leaves a reference or pointer with less permission than the footprint's accesses do (aliasing checks)
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_f`
+Verification failed for - caller
+Verification failed for - check_f
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

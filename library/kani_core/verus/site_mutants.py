@@ -4,12 +4,13 @@
 
 usage: site_mutants.py <kani repository root>
 
-Each mutant is one textual edit of the source that would weaken the ungated mode's gate (a
-precision edit, a cost edit, a refactoring that drops a case). The script copies the sources the
-site checks read into a scratch directory, checks that every site check passes on the copy, then,
-for each mutant, applies its edit, runs the site checks until one fails, and restores the file. A
-mutant passes if every site check still passes: then no check pins what it changes. A mutant whose
-text is not found in the source fails too: the code moved, and the mutant must follow it.
+Each mutant is one textual edit of the source, or a few in order, that would weaken the ungated
+mode's gate (a precision edit, a cost edit, a refactoring that drops a case, an edit that hides
+behind a pinned text). The script copies the sources the site checks read into a scratch directory,
+checks that every site check passes on the copy, then, for each mutant, applies its edit, runs the
+site checks until one fails, and restores the file. A mutant passes if every site check still
+passes: then no check pins what it changes. A mutant whose text is not found in the source fails
+too: the code moved, and the mutant must follow it.
 Exit status 0 when every site check passes on the source and every mutant fails one of them."""
 import os, shutil, subprocess, sys, tempfile
 
@@ -33,17 +34,29 @@ LIB = 'library/kani_core/src/lib.rs'
 IN = 'kani-compiler/src/codegen_cprover_gotoc/codegen/intrinsic.rs'
 KM = 'kani-compiler/src/kani_middle/mod.rs'
 WA = 'library/kani_core/src/aliasing_watched.rs'
+CHK = 'library/kani_macros/src/sysroot/contracts/check.rs'
+REP = 'library/kani_macros/src/sysroot/contracts/replace.rs'
+CON = 'kani-compiler/src/codegen_cprover_gotoc/codegen/contract.rs'
+MEM = 'library/kani_core/src/mem.rs'
+GI = 'kani-driver/src/call_goto_instrument.rs'
+OP = 'kani-compiler/src/codegen_cprover_gotoc/codegen/operand.rs'
 CU = 'kani-compiler/src/kani_middle/codegen_units.rs'
 OP = 'kani-compiler/src/codegen_cprover_gotoc/codegen/operand.rs'
 SV = 'kani-compiler/src/codegen_cprover_gotoc/codegen/static_var.rs'
 DIRS = ['kani-compiler/src', 'kani-driver/src', 'kani_metadata/src', 'library/kani_core/src',
-        'library/kani_core/verus', 'library/kani_macros/src', 'cprover_bindings/src']
+        'library/kani_core/verus', 'library/kani_macros/src', 'library/kani',
+        'cprover_bindings/src',
+        # The tests' expected output, which `check_loop_sites.py` reads (rule 345).
+        'tests/expected', 'tests/script-based-pre']
+# Of these, only the expected files: the tests' other files and their builds are not read.
+EXPECTED_ONLY = {'tests/expected', 'tests/script-based-pre'}
 VERUS = 'library/kani_core/verus'
 # Each site check, with the argument it takes (the root, or the library's sources).
 CHECKS = [('check_escape_sites.py', '.'), ('check_global_sites.py', '.'),
           ('check_total_sites.py', '.'), ('check_event_sites.py', '.'),
           ('check_count_sites.py', '.'), ('check_keep_sites.py', 'library/kani_core/src'),
-          ('check_after_call_sites.py', 'library/kani_core/src')]
+          ('check_after_call_sites.py', 'library/kani_core/src'), ('check_item_kind_sites.py', '.'),
+          ('check_loop_sites.py', '.')]
 
 MUTANTS = [
     # The placement check's lowering.
@@ -342,9 +355,15 @@ MUTANTS = [
         | KaniHook::ClauseWrite
         | KaniHook::ContractAssume'''),
     ('the shadow memory writes are pure', CA,
-     '''        | KaniHook::AliasingShadowSet => false,''',
-     '''        => false,
+     '''        | KaniHook::AliasingShadowSet
+        | KaniHook::HavocStatics => false,''',
+     '''        | KaniHook::HavocStatics => false,
         KaniHook::AliasingShadowSet => true,'''),
+    ('the havoc of the statics is pure in a clause', CA,
+     '''        | KaniHook::AliasingShadowSet
+        | KaniHook::HavocStatics => false,''',
+     '''        | KaniHook::AliasingShadowSet => false,
+        KaniHook::HavocStatics => true,'''),
     ('the harness intrinsic is pure', CA,
      '''        KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny | KaniIntrinsic::AutomaticHarness => {''',
      '''        KaniIntrinsic::AutomaticHarness => true,
@@ -398,6 +417,202 @@ MUTANTS = [
      '''            if let Some(callee_body) = callee.body() {
                 work.push((callee_body, callee_mask, false));
             }'''),
+    # Keeps: their sources.
+    ('a keep source the lowering cannot find records nothing', CA,
+     '''                    Ok(pointer) => vec![Action::FpKeepSrc { tag: pointer.tag, keep: keep as u8 }],
+                    Err(msg) => unsupported(&msg),''',
+     '''                    Ok(pointer) => vec![Action::FpKeepSrc { tag: pointer.tag, keep: keep as u8 }],
+                    Err(_) => vec![],'''),
+    ('a keep source takes the first of several pointers', CA,
+     '''                (Some(_), Some(_)) => {
+                    return Err(
+                        "its source holds several pointers; name the pointer field instead"
+                            .to_string(),
+                    );
+                }''',
+     '''                (Some(path), Some(_)) => path,'''),
+    ('the proof records no source for `same(src)`', FPM,
+     '''                        if let Some((src, _)) = keep_src(kept) {
+                            let (holder, _) = src_holder(src);''',
+     '''                        if let Some((src, _)) =
+                            keep_src(kept).filter(|_| !matches!(kept, Kept::SameSrc { .. }))
+                        {
+                            let (holder, _) = src_holder(src);'''),
+    ('the keeps\' sources are recorded after the simulation', CHK,
+     '''                    #sources
+                    #sim
+                    #sim_end''',
+     '''                    #sim
+                    #sim_end
+                    #sources'''),
+    ('the stub\'s keep reads its source from a fresh place', FPM,
+     '''                            Some((src, _)) => src_holder(src).0,''',
+     '''                            Some((src, _)) => holder_value(src),'''),
+    # Keeps: kinds and the stub's keeps.
+    ('`same(ret...)` keeps before the others', FPM,
+     '''        let keeps = emit(&self.items, false);
+        let same_rets = emit(&self.items, true);''',
+     '''        let keeps = emit(&self.items, true);
+        let same_rets = emit(&self.items, false);'''),
+    ('a `same(ret...)` keep may name another', FPM,
+     '''            FpItem::Keep { target: KeepTarget::Ret(path), kept, keep, .. }
+                if !matches!(kept, Kept::SameRet { .. }) =>
+            {''',
+     '''            FpItem::Keep { target: KeepTarget::Ret(path), keep, .. } => {'''),
+    ('the stub\'s `same(ret...)` keep without the other keep', FP,
+     '''                if f.sk_seen & (1u8 << other) != 0 {
+                    f.sk_tag[other as usize]''',
+     '''                if true {
+                    f.sk_tag[other as usize]'''),
+    ('the proof\'s `same(ret...)` check without the other keep', FP,
+     '''(f.pk_seen & (1u8 << other) != 0) && (tag == f.pk_tag[other as usize])''',
+     '''tag == f.pk_tag[other as usize]'''),
+    ('the stub\'s keeps before its havoc', REP,
+     '''                    #(#rest_of_before)*
+                    #(#after)*
+                    #recv_move
+                    #tail''',
+     '''                    #tail
+                    #(#rest_of_before)*
+                    #(#after)*
+                    #recv_move'''),
+    ('the stub keeps an unknown kind as a new borrow', FP,
+     '''            } else if (kind == FP_KEEP_MUT) | (kind == FP_KEEP_SHR) {
+                fp_keep_new(src, ptr, kind, perm, f.sk_where[k], cell_mask, freeze)
+            } else {
+                // A kind the macros do not make: a tag the checks do not know.
+                watched_m::WATCHED_UNKNOWN_TAG
+            };''',
+     '''            } else {
+                fp_keep_new(src, ptr, kind, perm, f.sk_where[k], cell_mask, freeze)
+            };'''),
+    ('the proof passes the check of an unknown kind', FP,
+     '''                    // A kind the macros do not make: the check fails.
+                    false''',
+     '''                    // A kind the macros do not make: the check fails.
+                    true'''),
+    # Keeps: declared nodes and records.
+    ('the stub\'s `where` clauses go to the proof\'s record', FPM,
+     '''                        let wheres = Footprint::wheres(kept, *keep, true);''',
+     '''                        let wheres = Footprint::wheres(kept, *keep, false);'''),
+    ('a declared node without its `where` clause', FP,
+     '''            } else if where_perm != lazy {
+                where_perm
+            } else {
+                retag
+            };''',
+     '''            } else {
+                retag
+            };'''),
+    ('the proof\'s kept record overwrites the source', FP,
+     '''            f.pk_tag[k] = tag;
+            f.pk_kind[k] = kind;''',
+     '''            f.pk_tag[k] = tag;
+            f.pk_src[k] = tag;
+            f.pk_kind[k] = kind;'''),
+    ('the proof records kept pointers of nested calls', FP,
+     '''        ) {
+            let f = wfp!();
+            if (wfp_calls!(spec) != 0) | (f.depth != 1) | !f.begun {
+                return;
+            }
+            let k = keep as usize;
+            let (node, is_cell, in_object, _, _) =''',
+     '''        ) {
+            let f = wfp!();
+            if (wfp_calls!(spec) != 0) | !f.begun {
+                return;
+            }
+            let k = keep as usize;
+            let (node, is_cell, in_object, _, _) ='''),
+    ('the count of keeps below a body\'s node is not reset', FP,
+     '''            f.pk_below_w = 0;
+''', ''),
+    ('a walk of the items skips the kinds it does not name', FPM,
+     '''        FpItem::Keep { kept: Kept::SameRet { .. }, .. } | FpItem::Cond { .. } => vec![],''',
+     '''        _ => vec![],'''),
+    ('the kinds of keeps by a wildcard', FPM,
+     '''        Kept::SameRet { other, .. } => (KIND_SAME_RET, PERM_LAZY, *other),''',
+     '''        _ => (KIND_SAME_RET, PERM_LAZY, 0),'''),
+    ('the kept records skip a condition', FPM,
+     '''                                kani::internal::footprint_kept(#ident, #keep, #kind, #perm, #other);
+                            }
+                        }));
+                    }
+                    FpItem::Cond { then, els, id, .. } => {
+                        let ident = cond_ident(*id);
+                        let then = emit(then);
+                        let els = emit(els);
+                        out.extend(quote!(if #ident { #then } else { #els }));
+                    }
+                    FpItem::Access { .. } | FpItem::Free { .. } => {}''',
+     '''                                kani::internal::footprint_kept(#ident, #keep, #kind, #perm, #other);
+                            }
+                        }));
+                    }
+                    _ => {}'''),
+    ('the stub saves the freed arguments after its havoc', REP,
+     '''                    #prepass
+                    #saves
+                    #place''',
+     '''                    #prepass
+                    #place'''),
+    ('the stub drops the argument, not the saved copy', FPM,
+     '''                quote!(::core::mem::drop(#saved); ::core::mem::forget(#arg);)''',
+     '''                quote!(::core::mem::drop(#arg); ::core::mem::forget(#saved);)'''),
+    ('the freed arguments skip a condition', FPM,
+     '''                    FpItem::Cond { then, els, .. } => {
+                        walk(then, out);
+                        walk(els, out);
+                    }
+                    FpItem::Access { .. } | FpItem::Keep { .. } => {}''',
+     '''                    FpItem::Cond { .. } | FpItem::Access { .. } | FpItem::Keep { .. } => {}'''),
+    ('the stub replays a free as a write', FPM,
+     '''                            UNIT_FREE,''',
+     '''                            UNIT_WHOLE,'''),
+    ('frees of a `Box` whose pointee needs drop', CA,
+     '''            if !self.is_sized(pointee) || self.needs_drop(pointee) {''',
+     '''            if !self.is_sized(pointee) {'''),
+    ('frees of a `Box` of any allocator', CA,
+     '''            if !rustc_internal::internal(self.tcx, holder_ty).is_box_global(self.tcx) {''',
+     '''            if false {'''),
+    ('frees of something other than a `Box`', CA,
+     '''            if !boxed {''',
+     '''            if false && !boxed {'''),
+    ('a free under a strong protector is no violation', FP,
+     '''            let dealloc_violation = free & (protected != 0);''',
+     '''            let dealloc_violation = false;'''),
+    ('a deallocation in a proof is decided without the replay', WA,
+     '''                if fp && fp_free_undecided() {
+                    return FP_UNKNOWN_FREE;
+                }''', ''),
+    ('an access item marks the proof as freeing', FP,
+     '''            f.freed = f.freed | free;''',
+     '''            f.freed = f.freed | free | is_write;'''),
+    ('a free undecided only for memory the call allocated', FP,
+     '''!watched_m::watched_fp_after_call_allocated(&f.after_call) & !f.freed''',
+     '''!watched_m::watched_fp_after_call_allocated(&f.after_call)'''),
+    ('the contract frees every target', CON,
+     '''            .filter(|(_, ty)| is_frees(ty))''',
+     '''            .filter(|(_, ty)| is_frees(ty) || ty.kind().is_any_ptr())'''),
+    # Statics.
+    ('a static item bound in specification mode', FPM,
+     '''                let #ident = unsafe { &raw const #path };''',
+     '''                let #ident = #path_spec(unsafe { &raw const #path });'''),
+    ('a static source without its flag', FPM,
+     '''            (quote_spanned!(*span=> &raw const #ident), 1)''',
+     '''            (quote_spanned!(*span=> &raw const #ident), 0)'''),
+    ('a thread-local\'s address has the root tag', CA,
+     '''                    Rvalue::ThreadLocalRef(_) => {}''',
+     '''                    Rvalue::ThreadLocalRef(_) => new_tag = Some(TagValue::Const(ROOT_TAG)),'''),
+    ('the placement count takes every local', CA,
+     '''            let exempt = if window_ptrs == 1 { window } else { 0 };
+            for local in 1..=body.arg_count() {''',
+     '''            let exempt = if window_ptrs == 1 { window } else { 0 };
+            for local in 1..body.locals().len() {'''),
+    ('a store into a local counts as kept', CA,
+     '''        let frame = !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref));''',
+     '''        let frame = false;'''),
     # The values of a footprint range's elements.
     ('a range of a footprint gets no check of its values', CA,
      '''            .then(|| self.fp_range_valid(&ptr, pointee, &args[1], &args[2], unit))''',
@@ -1127,6 +1342,133 @@ MUTANTS = [
     ('the valid-value checks are not read', CA,
      '''        valid: checks.contains(&ExtraChecks::Validity),''',
      '''        valid: false,'''),
+    # The proof's statics.
+    ('the statics are havocked only at the harness\'s start', FP,
+     '''            if f.ungated {
+                super::mem::havoc_statics();
+            }
+            // Every bit stored in memory before this call is forgotten''',
+     '''            // Every bit stored in memory before this call is forgotten'''),
+    ('the statics are havocked after the snapshot', FP,
+     '''            if f.ungated {
+                super::mem::havoc_statics();
+            }
+            // Every bit stored in memory before this call is forgotten: it was computed for the
+            // harness's own choice of slots (`aliasing_forget_all`).
+            aliasing_forget_all();
+            let s = wfp_m!();
+            // The harness's state, for the return (`watched_fp_leave`).
+            f.pre = watched_m::watched_copy(s);''',
+     '''            // Every bit stored in memory before this call is forgotten: it was computed for the
+            // harness's own choice of slots (`aliasing_forget_all`).
+            aliasing_forget_all();
+            let s = wfp_m!();
+            // The harness's state, for the return (`watched_fp_leave`).
+            f.pre = watched_m::watched_copy(s);
+            if f.ungated {
+                super::mem::havoc_statics();
+            }'''),
+    ('the statics are havocked at the harness\'s start, not at the call', FP,
+     '''            if f.ungated {
+                super::mem::havoc_statics();
+            }
+            // Every bit stored in memory before this call is forgotten''',
+     '''            if f.depth == 0 && false {
+                super::mem::havoc_statics();
+            }
+            // Every bit stored in memory before this call is forgotten'''),
+    ('the havoc of the statics skips thread-locals', HK,
+     '''                    && !sym.is_static_const
+                    && !name.starts_with("__CPROVER")''',
+     '''                    && !sym.is_static_const
+                    && !sym.is_thread_local
+                    && !name.starts_with("__CPROVER")'''),
+    ('interior-mutable statics are constants', OP,
+     '''            (is_definitely_const || alloc.mutability == Mutability::Not) && !has_interior_mutabity,''',
+     '''            is_definitely_const || alloc.mutability == Mutability::Not,'''),
+    ('the havoc of the statics skips extern statics', HK,
+     '''                    && !sym.is_static_const
+                    && !name.starts_with("__CPROVER")''',
+     '''                    && !sym.is_static_const
+                    && !sym.is_extern
+                    && !name.starts_with("__CPROVER")'''),
+    ('the checks\' state is left out by name', HK,
+     '''                    && !excluded.contains(*name)''',
+     '''                    && !name.contains("kani")'''),
+    ('the checks\' state widened past its markers', HK,
+     '''    "KaniUntypedWriteState",
+];''',
+     '''    "KaniUntypedWriteState",
+    "KaniUserState",
+];'''),
+    ('a static the havoc cannot write is skipped', HK,
+     '''                if self.havoc_writable(&typ) {''',
+     '''                if !self.havoc_writable(&typ) {
+                    Stmt::skip(loc)
+                } else if true {'''),
+    ('an incomplete static counts as writable', HK,
+     '''            | Type::FlexibleArray { .. } => false,
+            tagged @''',
+     '''            | Type::FlexibleArray { .. } => true,
+            tagged @'''),
+    ('the record counts a proof without the havoc of the statics', RN,
+     '''                            && !record.should_panic
+                            && record.static_havoc
+                            && record.below_one.contains(&instance)
+                            && record.generated.contains_key(&instance)''',
+     '''                            && !record.should_panic
+                            && record.below_one.contains(&instance)
+                            && record.generated.contains_key(&instance)'''),
+    ('the havoc of the statics reaches no cover', HK,
+     '''        stmts.push(self.codegen_assert(
+            Expr::bool_false(),
+            PropertyClass::AliasingFootprintCover,
+            kani_metadata::FOOTPRINT_PROOF_STATIC_HAVOC_COVER,
+            loc,
+        ));''', ''),
+    ('the havoc of the statics checked against the contract\'s write set', HK,
+     '''pub const HAVOC_STATICS_FN: &str = "__VERIFIER_kani_havoc_statics";''',
+     '''pub const HAVOC_STATICS_FN: &str = "__kani_havoc_statics";'''),
+    ('--dfcc only with loop contracts', GI,
+     '''        if !is_loop_contracts_enabled && harness.contract.is_none() {''',
+     '''        if !is_loop_contracts_enabled {'''),
+    ('every marked static is left out of the harness\'s havoc', CON,
+     '''                matches!(
+                    marker.as_str(),
+                    "KaniAliasingState"
+                        | "KaniAliasingCallState"
+                        | "KaniAliasingWatchedState"
+                        | "KaniAliasingAlarmLabel"
+                )''',
+     '''                !marker.is_empty()'''),
+    # The keeps' bound and the exclusions that stay.
+    ('the keeps\' bound counts three', FP,
+     '''            wfp!().pk_below_w >= 2''', '''            wfp!().pk_below_w >= 3'''),
+    ('the count of keeps below a body\'s node never grows', FP,
+     '''                if below_w {
+                    f.pk_below_w = core::intrinsics::saturating_add(f.pk_below_w, 1);
+                }''', ''),
+    ('the keeps\' bound only below an interior-mutable Reserved node', FP,
+     '''            wfp!().pk_below_w >= 2''',
+     '''            (wfp!().pk_below_w >= 2) & watched_m::watched_fp_w_reserved_im(wfp_m!())'''),
+    ('the record ignores the keeps\' bound', RN,
+     '''                            && record.below_one.contains(&instance)
+                            && record.generated.contains_key(&instance)''',
+     '''                            && record.generated.contains_key(&instance)'''),
+    ('an undecided cover counts as never satisfied', RN,
+     '''            matches!(property.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable);''',
+     '''            matches!(
+                property.status,
+                CheckStatus::Unsatisfiable | CheckStatus::Unreachable | CheckStatus::Undetermined
+            );'''),
+    ('a loop head after a stub passes in the ungated mode', FP,
+     '''            if f.ungated & f.stubbed {
+                super::unsupported(MSG_FP_LOOP_UNGATED);
+            }''', ''),
+    ('a footprint whose function recurses passes the gate', CA,
+     '''                            && !stub.clause_assumes
+                            && !stub.owner_recursive;''',
+     '''                            && !stub.clause_assumes;'''),
     # The whole arm lists of the stub's value havocs.
     ('slice targets fall to the default arm', CA,
      '''                KaniFunction::Model(KaniModel::WriteAnySlim | KaniModel::WriteAnySlice)
@@ -1721,12 +2063,29 @@ MUTANTS = [
 '''),
 ]
 
+# The mutants of the sites of the lifted items (static sources, `frees` items and keeps), in a
+# file of their own.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from site_mutants_item_kinds import MUTANTS_ITEM_KINDS  # noqa: E402
+MUTANTS += MUTANTS_ITEM_KINDS
+# The mutants of the sites of loops with contracts and `kani::alias` predicates (in the
+# ungated mode), in a file of their own.
+from site_mutants_loops import MUTANTS_LOOPS  # noqa: E402
+MUTANTS += MUTANTS_LOOPS
+
+
+def cache_env(scratch):
+    """The environment of the checks' runs: the directory where `check_item_kind_sites.py` keeps the
+    facts of each file by a hash of its content, so that a mutant costs only the files it edits."""
+    return {'KANI_SITE_CHECK_CACHE': os.path.join(scratch, '.site-check-cache')}
+
 
 def check_fails(scratch, check):
     """Whether the site check `check` (script, argument) fails on `scratch`."""
     script, arg = check
     r = subprocess.run([sys.executable, '-I', os.path.join(scratch, VERUS, script),
-                        os.path.join(scratch, arg)], capture_output=True, text=True)
+                        os.path.join(scratch, arg)], capture_output=True, text=True,
+                       env=dict(os.environ, **cache_env(scratch)))
     return r.returncode != 0
 
 
@@ -1749,7 +2108,10 @@ def caught(scratch, order):
 def main(root):
     with tempfile.TemporaryDirectory() as scratch:
         for d in DIRS:
-            shutil.copytree(os.path.join(root, d), os.path.join(scratch, d))
+            keep = (lambda dir, names: [n for n in names if os.path.isfile(os.path.join(dir, n))
+                                        and not (n.endswith('.expected') or n == 'expected')]) \
+                if d in EXPECTED_ONLY else None
+            shutil.copytree(os.path.join(root, d), os.path.join(scratch, d), ignore=keep)
         failed = run_checks(scratch)
         if failed:
             print(f'the site checks fail on the source: {", ".join(failed)}')
@@ -1757,27 +2119,32 @@ def main(root):
         missed = []
         # `check_count_sites.py` pins most sites: it goes first (`caught`).
         order = sorted(CHECKS, key=lambda check: check[0] != 'check_count_sites.py')
-        for name, rel, old, new in MUTANTS:
-            path = os.path.join(scratch, rel)
-            text = open(path).read()
-            # A mutant of several edits of one file gives them as tuples, applied in order.
-            edits = list(zip(old, new)) if isinstance(old, tuple) else [(old, new)]
-            mutated = text
-            found = True
-            for edit_old, edit_new in edits:
-                if mutated.count(edit_old) != 1:
-                    missed.append(f'{name}: its text is found {mutated.count(edit_old)} times in {rel}')
-                    found = False
-                    break
-                mutated = mutated.replace(edit_old, edit_new)
-            if not found:
-                continue
-            open(path, 'w').write(mutated)
+        for mutant in MUTANTS:
+            # One edit (name, file, old, new); several edits of one file, given as tuples applied in
+            # order (name, file, (old, ...), (new, ...)); or several edits in order, of any files
+            # (name, [(file, old, new), ...]).
+            if len(mutant) == 2:
+                name, edits = mutant
+            else:
+                name, rel, old, new = mutant
+                pairs = zip(old, new) if isinstance(old, tuple) else [(old, new)]
+                edits = [(rel, edit_old, edit_new) for edit_old, edit_new in pairs]
+            saved = {}
             try:
-                if not caught(scratch, order):
-                    missed.append(f'{name}: every site check passes')
+                for rel, old, new in edits:
+                    path = os.path.join(scratch, rel)
+                    text = open(path).read()
+                    saved.setdefault(path, text)
+                    if text.count(old) != 1:
+                        missed.append(f'{name}: its text is found {text.count(old)} times in {rel}')
+                        break
+                    open(path, 'w').write(text.replace(old, new))
+                else:
+                    if not caught(scratch, order):
+                        missed.append(f'{name}: every site check passes')
             finally:
-                open(path, 'w').write(text)
+                for path, text in saved.items():
+                    open(path, 'w').write(text)
         for m in missed:
             print(f'mutant not caught: {m}')
         if missed:

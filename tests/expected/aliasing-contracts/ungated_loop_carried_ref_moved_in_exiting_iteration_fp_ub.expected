@@ -1,0 +1,5 @@
+Failed Checks: Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks)
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_f`
+Verification failed for - caller
+Verification failed for - check_f
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

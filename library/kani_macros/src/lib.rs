@@ -517,10 +517,15 @@ pub fn modifies(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// footprint for every borrow state of the caller; [`stub_verified`][macro@stub_verified]
 /// replays the footprint's accesses against the caller's state. A harness that relies on such a
 /// stub is reported as GATED, a failed verification. The ungated mode
-/// (`-Z aliasing-footprints-ungated`) can report it as verified where the footprint's items are
-/// `rd`, `wr` and `if` through arguments and their fields; static sources, `frees`, `returns` and
-/// `stores` keep the stub GATED there too, and so do a function that may call itself and one
-/// that runs a loop with a contract.
+/// (`-Z aliasing-footprints-ungated`) can report it as verified where the proofs cover the call,
+/// for footprints with any of these items and for functions that run loops with contracts. A
+/// function that may call itself keeps the stub GATED there too, and so does one that, or a
+/// function it calls, makes a call that the checks cannot follow (through a function pointer or
+/// `dyn`, an explicit tail call, a callee that does not resolve, or past 4096 functions), and an
+/// input that holds a function pointer. So do these combinations: keeps with `frees`, a
+/// `same(ret.path)` keep with a static source or `frees`, and a static source, `frees` or a keep
+/// in a function that runs a loop with a contract or calls a function that does. The aliasing
+/// checks' documentation lists every condition.
 #[proc_macro_attribute]
 pub fn footprint(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::footprint(attr, item)

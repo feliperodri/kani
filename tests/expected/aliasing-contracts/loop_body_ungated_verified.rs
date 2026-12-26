@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z loop-contracts -Z unstable-options -Z aliasing-footprints-ungated --cbmc-args --object-bits 12
 
-//! In the ungated mode, the stub of a function whose body has a loop with a contract keeps its
-//! gate: the proof's obligations pass through the loop's abstraction, which the stub soundness
-//! proof does not cover. Without the exclusion the gate check of `caller` passes here (the
-//! proof's placement covers the call); the gate's message names the reason.
+//! In the ungated mode, the exclusion list does not keep the stub of a function whose body has a
+//! loop with a contract gated: the loop theorems carry the proof's checks through the loop's
+//! abstraction. The proof of the footprint `wr(p)` of a loop that writes through its raw pointer
+//! argument verifies: the loop's only uses of the pointer access its pointee, so its writes
+//! activate only the slots above it, and the head keeps the most general caller's other slots at
+//! the byte, such as an interior-mutable Reserved one, which no foreign write disables. The caller,
+//! which reads the byte after the call, verifies through the stub (Miri: no undefined behavior).
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

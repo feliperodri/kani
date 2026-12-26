@@ -1,0 +1,3 @@
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ungated_loop_head_carried_child_write_stale_reports_ub.rs", line 28, in carried_ref_write_child_stale
+VERIFICATION:- FAILED

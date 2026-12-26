@@ -2,4 +2,5 @@ Failed Checks: Footprint stub used: the aliasing checks rely on a function's foo
 Failed Checks: Footprint stub used: the aliasing checks rely on a function's footprint here, and a pointer into an allocation was stored in memory before the call
 ** GATED: the only failed checks are footprint gate checks
 Verification failed for - caller
-Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Verification failed for - check_f
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

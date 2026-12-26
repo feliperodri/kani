@@ -1,0 +1,7 @@
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ungated_loop_head_write_raw_stale_ref_reports_ub.rs", line 57, in caller_set_twice
+Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)\
+ungated_loop_head_write_raw_stale_ref_reports_ub.rs", line 67, in caller_fill
+Verification failed for - caller_set_twice
+Verification failed for - caller_fill
+Complete - 2 successfully verified harnesses, 2 failures, 4 total.

@@ -280,9 +280,19 @@ fn caller() {
 
 The gate passes only where all of these hold, and otherwise the harness stays GATED, with a
 message that names the reason:
-- **The footprint** has only reads and writes through arguments and their fields, with
-  conditions. A static source, a `frees` item, any keep, a function that may call itself, and a
-  function that runs a loop with a contract, or calls one that does, keep the gate closed.
+- **The footprint** has reads and writes through arguments, their fields and statics, with
+  conditions, and may free its `Box` arguments (`frees`) and keep pointers (`returns`, `stores`).
+  Of the footprints that combine static sources, `frees` items and keeps, only two kinds pass: a
+  static source with `frees` items, and a static source with keeps none of which is
+  `same(ret...)`. Every other combination keeps the gate closed, and so does a proof with an
+  execution that keeps two or more new borrows (`keep_mut`, `keep_shr`) below one reference that
+  the function created. A function that may call itself keeps the gate closed, whatever its
+  footprint, and so does one that, or a function it calls, makes a call that the checks cannot
+  follow, such as one through a function pointer or `dyn` (see Recursion below). A function that
+  runs a loop with a contract, whose invariant may use `kani::alias` predicates, can pass the gate
+  (see Loops below) if its footprint has no static source, `frees` item or keep. A stub whose
+  footprint has one stays GATED where its function, or a function it calls, runs a loop with a
+  contract or evaluates a `kani::alias` predicate.
 - **The proofs:** every proof that the harness relies on verified in the same run (Kani runs them
   first), and none is a `should_panic` harness. For the instantiation that each stub replaces, one
   of them is a generated pointer harness that returned from a call with each pointer argument
@@ -334,7 +344,9 @@ message that names the reason:
 - **Values:** the stub's inputs (the pointees of its references and `Box`es, of its raw pointers
   outside the window, and of the pointers stored in them), the elements that its ranges reach and
   its arguments passed by value hold values of their types, and its slice references' lengths fit
-  in `isize::MAX` bytes. The proof checks the function's results the same way. The stub's value
+  in `isize::MAX` bytes. None of these values holds a function pointer: no harness can generate
+  one, so no proof covers the function pointers that a caller passes, and a stub whose inputs hold
+  one stays GATED. The proof checks the function's results the same way. The stub's value
   havocs must produce every value that the run's checks tell apart: Kani's own `kani::Arbitrary`
   of scalars, arrays, tuples, `Option` and `Result` for a result, and a type whose every byte
   pattern is a value for a `modifies` target, and for a result too with `-Z valid-value-checks`.
@@ -354,27 +366,33 @@ also rests on two premises that Kani does not check:
   points to memory it may access, which the valid-value predicate does not check. The default
   checks do not check it either.
 - The gate's check of values covers only the types whose values the valid-value predicate
-  describes exactly: `bool`, `char`, integers, floats, thin pointers, function pointers, `NonZero`,
-  `NonNull`, and arrays, tuples, closures, structs and enums of these whose tags the predicate
-  checks exactly (an enum with a gap between its discriminants, for example, is not one). That
-  list is not proved: scripts that the tests run pin it against Kani's source, case by case. A
-  harness whose stubs involve another type stays GATED.
+  describes exactly: `bool`, `char`, integers, floats, thin pointers, `NonZero`, `NonNull`, and
+  arrays, tuples, closures, structs and enums of these whose tags the predicate checks exactly (an
+  enum with a gap between its discriminants, for example, is not one). That list is not proved:
+  scripts that the tests run pin it against Kani's source, case by case. A harness whose stubs
+  involve another type stays GATED.
 
 **Recursion.** Kani detects recursion itself, also through other functions and closures. The
 proof of a recursive function's footprint checks one call of the body, with the footprint's stub
 at the inner calls, so it is reported as GATED in both modes, and so is a harness that relies on
 the function's stub. The proof of a recursive function that keeps or frees pointers fails as
-unsupported, and so does an inner call of another instance of a generic function.
+unsupported, and so does an inner call of another instance of a generic function. In the ungated
+mode, a footprint whose function, or a function it calls, makes a call that the checks cannot
+follow keeps its stub GATED, since such a call may reach the function again: a call through a
+function pointer (also inside the `Fn*` shims of a function pointer type), a call of a `dyn`
+method or the drop of a trait object, an explicit tail call, a call whose callee does not
+resolve, and any call of a function whose calls reach more than 4096 functions, where the checks
+stop following them.
 
 **Loops.** With footprints, a loop with a contract gives each pointer that it carries from one
 iteration to the next any tag that the loop's head allows, instead of the unknown tag. Where the
 loop starts and where each iteration ends, each carried pointer must have a tag the head can
-choose, every borrow above it must allow the accesses that the program may make through it, and
+choose, every borrow above it must allow the accesses that the program may make through it, it
+must be derived from every borrow that the head assumes only the loop's own accesses reach, and
 the relations between the loop's pointers must still hold; otherwise the check fails as
 unsupported. With a `loop_modifies` clause, the head forgets only the tags stored in the clause's
 targets and in the locals in memory that the loop assigns, unless the loop's callees may allocate.
-In the ungated mode, a loop that carries pointers fails as unsupported inside a proof or after a
-stub.
+In the ungated mode, a loop that carries pointers fails as unsupported after a footprint stub.
 
 **Predicates for loop invariants.** With footprints and `-Z loop-contracts`, `kani::alias`
 describes the borrow state in a loop invariant: `usable_rd(&r)` and `usable_wr(&r)` (every watched
@@ -438,7 +456,18 @@ The checks give up (the inconclusive failure above) on:
   footprint contract;
 - a loop with a contract whose iteration does not keep the state the loop head assumes, a function
   whose loop contract's clauses may have effects, and a function with a loop contract where a panic
-  ends an execution without a failure (see [Contracts](#contracts));
+  ends an execution without a failure (see [Contracts](#contracts)). With footprints
+  (`-Z aliasing-footprints`), the first includes a loop that carries a reference or raw pointer
+  from one iteration to the next (a pointer variable the loop assigns) and accesses memory through
+  it that an older reference still covers, such as the reference the carried pointer was derived
+  from before the loop. At the head, the checks relate the carried pointer only to the tags in the
+  watched and protected slots; in an execution that follows the older reference in an exposure
+  slot (any tag can be followed there, and a shared reference to a `Cell` only there), the head
+  may give the carried pointer a tag that does not descend from it, and the iteration's access
+  through the carried pointer then changes the older reference's permission. The checks report
+  `an iteration changed the permission of a reference or pointer that the state at the loop head
+  assumed only the loop's own accesses reach` instead of a result, even for a program without
+  undefined behavior;
 - a harness that the running harness calls as a function: the checks' state is set up once per
   execution, where the harness starts.
 

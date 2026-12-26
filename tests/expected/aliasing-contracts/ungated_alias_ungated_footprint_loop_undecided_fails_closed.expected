@@ -1,0 +1,4 @@
+Failed Checks: Kani's aliasing checks cannot check this loop invariant: a `kani::alias` predicate in it names a pointer whose tag they do not know
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_last`
+Verification failed for - caller
+Verification failed for - check_last

@@ -274,6 +274,10 @@ impl GotocCodegenBackend {
                 gcx.codegen_idata_points_into_fn();
                 // And its functions and vtables (`kani::mem::is_inert_object`).
                 gcx.codegen_inert_object_fn();
+                // And every static the program may write (`kani::mem::havoc_statics`).
+                let checks_state = gcx.checks_state_statics(&items);
+                let reserved = gcx.reserved_name_statics(&items);
+                gcx.codegen_havoc_statics_fn(&checks_state, &reserved);
                 // And its read-only memory (`kani::mem::is_read_only_object`).
                 gcx.codegen_read_only_object_fn();
 

@@ -210,7 +210,7 @@ DIGESTS = {
     'clause_may_panic': '2c0e10a107652d6556f96a7b91dc2dbaa73b1f4ade5f25e63cb822a74f8063e5',
     'check_footprint_arm': '3b4f005007eb4448bb4d0604d01a9a0954fc6bb1d492f14bd172852153084853',
     'add_frees_targets': '1fe246151dd88aa26f0d6f6016ec4f4c900198ff8c8e40f7e7ee077700a377bf',
-    'stub_clause_effects': '6732f33bc2e33c1b058f0235b604ec3e1c9c7436fb3c409b67190c45d574e9b3',
+    'stub_clause_effects': '2fc14d4dac535159a1ba3c3714b9c96586105022bf675288e90cc0ff919edf39',
     'assert_message_classes': 'e0c5f6dce20330c23f20d3cd8043feebd2f84bfe67725a0b5a753d377240e357',
     'hook_assert': '2254161a9595fe651b23034e7d78a85e32200bd7c82f89980dd7c00736d6bc62',
     # The CBMC arguments that the ungated mode keeps (rule 30).
@@ -228,7 +228,7 @@ DIGESTS = {
     'prepass': '28963f2c2887d9c70fc93989b82662278bc93e088f6d11193ea4afce24c4d44a',
     'holder_value': '784077431a3c5440fa0afc5666c0bbfd64ad4481223ba6234c7cd6f352a2b992',
     'holder_assign': '2fb6cf6541b0a7370a14f9fe2517048fc9047c1b782c0fb844b2fd9f2d051531',
-    'kept': '6014493ed15a08fa0f9bfa550c112b73dabae4b2d93d8cac6c875041ca771b94',
+    'kept': '6fa585b264ce6fffbf0f081e1df4146556cd838554f5bf96e091781482c96ef4',
     'kept_address': '195324ca8469e7d06cbe333bdc5c01f09c426b1587416462e5b877fe0fbe140a',
     'exit_contract_clause': 'f0eb06ee1ba044517390e0ba6b584615c5a9e2a3effbf77e8c9784d3287c5bcc',
     'guard_drop': 'ca817021dc77d41ca47556ef0c28b1833e28da5a8b5da4904b35cd0c6f4fb510',
@@ -247,12 +247,13 @@ DIGESTS = {
     'codegen_panic': 'd48108ef45e2b4d604a8078f2e6ea2918b36a10a106c81163fc04c303ca772ae',
     'PropertyClass': 'cb767d4825a843c80f4f613f6ea6ecb4427065c0a49ac0e8cf4e8c89f990ae75',
     # Rule 27: the clauses that mention a value the rules read, and whole texts they rely on.
-    'mentions panic_not_failure': 'fc165a84985cbd42e1915525aed8f2990a88df155856b30b34e957f292f2834f',
+    # The ungated conjunction without `!stub.owner_loops` (the lift of loops with contracts).
+    'mentions panic_not_failure': 'ee6401939ec9a225a31912117fed346e15bcebd5e3c5df48ec9768a97ea2a6d0',
     'mentions panic_cut': 'b4f048fd826c3111745ebdf83235f13b81a19313c2a7b55569f70a0b24735bc5',
     'mentions loop_panic_cut': '3c3399372737ad65b9c0fd6645ba75a9e4df15be1e9ce31f1d4286054e68887e',
     'mentions loop_effects': '5b00c755c681dbac1768881108ee342b9195ae2f9421da16d9906f47db6b6e28',
     'mentions fp_clause_effect': 'ca319ea0fbe2c5e080849906ec91fe8c3864fb20afa507c4137d58a0e10791ce',
-    'mentions should_panic': '244cfa69d90ae4f0ece096e2a5ee6cb6baa7e5ef2fa2471969f14b43708589d0',
+    'mentions should_panic': '292c2a3007c9213b7c3815fd5aa2f1ebfbccf2bb7890c64e0a936f47d3c65b2c',
     'mentions Panic': 'f3cc8936f6a23cf483a8f0cbc8c5239bcada86df64f82c81be33c357806a9b26',
     'group_by_stubs': 'b55a1afc1572e00d705eee16a231dc86e93cba902b11594c200935dfdd7182a1',
     'scan': '6987d957aacbadb82f93912d60a741b63a7e5a5b5d5422e0f16cabef65b04456',
@@ -260,7 +261,7 @@ DIGESTS = {
     'ClauseFrame': '340b522dfd6f075dd1f8129ffb637cdfdfc6413cb06a42d46d637598d6ce4d18',
     'impl ClauseFrame': 'e0c0f085fcfc86c5529126cabd580ef8ce7a689c9f474e5842daa2db57040ee0',
     # Rule 28: the proof's caller at read-only bytes, and the read-only set.
-    'watched_fp_enter': '8ecac432e8bb08fae99609eec672bb865da5e2329afe30d90723987b2b2df4b0',
+    'watched_fp_enter': '592314ed59ee6b6fdbbfc3aad68d246990534173bfe8ad2057415df87a7e28c8',
     'watched_aliasing_initialize': '82da792c0a01bd0f36da8f9d707ab74bd4086baceb92ef1267b171cc9f6852bd',
     'codegen_read_only_object_fn': 'ad5c4b1cce134190125239dd35e6a91c131776e111bb58d2d318a30189918365',
     'mentions TRACKED_READ_ONLY': 'b8450a67093a79b042512dade9fd6679b4853760c8d3d857a6d725c6abc3b498',
@@ -287,9 +288,10 @@ PANIC_CLASS_USES = 9
 
 # The places in Kani's compiler that give a property a class that the driver does not count as a
 # failure (rule 27): a panic (with `should_panic` and `--prove-safety-only`), a cover, a coverage
-# check and a reachability check.
+# check and a reachability check. The footprints' covers are two: the proof's own, and the cover
+# after the havoc of the statics that the driver's record of a proof requires.
 NON_FAILURE_CLASS_USES = {'Panic': 9, 'Cover': 3, 'CodeCoverage': 3, 'ReachabilityCheck': 4,
-                          'AliasingFootprintCover': 1}
+                          'AliasingFootprintCover': 2}
 
 # The one list of the ways in which a panic ends an execution without a failure (rule 23), and the
 # rules that read it: the panic shortcut, the loop-contract rule and the footprint gate.
@@ -716,6 +718,9 @@ def main(root):
             'KaniIntrinsic::AnyModifies | KaniIntrinsic::WriteAny, ), ) => { if root && '
             'from_kani_macros(tcx, span) && ty.is_some_and(|ty| havoc_complete(tcx, ty, false, 0)) { '
             'continue; } return true; }',
+            'Ok(KaniFunction::Model(KaniModel::WriteAnyRaw)) => { if root && from_kani_macros(tcx, '
+            'span) { continue; } return true; } Ok(KaniFunction::Model(KaniModel::WriteAnyStr)) => '
+            'return true,',
             'let Ok(callee) = Instance::resolve(def, &fn_args) else { return true }; if '
             'is_loop_contract_register_fn(callee) { return true; } (callee, local_args) }',
             'TerminatorKind::Drop { place, .. } => { let Ok(ty) = place.ty(body.locals()) else { '
@@ -767,7 +772,8 @@ def main(root):
     for fn_name, enum, effects in [
             ('clause_hook_pure', 'KaniHook', ['Assume', 'ClauseWrite', 'ContractAssume',
                                               'SliceValidityAssume', 'InitContracts',
-                                              'AliasingShadowDecl', 'AliasingShadowSet']),
+                                              'AliasingShadowDecl', 'AliasingShadowSet',
+                                              'HavocStatics']),
             ('clause_intrinsic_pure', 'KaniIntrinsic', ['AnyModifies', 'WriteAny',
                                                         'AutomaticHarness'])]:
         m = re.search(r'pub enum ' + enum + r' \{(.*?)\n\}', kf, re.S)
@@ -886,8 +892,10 @@ def main(root):
             'record.should_panic => panicking.push(proof), Some(record) if record.status == '
             'VerificationStatus::Success => {} _ => unproved.push(proof), } }',
             'record.status == VerificationStatus::Success && !record.should_panic && '
+            'record.static_havoc && record.below_one.contains(&instance) && '
             'record.generated.contains_key(&instance)',
             'record.status == VerificationStatus::Success && !record.should_panic && '
+            'record.static_havoc && record.below_one.contains(&instance) && '
             'record.placed.get(&instance).is_some_and(|n| *n >= size)',
             'if !unproved.is_empty() || !panicking.is_empty() || !uncovered.is_empty() || '
             '!ungenerated.is_empty() || weakened.is_some() || user_stubbed { result.status = '
@@ -1086,7 +1094,7 @@ def main(root):
     vc = one(ca_fns, 'value_check', errors, 'check_aliasing.rs')
     if vc is not None and vc != (
             '{ if !ty.layout().is_ok_and(|layout| layout.shape().is_sized()) || !validity_exact(tcx, ty, '
-            '0, lengths) { return ValueCheck::Unknown; } match '
+            '0, lengths) || holds_fn_pointer(tcx, ty, 0) { return ValueCheck::Unknown; } match '
             'crate::kani_middle::transform::check_values::ty_validity_per_offset( tcx, '
             '&MachineInfo::target(), ty, 0, ) { Ok(reqs) if reqs.is_empty() => ValueCheck::None, Ok(_) '
             '=> ValueCheck::Exact, Err(_) => ValueCheck::Unknown, } }'):

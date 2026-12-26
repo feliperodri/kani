@@ -288,10 +288,11 @@ macro_rules! kani_aliasing {
         /// The loop accesses memory through descendants of the pointer tagged `tag`, which it does
         /// not change, and may write through them if `is_write`. An access through the unknown
         /// tag stops the execution, so it adds no root; an access through a pointer created
-        /// from an integer may be foreign to any tag.
+        /// from an integer may be foreign to any tag. Whether every use of the root is exact
+        /// (`_exact`) narrows only the watched-tag monitor's roots (`watched_aliasing_loop_root_tag`).
         #[kanitool::fn_marker = "AliasingLoopRootTagModel"]
         #[unsafe(export_name = "__VERIFIER_kani_aliasing_aliasing_loop_root_tag")]
-        fn aliasing_loop_root_tag(tag: u8, is_write: bool) {
+        fn aliasing_loop_root_tag(tag: u8, is_write: bool, _exact: bool) {
             let s = state!();
             if tag == UNKNOWN_TAG {
                 return;
@@ -325,9 +326,9 @@ macro_rules! kani_aliasing {
         /// byte, and the root adds nothing.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingLoopRootPtrModel"]
-        fn aliasing_loop_root_ptr<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+        fn aliasing_loop_root_ptr<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool, exact: bool) {
             if super::mem::pointer_object(ptr as *const u8) == state!().tracked_object_id {
-                aliasing_loop_root_tag(tag, is_write);
+                aliasing_loop_root_tag(tag, is_write, exact);
             }
         }
 
@@ -340,7 +341,12 @@ macro_rules! kani_aliasing {
         /// slots.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "AliasingLoopRootRangeModel"]
-        fn aliasing_loop_root_range<T: MetaSized>(tag: u8, ptr: *const T, is_write: bool) {
+        fn aliasing_loop_root_range<T: MetaSized>(
+            tag: u8,
+            ptr: *const T,
+            is_write: bool,
+            exact: bool,
+        ) {
             let thin = ptr as *const u8;
             let obj = super::mem::pointer_object(thin);
             let covers = match super::mem::checked_size_of_raw(ptr) {
@@ -348,7 +354,7 @@ macro_rules! kani_aliasing {
                 None => obj == state!().tracked_object_id,
             };
             if covers {
-                aliasing_loop_root_tag(tag, is_write);
+                aliasing_loop_root_tag(tag, is_write, exact);
             }
         }
 

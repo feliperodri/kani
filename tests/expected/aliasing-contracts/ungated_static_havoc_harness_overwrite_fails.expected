@@ -1,0 +1,7 @@
+Failed Checks: Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access
+Failed Checks: Check that *q is assignable
+** GATED: the harness relies on footprint stubs whose proofs did not verify in this run: `check_get`
+** GATED: the harness relies on footprint stubs of instantiations that no generated pointer harness (`#[kani::
+Verification failed for - caller
+Verification failed for - check_get
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

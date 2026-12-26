@@ -131,6 +131,12 @@ pub struct GotocCtx<'tcx, 'r> {
     /// (`GLOBAL_OBJECT_FN`) gets its body once the whole harness is codegened
     /// (`codegen_global_object_fn`).
     pub uses_global_object: bool,
+    /// Whether the harness calls `kani::mem::havoc_statics` (`HAVOC_STATICS_FN`).
+    pub uses_havoc_statics: bool,
+    /// The program's statics, local or `extern`, by the name of the goto symbol that codegen made
+    /// for each (`codegen_instance_pointer`): where a static symbol comes from, for the havoc of
+    /// the statics (`reserved_name_statics`).
+    pub static_instances: BTreeMap<InternedString, Instance>,
     /// Whether the harness calls `kani::mem::idata_points_into`: its goto function
     /// (`IDATA_POINTS_INTO_FN`) gets its body once the whole harness is codegened
     /// (`codegen_idata_points_into_fn`).
@@ -194,6 +200,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             clause_foreign_fn_ptrs: vec![],
             enforced_contract_instance: None,
             uses_global_object: false,
+            uses_havoc_statics: false,
+            static_instances: BTreeMap::new(),
             uses_idata_points_into: false,
             idata_pointers: BTreeMap::new(),
             uses_inert_object: false,

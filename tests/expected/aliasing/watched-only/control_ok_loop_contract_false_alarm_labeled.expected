@@ -1,13 +1,13 @@
 Status: FAILURE\
 Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks). This report may be a false alarm: Kani computed it after the head of a loop with a contract, from a summary of the states that the loop's iterations may reach, which can include states the program never reaches"\
-control_ok_loop_contract_false_alarm_labeled.rs:26:5 in function control_ok_loop_contract_false_alarm_labeled
+control_ok_loop_contract_false_alarm_labeled.rs:28:5 in function control_ok_loop_contract_false_alarm_labeled
 Status: SUCCESS\
 Description: "Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)"\
-control_ok_loop_contract_false_alarm_labeled.rs:26:5 in function control_ok_loop_contract_false_alarm_labeled
-Status: FAILURE\
+control_ok_loop_contract_false_alarm_labeled.rs:28:5 in function control_ok_loop_contract_false_alarm_labeled
+Status: SUCCESS\
 Description: "Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks). This report may be a false alarm: Kani computed it after the head of a loop with a contract, from a summary of the states that the loop's iterations may reach, which can include states the program never reaches"\
-control_ok_loop_contract_false_alarm_labeled.rs:26:5 in function control_ok_loop_contract_false_alarm_labeled
+control_ok_loop_contract_false_alarm_labeled.rs:28:5 in function control_ok_loop_contract_false_alarm_labeled
 Status: SUCCESS\
 Description: "Undefined Behavior: memory written through a pointer with only read permission, derived from a shared reference or from a mutable reference frozen by a later read through another pointer (aliasing checks)"\
-control_ok_loop_contract_false_alarm_labeled.rs:26:5 in function control_ok_loop_contract_false_alarm_labeled
+control_ok_loop_contract_false_alarm_labeled.rs:28:5 in function control_ok_loop_contract_false_alarm_labeled
 VERIFICATION:- FAILED

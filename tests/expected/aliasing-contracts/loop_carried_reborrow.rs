@@ -3,7 +3,11 @@
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z loop-contracts -Z unstable-options --cbmc-args --object-bits 12
 
 //! A loop that carries a reference, reassigned to a reborrow of itself in each iteration: the
-//! head gives it a tag consistent with the head instead of the unknown tag.
+//! head gives it a tag consistent with the head instead of the unknown tag. Kani cannot check
+//! this loop yet: in an execution that follows the reference made before the loop in an exposure
+//! slot, the head relates the carried reference only to the watched and protected slots, so an
+//! iteration's write can change that older reference, and the checks fail closed at the end of the
+//! iteration. Miri: no undefined behavior.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 

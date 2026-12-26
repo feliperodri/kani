@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z unstable-options -Z aliasing-footprints-ungated --cbmc-args --object-bits 12
 
-//! The ungated mode's exclusion list: a `frees` item. The stub soundness proof covers one at the
-//! top level, but not in a stub inside the proof of another footprint
-//! (`ungated_frees_stub_in_proof`): the stub stays GATED in the ungated mode.
+//! A `frees` item, off the ungated mode's exclusion list. This caller passes the
+//! `Box` and a raw pointer into the same allocation, a placement the proof (whose harness is not
+//! the generated pointer harness) did not run: the stub's gate keeps the caller GATED
+//! (`ungated_frees_verified` and `ungated_frees_use_after_free_ub` have a generated harness and a placement
+//! it covers; a `frees` stub inside the proof of another footprint never passes its gate,
+//! `ungated_frees_stub_in_proof`).
 
 #[kani::footprint(frees(b))]
 #[kani::modifies(p)]

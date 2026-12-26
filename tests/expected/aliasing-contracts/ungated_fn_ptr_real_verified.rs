@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z aliasing-checks -Z aliasing-footprints -Z function-contracts -Z stubbing -Z aliasing-footprints-ungated -Z unstable-options --cbmc-args --object-bits 12
 
-//! The control of the function pointer channels: real function pointers, stored in memory before
-//! the call and passed to it, point into functions, which no place accesses. The escape bit and the
-//! placement check skip them, and the caller verifies. Miri: no undefined behavior.
+//! The control of the escape bit's function pointer channel: a real function pointer, stored in
+//! memory before the call, points into a function, which no place accesses. The escape bit skips
+//! it, and the caller verifies. (A function pointer passed to the call keeps the stub gated:
+//! `ungated_fn_ptr_arg_unused_stays_gated`.) Miri: no undefined behavior.
 
 fn dummy() {}
 
 #[cfg_attr(kani, kani::footprint(rd(p)))]
-unsafe fn f(p: *mut u8, h: fn()) -> u8 {
-    let _ = h;
+unsafe fn f(p: *mut u8) -> u8 {
     unsafe { *p }
 }
 
@@ -19,7 +19,7 @@ unsafe fn f(p: *mut u8, h: fn()) -> u8 {
 #[kani::pointer_harness(1)]
 fn check_f() {
     let mut a: u8 = kani::any();
-    let _ = unsafe { f(&raw mut a, dummy) };
+    let _ = unsafe { f(&raw mut a) };
 }
 
 fn caller_body() {
@@ -29,8 +29,9 @@ fn caller_body() {
     let mut cell: fn() = dummy;
     let pc = &raw mut cell;
     unsafe { *pc = dummy };
-    let _ = unsafe { f(px, *pc) };
+    let _ = unsafe { f(px) };
     let _v = *s;
+    let _h = unsafe { *pc };
 }
 
 #[cfg(kani)]
